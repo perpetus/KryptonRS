@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 18:09:39 +0530
+Subject: [PATCH 04/20] gpui: Backport raw BGRA frames from upstream b550ed5d
+
+Backport ImageFrame and RenderImage::from_frames. Adapt the constructor to the retained image pipeline, keeping its existing frame storage, decoder and image identity.
+
+Drop when gpui-fast includes zed-industries/gpui@b550ed5d.
+---
+ crates/gpui/src/assets.rs | 62 ++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 61 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui/src/assets.rs b/crates/gpui/src/assets.rs
+index 4ed03f03..d304a83a 100644
+--- a/crates/gpui/src/assets.rs
++++ b/crates/gpui/src/assets.rs
+@@ -1,12 +1,13 @@
+ use crate::{DevicePixels, Pixels, Result, SharedString, Size, size};
+ use smallvec::SmallVec;
+ 
+-use image::{Delay, Frame};
++use image::{Delay, Frame, RgbaImage};
+ use std::{
+     borrow::Cow,
+     fmt,
+     hash::Hash,
+     sync::atomic::{AtomicUsize, Ordering::SeqCst},
++    time::Duration,
+ };
+ 
+ /// A source of assets for this app to use.
+@@ -39,6 +40,45 @@ pub struct RenderImageParams {
+     pub frame_index: usize,
+ }
+ 
++/// A full frame of tightly packed, straight-alpha BGRA8 pixels.
++#[derive(Clone, Debug)]
++pub struct ImageFrame {
++    size: Size<DevicePixels>,
++    pixels: Vec<u8>,
++    delay: Duration,
++}
++
++impl ImageFrame {
++    /// Dimensions in device pixels.
++    pub fn size(&self) -> Size<DevicePixels> {
++        self.size
++    }
++
++    /// Tightly packed BGRA8 pixels in row-major order.
++    pub fn as_bytes(&self) -> &[u8] {
++        &self.pixels
++    }
++
++    /// Takes ownership of exactly `width * height * 4` bytes without copying.
++    pub fn from_bgra(width: u32, height: u32, pixels: Vec<u8>, delay: Duration) -> Result<Self> {
++        anyhow::ensure!(
++            width > 0
++                && height > 0
++                && (u64::from(width) * u64::from(height)).checked_mul(4)
++                    == Some(pixels.len() as u64),
++            "invalid BGRA buffer for {width}x{height} frame"
++        );
++        Ok(Self {
++            size: size(
++                DevicePixels(width.try_into()?),
++                DevicePixels(height.try_into()?),
++            ),
++            pixels,
++            delay,
++        })
++    }
++}
++
+ /// A cached and processed image, in BGRA format
+ pub struct RenderImage {
+     /// The ID associated with this image
+@@ -73,6 +113,26 @@ impl RenderImage {
+         }
+     }
+ 
++    /// Create a still image or animation in playback order.
++    pub fn from_frames(data: impl IntoIterator<Item = ImageFrame>) -> Self {
++        let frames: SmallVec<[Frame; 1]> = data
++            .into_iter()
++            .map(|frame| {
++                // The existing frame storage uses this buffer as BGRA. Reuse the
++                // validated bytes, together with the fork's existing image identity
++                // and animation paths.
++                let buffer = RgbaImage::from_raw(
++                    frame.size.width.0 as u32,
++                    frame.size.height.0 as u32,
++                    frame.pixels,
++                )
++                .expect("the BGRA frame constructor validated its dimensions");
++                Frame::from_parts(buffer, 0, 0, Delay::from_saturating_duration(frame.delay))
++            })
++            .collect();
++        Self::new(frames)
++    }
++
+     /// Convert this image into a byte slice.
+     pub fn as_bytes(&self, frame_index: usize) -> Option<&[u8]> {
+         self.data

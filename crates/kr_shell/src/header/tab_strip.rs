@@ -1,0 +1,1518 @@
+//! Horizontal tab strip entity supporting Classic, Compact, and Dynamic
+//! layouts with grouped containers (`Essentials`, folders, loose `Pinned`),
+//! attached active tab shapes, concave `activeFlare` paths, Essential active
+//! borders, icon-only content rules, and shared `sidebar::tab_drag`
+//! (`horizontal = true`) (ported from `tab_list.cpp`, `tab_list.hpp`,
+//! `tab_list_folders.cpp`, `tab_list_split.cpp`, and `tab_list_drag.cpp`).
+
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Bounds, Context, Corners, DispatchPhase, Entity, Font, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point as GpuiPoint, Render,
+    Rgba, Role, SharedString, Subscription, WeakEntity, Window, WindowId, canvas, div, px,
+};
+use kr_core::{
+    core::{
+        flags::Flags,
+        geometry::Point,
+        ids::{FolderId, TabId},
+    },
+    layout::horizontal_layout::{
+        HorizontalTabWidths, TabRowContent, extra_alert_close_padding, horizontal_tab_content,
+        horizontal_tab_height, horizontal_tab_widths_for,
+    },
+    metrics::horizontal_tabs::{TAB_PINNED_WIDTH, TAB_STANDARD_WIDTH},
+    model::{
+        appearance::AppearanceFlag,
+        folder::{FolderCommand, FolderCommandKind},
+        layout::TabLayout,
+        menu::MenuKind,
+        multi_page::split::MAX_SPLIT_MEMBERS,
+        tab_drop::TabDropSection,
+        tabs::TabFlag,
+        window::WindowFlag,
+    },
+    presentation::{
+        folders::FolderRowKind,
+        tabs::{TabSections, gray_sleeping_tabs},
+    },
+    state::store::drag::TabDrop,
+};
+use kr_i18n::t;
+use kr_ui::{
+    ActiveTheme as _, ContainerMarker, ContainerMarkerOrientation, EllipsisCache, FadeText,
+    FadeTextCache, Icon, IconButton, IconRole,
+    tokens::{
+        chrome::{ICON_PACKS, SLEEPING_TAB_OPACITY},
+        tabs::HORIZONTAL_TABS,
+    },
+};
+
+use crate::{
+    Browser, DirtySignal, ShellSession,
+    chrome::{
+        backdrop::core_color_to_rgba,
+        caption_controls::{
+            CaptionControlsCollector, schedule_caption_publish, top_chrome_new_tab_probe,
+        },
+    },
+    drag_threshold_px,
+    header::{
+        ToolbarColors, compact_tab_strip_width,
+        tab_closing::HorizontalTabClosing,
+        tab_icon_slot::{TabIconAnimations, render_alert_indicator, render_tab_icon_slot},
+        tab_motion::TabWidthAnimator,
+        tab_strip_shapes::{
+            FlarePathCache, FolderChipLayout, measure_folder_chip_width, render_attached_flares,
+            render_attached_shape, render_folder_chip,
+        },
+    },
+    sidebar::tab_drag::{
+        DisplayedRow, DragPhase, DragPressInfo, DragSource, DropTarget, TabDragState, list_target,
+        neighbours_at, render_drag_overlay, section_at,
+    },
+};
+
+/// Hover group shared by a horizontal tab pill and its close button.
+const H_TAB_GROUP: &str = "horizontal-tab";
+
+/// Strip container group membership (`StripGroup` in `tab_list.hpp`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StripGroup {
+    Essentials,
+    Folder,
+    Pinned,
+    None,
+}
+
+/// Container slot assignment for one horizontal row (`tab_list.cpp:924-950`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StripSlot {
+    group: StripGroup,
+    first: bool,
+    last: bool,
+}
+
+impl Default for StripSlot {
+    fn default() -> Self {
+        Self {
+            group: StripGroup::None,
+            first: false,
+            last: false,
+        }
+    }
+}
+
+/// Entity owning horizontal tab strip drag state, slot grouping, folder chip
+/// width cache, flare path cache, and retained ellipsis cache across Classic,
+/// Compact, and Dynamic layouts.
+pub(crate) struct HorizontalTabStrip {
+    session: WeakEntity<ShellSession>,
+    browser: Rc<dyn Browser>,
+    sections: TabSections,
+    displayed_rows: Vec<DisplayedRow>,
+    slots: Vec<StripSlot>,
+    essentials_end: usize,
+    pinned_end: usize,
+    drag: TabDragState,
+    escape_subscription: Option<Subscription>,
+    activation_subscription: Option<(WindowId, Subscription)>,
+    tab_ellipsis: EllipsisCache,
+    title_fade_cache: FadeTextCache,
+    closing: HorizontalTabClosing,
+    closing_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    width_motion: TabWidthAnimator,
+    icon_anims: TabIconAnimations,
+    last_widths: HorizontalTabWidths,
+    last_regular_count: usize,
+    last_regular_available: f32,
+    last_preferred_width: f32,
+    last_viewport_w: f32,
+    hover_width: f32,
+    last_active_tab: Option<TabId>,
+    last_layout: TabLayout,
+    last_rtl: bool,
+    pending_animate: bool,
+    animation_scheduled: bool,
+    chip_width_cache: HashMap<(String, u32), f32>,
+    flare_cache: Rc<RefCell<FlarePathCache>>,
+    caption_controls: Rc<RefCell<CaptionControlsCollector>>,
+    _signal_subscription: Subscription,
+}
+
+impl HorizontalTabStrip {
+    pub(crate) fn new(
+        session: WeakEntity<ShellSession>,
+        browser: Rc<dyn Browser>,
+        signal: &Entity<DirtySignal>,
+        caption_controls: Rc<RefCell<CaptionControlsCollector>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let signal_subscription = cx.observe(signal, |this, _, cx| {
+            this.sync_from_store(cx);
+            cx.notify();
+        });
+        Self {
+            session,
+            browser,
+            sections: TabSections::default(),
+            displayed_rows: Vec::new(),
+            slots: Vec::new(),
+            essentials_end: 0,
+            pinned_end: 0,
+            drag: TabDragState::new(true),
+            escape_subscription: None,
+            activation_subscription: None,
+            tab_ellipsis: EllipsisCache::with_capacity(64),
+            title_fade_cache: FadeTextCache::with_capacity(64),
+            closing: HorizontalTabClosing::default(),
+            closing_bounds: Rc::new(RefCell::new(None)),
+            width_motion: TabWidthAnimator::default(),
+            icon_anims: TabIconAnimations::default(),
+            last_widths: HorizontalTabWidths::default(),
+            last_regular_count: 0,
+            last_regular_available: 0.0,
+            last_preferred_width: 0.0,
+            last_viewport_w: 0.0,
+            hover_width: -1.0,
+            last_active_tab: None,
+            last_layout: TabLayout::Vertical,
+            last_rtl: false,
+            pending_animate: false,
+            animation_scheduled: false,
+            chip_width_cache: HashMap::new(),
+            flare_cache: Rc::new(RefCell::new(FlarePathCache::default())),
+            caption_controls,
+            _signal_subscription: signal_subscription,
+        }
+    }
+
+    fn tick_animations(&mut self, cx: &mut Context<Self>) {
+        self.animation_scheduled = false;
+        let now = Instant::now();
+        let width_changed = self.width_motion.tick(now);
+        let icon_changed = self.icon_anims.tick(now);
+        if width_changed || icon_changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) const fn is_closing_active(&self) -> bool {
+        self.closing.is_active()
+    }
+
+    pub(crate) fn on_closing_mouse_move(&mut self, pos: GpuiPoint<Pixels>, cx: &mut Context<Self>) {
+        if let Some(bounds) = *self.closing_bounds.borrow() {
+            self.closing.set_watched_bounds(bounds);
+        }
+        if self.closing.on_pointer_move(pos, self.last_rtl) {
+            self.pending_animate = true;
+            cx.notify();
+        }
+    }
+
+    /// Handles a mouse-initiated tab close (close button or middle-click),
+    /// entering host closing mode so rapid closes keep tab widths locked
+    /// (`horizontal_tab_closing_helper.cc:113-149, 223-309`).
+    fn close_tab_from_mouse(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        let Some(session_entity) = self.session.upgrade() else {
+            return;
+        };
+        let (is_essential, is_active, is_last_visible, removed_width) = {
+            let session = session_entity.read(cx);
+            let store = session.store();
+            let tabs = store.tabs();
+            let pages = store.multi_page();
+            let active_tab = pages.presented_tab(tabs.active());
+            let is_essential = tabs
+                .find(tab_id)
+                .is_some_and(|t| t.flags.has(TabFlag::Favorite));
+            let is_active = if let Some(group) = pages.split_for_tab(tab_id) {
+                active_tab.is_some_and(|a| group.tabs().contains(&a))
+            } else {
+                active_tab == Some(tab_id)
+            };
+            let last_regular = self.displayed_rows.iter().rev().find_map(|row| match *row {
+                DisplayedRow::Tab { id, .. }
+                    if tabs
+                        .find(id)
+                        .is_some_and(|t| !t.flags.has(TabFlag::Favorite)) =>
+                {
+                    Some(id)
+                }
+                DisplayedRow::Tab { .. }
+                | DisplayedRow::Folder { .. }
+                | DisplayedRow::PinnedHeader
+                | DisplayedRow::TodayHeader
+                | DisplayedRow::NewTabRow => None,
+            });
+            let is_last_visible = last_regular == Some(tab_id);
+            let width = if is_essential {
+                f32::from(HORIZONTAL_TABS.tab_pinned_width)
+            } else {
+                let fallback = if is_active {
+                    self.last_widths.active
+                } else {
+                    self.last_widths.inactive
+                };
+                self.width_motion.width_for(tab_id, fallback)
+            };
+            (is_essential, is_active, is_last_visible, width)
+        };
+
+        if !self.closing.is_active() && !is_essential {
+            self.closing.maybe_enter(
+                self.last_regular_count,
+                self.last_regular_available,
+                self.last_preferred_width,
+            );
+        }
+        let exited = self.closing.on_tab_will_close(
+            is_essential,
+            is_active,
+            is_last_visible,
+            false,
+            self.last_regular_count,
+            removed_width + 2.0 * f32::from(cx.theme().spacing.tab_inset),
+            self.last_widths.inactive + 2.0 * f32::from(cx.theme().spacing.tab_inset),
+            self.last_regular_available,
+        );
+        if exited {
+            self.pending_animate = true;
+        }
+        cx.notify();
+        self.request(cx, move |browser, cx| {
+            browser.close_tab(tab_id, cx);
+        });
+    }
+
+    pub(crate) fn session(&self) -> WeakEntity<ShellSession> {
+        self.session.clone()
+    }
+
+    pub(crate) fn caption_controls(&self) -> Rc<RefCell<CaptionControlsCollector>> {
+        Rc::clone(&self.caption_controls)
+    }
+
+    pub(crate) fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+        if !self.drag.is_active() {
+            return;
+        }
+        self.escape_subscription = None;
+        self.drag.clear();
+        cx.notify();
+    }
+
+    fn request(&self, cx: &mut Context<Self>, call: impl FnOnce(&dyn Browser, &mut App) + 'static) {
+        let browser = Rc::clone(&self.browser);
+        cx.defer(move |cx| call(browser.as_ref(), cx));
+    }
+
+    /// Rebuilds the horizontal section order (`Essentials -> Folders -> Pinned
+    /// -> Regular`) and assigns grouped container slots (`AssignStripSlots`,
+    /// `tab_list.cpp:924-950`). Cancels drag on deactivation/hide/removal.
+    fn sync_from_store(&mut self, cx: &mut Context<Self>) {
+        let Some(session_entity) = self.session.upgrade() else {
+            return;
+        };
+        let (
+            window_active,
+            presented,
+            dragged_missing,
+            layout_tabs,
+            regular_count,
+            active_tab,
+            rtl,
+        ) = {
+            let session = session_entity.read(cx);
+            let store = session.store();
+            let layout = session.layout();
+            let active_space = store.workspaces().active();
+            self.sections.rebuild(
+                store.tabs(),
+                store.folders(),
+                store.multi_page(),
+                active_space,
+                layout.tabs,
+            );
+
+            self.displayed_rows.clear();
+            let pages = store.multi_page();
+            let folders = store.folders();
+            let push_tab = |out: &mut Vec<DisplayedRow>, id: TabId, depth: usize| {
+                let mut panes = [None; MAX_SPLIT_MEMBERS];
+                if let Some(group) = pages.split_for_tab(id) {
+                    for (slot, &member) in panes.iter_mut().zip(group.tabs().iter()) {
+                        *slot = Some(member);
+                    }
+                }
+                let folder = store.tabs().find(id).and_then(|t| t.folder);
+                out.push(DisplayedRow::Tab {
+                    id,
+                    folder,
+                    depth,
+                    split_panes: panes,
+                });
+            };
+
+            // Horizontal strip section order (`tab_list.cpp:924-939`,
+            // `tab_list_drag.cpp:887-891`):
+            // Essentials -> Folders -> Pinned -> Regular.
+            for row in self.sections.favorites() {
+                push_tab(&mut self.displayed_rows, row.id, 0);
+            }
+            self.essentials_end = self.displayed_rows.len();
+
+            for row in self.sections.folder_rows() {
+                match row.kind {
+                    FolderRowKind::Folder(id) => {
+                        if let Some(folder) = folders.find(id) {
+                            self.displayed_rows.push(DisplayedRow::Folder {
+                                id,
+                                depth: row.depth,
+                                collapsed: folder.collapsed,
+                                parent: folder.parent,
+                            });
+                        }
+                    }
+                    FolderRowKind::Tab(id) => {
+                        push_tab(&mut self.displayed_rows, id, row.depth);
+                    }
+                }
+            }
+            let folders_end = self.displayed_rows.len();
+
+            for row in self.sections.pinned() {
+                push_tab(&mut self.displayed_rows, row.id, 0);
+            }
+            self.pinned_end = self.displayed_rows.len();
+
+            for row in self.sections.today() {
+                push_tab(&mut self.displayed_rows, row.id, 0);
+            }
+
+            // `AssignStripSlots` (`tab_list.cpp:924-949`).
+            self.slots.clear();
+            self.slots
+                .resize(self.displayed_rows.len(), StripSlot::default());
+            assign_group(
+                &mut self.slots,
+                0,
+                self.essentials_end,
+                StripGroup::Essentials,
+            );
+            let mut start = self.essentials_end;
+            for i in (self.essentials_end + 1)..folders_end {
+                if let Some(DisplayedRow::Folder { depth: 0, .. }) = self.displayed_rows.get(i) {
+                    assign_group(&mut self.slots, start, i, StripGroup::Folder);
+                    start = i;
+                }
+            }
+            assign_group(&mut self.slots, start, folders_end, StripGroup::Folder);
+            assign_group(
+                &mut self.slots,
+                folders_end,
+                self.pinned_end,
+                StripGroup::Pinned,
+            );
+
+            let missing = self
+                .drag
+                .dragged_tab()
+                .is_some_and(|id| store.tabs().find(id).is_none());
+            let regular_count = self
+                .displayed_rows
+                .iter()
+                .filter(|row| match **row {
+                    DisplayedRow::Tab { id, .. } => store
+                        .tabs()
+                        .find(id)
+                        .is_some_and(|t| !t.flags.has(TabFlag::Favorite)),
+                    DisplayedRow::Folder { .. }
+                    | DisplayedRow::PinnedHeader
+                    | DisplayedRow::TodayHeader
+                    | DisplayedRow::NewTabRow => false,
+                })
+                .count();
+            let active_tab = store.multi_page().presented_tab(store.tabs().active());
+            (
+                store.window().window.flags.has(WindowFlag::Active),
+                session.presented(),
+                missing,
+                layout.tabs,
+                regular_count,
+                active_tab,
+                store.window().right_to_left,
+            )
+        };
+
+        let horizontal_mode = layout_tabs != TabLayout::Vertical;
+        if regular_count != self.last_regular_count {
+            if regular_count > self.last_regular_count {
+                let _ = self.closing.exit();
+            }
+            self.pending_animate = true;
+            self.last_regular_count = regular_count;
+        }
+        if active_tab != self.last_active_tab {
+            self.pending_animate = true;
+            self.last_active_tab = active_tab;
+        }
+        if layout_tabs != self.last_layout || !window_active || !presented {
+            let _ = self.closing.exit();
+            self.last_layout = layout_tabs;
+        }
+        self.last_rtl = rtl;
+
+        self.drag
+            .recorder
+            .borrow_mut()
+            .retain_below(self.displayed_rows.len());
+
+        if self.drag.is_active()
+            && (!window_active || !presented || dragged_missing || !horizontal_mode)
+        {
+            self.cancel_drag(cx);
+        }
+    }
+
+    fn dismiss_tab_preview(&self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.upgrade() {
+            cx.defer(move |cx| {
+                session.update(cx, |s, cx| s.dismiss_tab_preview(true, cx));
+            });
+        }
+    }
+
+    fn arm_drag_press(&mut self, info: DragPressInfo, cx: &mut Context<Self>) {
+        self.dismiss_tab_preview(cx);
+        self.drag.press(info);
+        cx.notify();
+    }
+
+    fn begin_drag(&mut self, pointer: GpuiPoint<Pixels>, cx: &mut Context<Self>) {
+        if self.closing.exit() {
+            self.pending_animate = true;
+        }
+        self.dismiss_tab_preview(cx);
+        self.drag.begin(pointer);
+        let weak = cx.entity().downgrade();
+        self.escape_subscription = Some(cx.intercept_keystrokes(move |event, _window, cx| {
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+                drop(weak.update(cx, HorizontalTabStrip::cancel_drag));
+            }
+        }));
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        if !self.drag.is_active() {
+            return;
+        }
+        if !event.dragging() {
+            self.cancel_drag(cx);
+            return;
+        }
+        if self.drag.phase == DragPhase::Pressed {
+            let threshold = drag_threshold_px(cx);
+            if !self
+                .drag
+                .past_threshold(event.position, window.scale_factor(), threshold)
+            {
+                return;
+            }
+            self.begin_drag(event.position, cx);
+        }
+
+        self.drag.pointer = event.position;
+        self.update_target(cx);
+        cx.notify();
+    }
+
+    fn update_target(&mut self, cx: &Context<Self>) {
+        let Some(source) = self.drag.source else {
+            return;
+        };
+        let Some(session_entity) = self.session.upgrade() else {
+            return;
+        };
+        let pointer = self.drag.pointer;
+        let recorder = self.drag.recorder.borrow();
+        let in_surface = recorder.surface_bounds.is_none_or(|b| {
+            pointer.x >= b.origin.x
+                && pointer.y >= b.origin.y
+                && pointer.x < b.origin.x + b.size.width
+                && pointer.y < b.origin.y + b.size.height
+        });
+        if !in_surface {
+            self.drag.target = DropTarget::None;
+            return;
+        }
+        let slots = recorder.measured_slots();
+        let session = session_entity.read(cx);
+        let store = session.store();
+        let rtl = store.window().right_to_left;
+        self.drag.target = list_target(
+            Point {
+                x: f32::from(pointer.x),
+                y: f32::from(pointer.y),
+            },
+            true,
+            false,
+            rtl,
+            source,
+            self.drag.pane,
+            &self.displayed_rows,
+            &slots,
+            store.folders(),
+            |dragged, target_tab| session.split_drop_at(dragged, target_tab),
+        );
+        self.drag.show_tile = false;
+    }
+
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.drag.is_active() {
+            return;
+        }
+        if self.drag.phase == DragPhase::Pressed {
+            self.drag.clear();
+            cx.notify();
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
+
+        self.drag.pointer = event.position;
+        self.update_target(cx);
+
+        let dragged_tab = self.drag.dragged_tab();
+        let pane = self.drag.pane;
+        let target = self.drag.target;
+
+        let ((neighbours, section), folder_dest) = match target {
+            DropTarget::List {
+                position, folder, ..
+            } => (
+                (
+                    neighbours_at(
+                        position,
+                        true,
+                        self.essentials_end,
+                        self.pinned_end,
+                        dragged_tab,
+                        pane,
+                        &self.displayed_rows,
+                    ),
+                    section_at(
+                        position,
+                        true,
+                        self.essentials_end,
+                        self.pinned_end,
+                        dragged_tab,
+                        &self.displayed_rows,
+                    ),
+                ),
+                folder,
+            ),
+            DropTarget::Folder { folder } => (((None, None), TabDropSection::Keep), Some(folder)),
+            DropTarget::None
+            | DropTarget::Essentials { .. }
+            | DropTarget::Split { .. }
+            | DropTarget::SplitBlocked { .. } => (((None, None), TabDropSection::Keep), None),
+        };
+
+        self.escape_subscription = None;
+        self.drag.clear();
+        cx.notify();
+
+        let Some(tab) = pane.or(dragged_tab) else {
+            return;
+        };
+        let Some(session_entity) = self.session.upgrade() else {
+            return;
+        };
+
+        if let DropTarget::Split {
+            pane: target_pane, ..
+        } = target
+        {
+            session_entity.update(cx, |s, cx| s.drop_tab_to_split(tab, target_pane, cx));
+            return;
+        }
+
+        if let DropTarget::Folder { .. } = target
+            && let Some(folder) = folder_dest
+        {
+            if let Some(detached_pane) = pane {
+                session_entity.update(cx, |s, cx| {
+                    s.detach_split_pane_then(
+                        detached_pane,
+                        move |s, cx| s.drop_tab_to_folder(tab, folder, cx),
+                        cx,
+                    );
+                });
+            } else {
+                session_entity.update(cx, |s, cx| s.drop_tab_to_folder(tab, folder, cx));
+            }
+            return;
+        }
+
+        if matches!(target, DropTarget::List { .. }) {
+            let drop = TabDrop {
+                tab,
+                previous: neighbours.0,
+                next: neighbours.1,
+                section,
+                displayed_space: None,
+            };
+            if let Some(detached_pane) = pane {
+                session_entity.update(cx, |s, cx| {
+                    s.detach_split_pane_then(detached_pane, move |s, cx| s.drop_tab(drop, cx), cx);
+                });
+            } else {
+                session_entity.update(cx, |s, cx| s.drop_tab(drop, cx));
+            }
+        }
+    }
+}
+
+impl Render for HorizontalTabStrip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let window_id = window.window_handle().window_id();
+        if self
+            .activation_subscription
+            .as_ref()
+            .is_none_or(|(id, _)| *id != window_id)
+        {
+            let sub = cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    if this.drag.is_active() {
+                        this.cancel_drag(cx);
+                    }
+                    if this.closing.exit() {
+                        this.pending_animate = true;
+                        cx.notify();
+                    }
+                }
+            });
+            self.activation_subscription = Some((window_id, sub));
+        }
+
+        let Some(session_entity) = self.session.upgrade() else {
+            return div().into_any_element();
+        };
+
+        let (layout, seamless_page_color) = {
+            let s = session_entity.read(cx);
+            (s.layout(), s.seamless_page_color())
+        };
+        if layout.tabs == TabLayout::Vertical {
+            return div().into_any_element();
+        }
+
+        let theme = cx.theme().clone();
+        let (strip_width, row_height) = if layout.tabs == TabLayout::Compact {
+            (
+                compact_tab_strip_width(&layout, &theme),
+                layout.navigation.height,
+            )
+        } else {
+            (layout.tab_strip.width, layout.tab_strip.height)
+        };
+
+        let new_tab_extent =
+            f32::from(theme.spacing.button_size) + 2.0 * f32::from(theme.spacing.button_margin);
+        let tabs_viewport_w = (strip_width - new_tab_extent).max(0.0);
+
+        let colors = ToolbarColors::resolve(
+            &theme,
+            seamless_page_color,
+            layout.seamless_toolbar && layout.tabs != TabLayout::Classic,
+        );
+
+        let font_size = theme.scale_font(theme.typography.size);
+        let font = Font {
+            family: theme.typography.family.clone(),
+            ..Font::default()
+        };
+
+        // Measure folder chip widths cleanly before running `LayoutHorizontalRows`
+        // (`tab_list.cpp:952-1002`).
+        let mut chip_widths: Vec<(FolderId, String, f32)> = Vec::new();
+        {
+            let session = session_entity.read(cx);
+            let folders = session.store().folders();
+            for row in &self.displayed_rows {
+                if let DisplayedRow::Folder { id, .. } = *row
+                    && let Some(folder) = folders.find(id)
+                {
+                    chip_widths.push((id, folder.name.clone(), 0.0));
+                }
+            }
+        }
+        for (_, name, w) in &mut chip_widths {
+            *w = measure_folder_chip_width(
+                &mut self.chip_width_cache,
+                name,
+                &font,
+                font_size,
+                &theme,
+                window,
+            );
+        }
+        let chip_width_for = |target: FolderId| -> f32 {
+            chip_widths
+                .iter()
+                .find(|(id, _, _)| *id == target)
+                .map_or(0.0, |(_, _, w)| *w)
+        };
+
+        let session = session_entity.read(cx);
+        let store = session.store();
+        let tabs_state = store.tabs();
+        let pages = store.multi_page();
+        let containers = store.containers();
+        let hide_default = store
+            .settings()
+            .appearance()
+            .flags
+            .has(AppearanceFlag::HideDefaultContainerMarkers);
+        let gray_sleeping = gray_sleeping_tabs(store.settings().appearance().flags);
+        let active_tab = pages.presented_tab(tabs_state.active());
+        let rtl = store.window().right_to_left;
+
+        // `LayoutHorizontalRows` (`tab_list.cpp:972-1003`): share only the
+        // remaining space after Essentials (`tabPinnedWidth = 40`), folder
+        // chips, and container margins through `horizontal_tab_widths_for`.
+        let h = HORIZONTAL_TABS;
+        let tab_inset = f32::from(theme.spacing.tab_inset);
+        let group_gap = f32::from(h.group_gap);
+        let group_padding = f32::from(h.group_padding);
+        let flare = f32::from(h.active_flare);
+        let pinned_w = f32::from(h.tab_pinned_width);
+
+        let mut fixed = 0.0_f32;
+        let mut regular_count = 0_usize;
+        let mut has_active = false;
+        for (idx, row) in self.displayed_rows.iter().enumerate() {
+            let slot = self.slots.get(idx).copied().unwrap_or_default();
+            fixed += if slot.group == StripGroup::None {
+                2.0 * tab_inset
+            } else {
+                (if slot.first { group_gap } else { 0.0 })
+                    + (if slot.last { group_gap } else { 0.0 })
+            };
+            match *row {
+                DisplayedRow::Folder { id, .. } => {
+                    fixed += chip_width_for(id);
+                }
+                DisplayedRow::Tab { id, .. } => {
+                    if let Some(tab) = tabs_state.find(id) {
+                        if tab.flags.has(TabFlag::Favorite) {
+                            fixed += pinned_w;
+                        } else {
+                            regular_count += 1;
+                            let row_active = if let Some(group) = pages.split_for_tab(id) {
+                                active_tab.is_some_and(|a| group.tabs().contains(&a))
+                            } else {
+                                active_tab == Some(id)
+                            };
+                            has_active |= row_active;
+                        }
+                    }
+                }
+                DisplayedRow::PinnedHeader
+                | DisplayedRow::TodayHeader
+                | DisplayedRow::NewTabRow => {}
+            }
+        }
+        let available_for_regular =
+            (tabs_viewport_w - fixed + (regular_count as f32) * 2.0 * tab_inset).max(0.0);
+        let total_preferred_width = (regular_count as f32) * (TAB_STANDARD_WIDTH + 2.0 * tab_inset);
+        if self.closing.on_after_removal(total_preferred_width) {
+            self.pending_animate = true;
+        }
+        let effective_available = self
+            .closing
+            .override_available_width()
+            .map_or(available_for_regular, |locked| {
+                locked.min(available_for_regular)
+            });
+        let widths = horizontal_tab_widths_for(effective_available, regular_count, has_active);
+        let resized = (tabs_viewport_w - self.last_viewport_w).abs() > 0.5;
+        let animate_widths = self.pending_animate && !resized && !self.drag.is_active();
+        self.pending_animate = false;
+        self.last_viewport_w = tabs_viewport_w;
+        self.last_widths = widths;
+        self.last_regular_count = regular_count;
+        self.last_regular_available = available_for_regular;
+        self.last_preferred_width = total_preferred_width;
+
+        let now = Instant::now();
+        let mut width_targets: Vec<(TabId, f32)> = Vec::with_capacity(regular_count);
+        for row in &self.displayed_rows {
+            if let DisplayedRow::Tab { id, .. } = *row
+                && let Some(tab) = tabs_state.find(id)
+                && !tab.flags.has(TabFlag::Favorite)
+            {
+                let row_active = if let Some(group) = pages.split_for_tab(id) {
+                    active_tab.is_some_and(|a| group.tabs().contains(&a))
+                } else {
+                    active_tab == Some(id)
+                };
+                width_targets.push((
+                    id,
+                    if row_active {
+                        widths.active
+                    } else {
+                        widths.inactive
+                    },
+                ));
+            }
+        }
+        self.width_motion
+            .sync_targets(&width_targets, animate_widths, now);
+        self.icon_anims
+            .retain_tabs(|tid| tabs_state.find(tid).is_some());
+
+        let strip_h = row_height.max(0.0);
+        let base_tab_h = horizontal_tab_height(strip_h);
+        let tab_radius = theme.resolve_radius(theme.radii.tab);
+        let group_radius = theme.resolve_radius(h.group_radius);
+        let total = self.displayed_rows.len();
+
+        let recorder = Rc::clone(&self.drag.recorder);
+        let caption_collector = Rc::clone(&self.caption_controls);
+        let ellipsis = &mut self.tab_ellipsis;
+        let title_fade_cache = &mut self.title_fade_cache;
+        let icon_anims = &mut self.icon_anims;
+        let width_motion = &self.width_motion;
+        let flare_cache = Rc::clone(&self.flare_cache);
+        let browser_for_mute = Rc::clone(&self.browser);
+        let accent_color = theme.accent;
+
+        let strip_elements: Vec<AnyElement> = self
+            .displayed_rows
+            .iter()
+            .enumerate()
+            .filter_map(|(slot_index, &row)| {
+                let slot = self.slots.get(slot_index).copied().unwrap_or_default();
+                let grouped = slot.group != StripGroup::None;
+                let pad = if grouped { group_padding } else { 0.0 };
+                let pill_h = (base_tab_h - 2.0 * pad).max(0.0);
+                let group_h = pill_h + 2.0 * pad;
+                let outer_ml = if grouped {
+                    if slot.first { h.group_gap } else { px(0.0) }
+                } else {
+                    theme.spacing.tab_inset
+                };
+                let outer_mr = if grouped {
+                    if slot.last { h.group_gap } else { px(0.0) }
+                } else {
+                    theme.spacing.tab_inset
+                };
+
+                let group_fill = grouped.then(|| {
+                    let top = ((strip_h - group_h) / 2.0).max(0.0);
+                    let r_left = if slot.first { group_radius } else { px(0.0) };
+                    let r_right = if slot.last { group_radius } else { px(0.0) };
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(top))
+                        .h(px(group_h))
+                        .bg(colors.field)
+                        .rounded_tl(r_left)
+                        .rounded_bl(r_left)
+                        .rounded_tr(r_right)
+                        .rounded_br(r_right)
+                });
+
+                match row {
+                    DisplayedRow::Folder { id, collapsed, .. } => {
+                        let folder = store.folders().find(id)?;
+                        let width = chip_width_for(id);
+                        let raw_name = SharedString::from(folder.name.clone());
+                        Some(render_folder_chip(
+                            FolderChipLayout {
+                                slot_index,
+                                id,
+                                collapsed,
+                                width,
+                                strip_h,
+                                pill_h,
+                                outer_ml,
+                                outer_mr,
+                                pad,
+                                tab_radius,
+                                group_fill,
+                            },
+                            raw_name,
+                            colors,
+                            &theme,
+                            &font,
+                            font_size,
+                            ellipsis,
+                            &recorder,
+                            &caption_collector,
+                            window,
+                            cx.listener(move |this, _, _, cx| {
+                                if this.drag.is_dragging() {
+                                    return;
+                                }
+                                this.request(cx, move |browser, cx| {
+                                    let cmd = FolderCommand {
+                                        kind: FolderCommandKind::Collapse,
+                                        folder: Some(id),
+                                        collapsed: !collapsed,
+                                        ..FolderCommand::default()
+                                    };
+                                    drop(browser.folder_command(&cmd, cx));
+                                });
+                            }),
+                        ))
+                    }
+                    DisplayedRow::Tab { id, .. } => {
+                        let tab = tabs_state.find(id)?;
+                        let is_essential = tab.flags.has(TabFlag::Favorite);
+                        let is_active = if let Some(group) = pages.split_for_tab(id) {
+                            active_tab.is_some_and(|a| group.tabs().contains(&a))
+                        } else {
+                            active_tab == Some(id)
+                        };
+                        // `Attached` (`tab_list.hpp:283-287`): active horizontal
+                        // tab attached to lower strip/page, except Essentials
+                        // in Compact layout.
+                        let attached = layout.tabs != TabLayout::Vertical
+                            && is_active
+                            && (layout.tabs != TabLayout::Compact || !is_essential);
+
+                        let target_width = if is_essential {
+                            pinned_w
+                        } else if is_active {
+                            widths.active
+                        } else {
+                            widths.inactive
+                        };
+                        let width = if is_essential {
+                            pinned_w
+                        } else {
+                            width_motion.width_for(id, target_width)
+                        };
+                        let favicon = tab.favicon.and_then(|img_id| session.resolve_image(img_id));
+                        let drag_favicon = favicon.clone();
+                        let icon_state = icon_anims.sync_tab(id, tab.flags, favicon.is_some(), now);
+                        let audio = icon_state.has_showing_alert();
+                        let content: TabRowContent = if is_essential {
+                            TabRowContent {
+                                icon: true,
+                                audio: false,
+                                close: false,
+                                centered: true,
+                            }
+                        } else {
+                            horizontal_tab_content(width, is_active, audio)
+                        };
+
+                        let side_margin = pad.max(if attached { flare } else { 0.0 });
+                        let raw_title = SharedString::from(Arc::clone(&tab.title));
+                        let drag_title = raw_title.clone();
+
+                        let pad_in: f32 = theme.spacing.tab_padding.into();
+                        let icon_w: f32 = theme.spacing.icon_size.into();
+                        let gap: f32 = theme.spacing.tab_icon_gap.into();
+                        let close_w: f32 = theme.spacing.close_button_size.into();
+                        let extra_alert_pad =
+                            extra_alert_close_padding(width, content.audio, content.close);
+                        let text_w = (width
+                            - 2.0 * side_margin
+                            - pad_in * 1.5
+                            - if content.icon { icon_w + gap } else { 0.0 }
+                            - if content.audio {
+                                icon_w + gap + extra_alert_pad
+                            } else {
+                                0.0
+                            }
+                            - if content.close { close_w + gap } else { 0.0 })
+                        .max(0.0);
+
+                        let text_color = if is_active {
+                            theme.palette.text
+                        } else {
+                            colors.text
+                        };
+                        let icon_color = if is_active {
+                            theme.palette.icon
+                        } else {
+                            colors.icon
+                        };
+                        let content_opacity = if gray_sleeping
+                            && tab.flags.has(TabFlag::Sleeping)
+                            && !is_active
+                            && !theme.system.high_contrast
+                        {
+                            SLEEPING_TAB_OPACITY
+                        } else {
+                            1.0
+                        };
+                        let title_fade = (!content.centered
+                            && text_w > 0.0
+                            && !raw_title.is_empty())
+                        .then(|| title_fade_cache.shape(&raw_title, font_size, &font, window));
+
+                        let marker = containers.marker(id, tab.space, hide_default);
+                        let container_color = (marker.a() > 0).then(|| core_color_to_rgba(marker));
+
+                        let pill_bounds: Rc<RefCell<Option<Bounds<Pixels>>>> =
+                            Rc::new(RefCell::new(None));
+                        let pill_bounds_paint = Rc::clone(&pill_bounds);
+                        let rec_paint = Rc::clone(&recorder);
+                        let cap_paint = Rc::clone(&caption_collector);
+                        let probe = canvas(
+                            move |bounds, _, _| {
+                                *pill_bounds_paint.borrow_mut() = Some(bounds);
+                                rec_paint.borrow_mut().record_slot(
+                                    slot_index,
+                                    bounds,
+                                    true,
+                                    [None; MAX_SPLIT_MEMBERS],
+                                );
+                                cap_paint.borrow_mut().push_horizontal_tab(bounds);
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0();
+                        let pill_bounds_down = Rc::clone(&pill_bounds);
+                        let pill_bounds_hover = Rc::clone(&pill_bounds);
+                        let hover_entity = cx.entity().downgrade();
+                        let hover_session = self.session.clone();
+                        let hover = colors.hover;
+
+                        let shape_fill = theme.palette.tab_active;
+                        let halo_color = if is_active {
+                            shape_fill
+                        } else {
+                            theme.palette.gradient_base
+                        };
+                        let attached_shape = attached.then(|| {
+                            render_attached_shape(pill_h, strip_h, tab_radius, shape_fill)
+                        });
+
+                        let attached_flares = attached
+                            .then(|| render_attached_flares(Rc::clone(&flare_cache), shape_fill));
+
+                        let icon = content.icon.then(|| {
+                            div().flex_none().child(render_tab_icon_slot(
+                                favicon,
+                                &icon_state,
+                                tab.flags.has(TabFlag::Attention),
+                                icon_color,
+                                accent_color,
+                                halo_color,
+                                colors.surface,
+                                theme.spacing.icon_size,
+                                content_opacity,
+                                rtl,
+                                now,
+                            ))
+                        });
+                        let mute_browser = Rc::clone(&browser_for_mute);
+                        let alert_indicator = content
+                            .audio
+                            .then(|| {
+                                render_alert_indicator(
+                                    id,
+                                    &icon_state,
+                                    is_active,
+                                    width,
+                                    theme.spacing.icon_size,
+                                    icon_color,
+                                    accent_color,
+                                    colors.surface,
+                                    content_opacity,
+                                    move |target_tab, muted, _window, cx| {
+                                        let browser = Rc::clone(&mute_browser);
+                                        let mask = Flags::from_bits(TabFlag::Muted as u32);
+                                        let values = if muted { mask } else { Flags::EMPTY };
+                                        cx.defer(move |cx| {
+                                            browser.set_tab_flags(target_tab, mask, values, cx);
+                                        });
+                                    },
+                                )
+                            })
+                            .flatten();
+                        let title_elem = title_fade.map(|(line, three_chars, four_chars)| {
+                            div().flex_1().min_w_0().overflow_hidden().child(
+                                FadeText::new(
+                                    line,
+                                    text_color,
+                                    font_size,
+                                    px(pill_h),
+                                    three_chars,
+                                    four_chars,
+                                )
+                                .rtl(rtl)
+                                .opacity(content_opacity),
+                            )
+                        });
+                        let close = content.close.then(|| {
+                            div()
+                                .flex_none()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    IconButton::new(
+                                        ("h-close-tab", id.get()),
+                                        Icon::Close,
+                                        t!("sidebar-close-tab"),
+                                    )
+                                    .size(theme.spacing.close_button_size)
+                                    .icon_size(ICON_PACKS.tab_close_size)
+                                    .color(icon_color)
+                                    .when(!is_active, |btn| btn.revealed_by(H_TAB_GROUP))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.close_tab_from_mouse(id, cx);
+                                        },
+                                    )),
+                                )
+                        });
+
+                        // `tab_list.cpp:509-515` & `1700-1709`:
+                        // Attached row background is transparent (`RowShape` owns fill);
+                        // unattached active Essential gets `favorite_active_border`.
+                        let transparent = Rgba {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        };
+                        let pill_bg = if is_active && !attached {
+                            shape_fill
+                        } else {
+                            transparent
+                        };
+                        let pill_border = if is_essential && is_active && !attached {
+                            theme.palette.favorite_active_border
+                        } else {
+                            transparent
+                        };
+
+                        Some(
+                            div()
+                                .id(("h-tab", id.get()))
+                                .role(Role::Tab)
+                                .aria_label(raw_title)
+                                .aria_selected(is_active)
+                                .aria_position_in_set(slot_index + 1)
+                                .aria_size_of_set(total)
+                                .group(H_TAB_GROUP)
+                                .relative()
+                                .flex_none()
+                                .ml(outer_ml)
+                                .mr(outer_mr)
+                                .w(px(width))
+                                .h(px(strip_h))
+                                .flex()
+                                .items_center()
+                                .children(group_fill)
+                                .children(attached_shape)
+                                .children(attached_flares)
+                                .child(probe)
+                                .child(
+                                    div()
+                                        .relative()
+                                        .w_full()
+                                        .mx(px(side_margin))
+                                        .h(px(pill_h))
+                                        .rounded(tab_radius)
+                                        .when(is_essential, |el| {
+                                            el.border(theme.spacing.favorite_active_border_width)
+                                                .border_color(pill_border)
+                                        })
+                                        .bg(pill_bg)
+                                        .when(!is_active, |el| el.hover(move |s| s.bg(hover)))
+                                        .flex()
+                                        .items_center()
+                                        .when(content.centered, Styled::justify_center)
+                                        .when(!content.centered, |el| {
+                                            el.gap(theme.spacing.tab_icon_gap)
+                                                .pl(theme.spacing.tab_padding)
+                                                .pr(theme.spacing.tab_padding / 2.0)
+                                        })
+                                        .text_color(text_color)
+                                        .font_family(theme.typography.family.clone())
+                                        .text_size(font_size)
+                                        .when_some(container_color, |el, color| {
+                                            el.child(
+                                                ContainerMarker::new(
+                                                    color,
+                                                    Corners::all(tab_radius),
+                                                )
+                                                .orientation(
+                                                    ContainerMarkerOrientation::Horizontal,
+                                                ),
+                                            )
+                                        })
+                                        .children(icon)
+                                        .children(title_elem)
+                                        .children(alert_indicator)
+                                        .children(close),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, _w, cx| {
+                                        let (origin, w, h) = pill_bounds_down.borrow().map_or(
+                                            (event.position, width, pill_h),
+                                            |b| {
+                                                (
+                                                    b.origin,
+                                                    f32::from(b.size.width),
+                                                    f32::from(b.size.height),
+                                                )
+                                            },
+                                        );
+                                        this.arm_drag_press(
+                                            DragPressInfo {
+                                                source: DragSource::Tab(id),
+                                                pane: None,
+                                                label: drag_title.clone(),
+                                                favicon: drag_favicon.clone(),
+                                                origin: event.position,
+                                                grab: Point {
+                                                    x: f32::from(event.position.x - origin.x),
+                                                    y: f32::from(event.position.y - origin.y),
+                                                },
+                                                width: w,
+                                                height: h,
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Middle,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.close_tab_from_mouse(id, cx);
+                                    }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, event: &MouseDownEvent, _w, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(s) = this.session.upgrade() {
+                                            s.update(cx, |s, cx| {
+                                                let anchor =
+                                                    s.surface_point_to_frame(false, event.position);
+                                                let _ = s.request_menu(
+                                                    MenuKind::Tab,
+                                                    id.get(),
+                                                    anchor,
+                                                    event.modifiers.shift,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    }),
+                                )
+                                .on_hover(move |hovered, _window, cx| {
+                                    if *hovered {
+                                        let Some((dragging, tab_width, update_delay)) =
+                                            hover_entity
+                                                .update(cx, |this, _| {
+                                                    if this.drag.is_dragging() {
+                                                        return (true, 0.0, false);
+                                                    }
+                                                    let w = this
+                                                        .last_widths
+                                                        .active
+                                                        .max(this.last_widths.inactive);
+                                                    let changed =
+                                                        (w - this.hover_width).abs() > 0.5;
+                                                    if changed {
+                                                        this.hover_width = w;
+                                                    }
+                                                    (false, w, changed)
+                                                })
+                                                .ok()
+                                        else {
+                                            return;
+                                        };
+                                        if dragging {
+                                            return;
+                                        }
+                                        let Some(bounds) = *pill_bounds_hover.borrow() else {
+                                            return;
+                                        };
+                                        if let Some(s) = hover_session.upgrade() {
+                                            s.update(cx, |s, cx| {
+                                                if update_delay {
+                                                    s.set_tab_preview_delay(
+                                                        tab_width,
+                                                        TAB_PINNED_WIDTH,
+                                                        TAB_STANDARD_WIDTH,
+                                                        cx,
+                                                    );
+                                                }
+                                                let anchor =
+                                                    s.surface_bounds_to_frame(false, bounds);
+                                                s.schedule_tab_preview(id, anchor, true, cx);
+                                            });
+                                        }
+                                    } else if let Some(s) = hover_session.upgrade() {
+                                        s.update(cx, |s, cx| s.note_tab_preview_exit(id, cx));
+                                    }
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.drag.is_dragging() {
+                                        return;
+                                    }
+                                    this.request(cx, move |browser, cx| {
+                                        browser.activate_tab(id, cx);
+                                    });
+                                }))
+                                .into_any_element(),
+                        )
+                    }
+                    DisplayedRow::PinnedHeader
+                    | DisplayedRow::TodayHeader
+                    | DisplayedRow::NewTabRow => None,
+                }
+            })
+            .collect();
+
+        let surface_rec = Rc::clone(&self.drag.recorder);
+        let closing_bounds_probe = Rc::clone(&self.closing_bounds);
+        let strip_caption = Rc::clone(&self.caption_controls);
+        let strip_session = self.session.clone();
+        let drag_active = self.drag.is_active();
+        let closing_active = self.closing.is_active();
+        let drag_weak = cx.entity().downgrade();
+        let move_weak = drag_weak.clone();
+        let closing_weak = drag_weak.clone();
+        let up_weak = drag_weak;
+        let surface_probe = canvas(
+            move |bounds, window, _| {
+                surface_rec.borrow_mut().surface_bounds = Some(bounds);
+                *closing_bounds_probe.borrow_mut() = Some(bounds);
+                strip_caption.borrow_mut().begin_strip_pass();
+                schedule_caption_publish(&strip_caption, &strip_session, window);
+            },
+            move |_, (), window, _| {
+                if closing_active {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Capture {
+                            drop(closing_weak.update(cx, |this, cx| {
+                                this.on_closing_mouse_move(event.position, cx);
+                            }));
+                        }
+                    });
+                }
+                if !drag_active {
+                    return;
+                }
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        drop(move_weak.update(cx, |this, cx| {
+                            this.on_mouse_move(event, window, cx);
+                        }));
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        drop(up_weak.update(cx, |this, cx| {
+                            this.on_mouse_up(event, window, cx);
+                        }));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+
+        let needs_frame = self.width_motion.is_animating() || self.icon_anims.is_animating();
+        if needs_frame && !self.animation_scheduled {
+            self.animation_scheduled = true;
+            let anim_weak = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                drop(anim_weak.update(cx, HorizontalTabStrip::tick_animations));
+            });
+        }
+
+        let drag_overlay = if self.drag.is_dragging() {
+            let rec = self.drag.recorder.borrow();
+            let slots = rec.measured_slots();
+            let origin = rec
+                .surface_bounds
+                .map_or_else(GpuiPoint::default, |b| b.origin);
+            render_drag_overlay(&self.drag, &slots, origin, (44.0, 44.0), rtl, &theme)
+        } else {
+            None
+        };
+
+        let new_tab_inner = IconButton::new(
+            "top-chrome-new-tab",
+            Icon::Role(IconRole::Add),
+            t!("sidebar-new-tab"),
+        )
+        .size(theme.spacing.button_size)
+        .icon_size(theme.spacing.icon_size)
+        .color(colors.icon)
+        .surface(colors.surface)
+        // New tab buttons follow the "New tab opens" setting (`shell.cpp:522-546`).
+        .on_click(cx.listener(|this, _, _, cx| {
+            if let Some(session) = this.session.upgrade() {
+                cx.defer(move |cx| session.update(cx, ShellSession::open_launcher));
+            }
+        }));
+        let new_tab_btn = div().flex_none().mx(theme.spacing.button_margin).child(
+            div()
+                .relative()
+                .size(theme.spacing.button_size)
+                .child(top_chrome_new_tab_probe(Rc::clone(&self.caption_controls)))
+                .child(new_tab_inner),
+        );
+
+        div()
+            .id("horizontal-tab-strip-root")
+            .relative()
+            .size_full()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(surface_probe)
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(px(tabs_viewport_w))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .children(strip_elements),
+            )
+            .child(new_tab_btn)
+            .children(drag_overlay)
+            .into_any_element()
+    }
+}
+
+fn assign_group(slots: &mut [StripSlot], begin: usize, end: usize, kind: StripGroup) {
+    for (i, slot) in slots
+        .iter_mut()
+        .enumerate()
+        .skip(begin)
+        .take(end.saturating_sub(begin))
+    {
+        *slot = StripSlot {
+            group: kind,
+            first: i == begin,
+            last: i + 1 == end,
+        };
+    }
+}

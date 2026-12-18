@@ -1,0 +1,15 @@
+[package]
+name = "kr_i18n"
+description = "Translatable user-visible text for KryptonRS, read from Fluent files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+fluent-bundle.workspace = true
+gpui.workspace = true
+log.workspace = true
+unic-langid.workspace = true
+
+[lints]
+workspace = true

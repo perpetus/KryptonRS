@@ -1,0 +1,326 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:03:58 +0530
+Subject: [PATCH 06/20] windows: attach GPUI to a host-owned STA message loop
+
+---
+ crates/gpui_platform/src/gpui_platform.rs     |  8 +++
+ .../src/fast/app_borrow.rs                    | 10 ++++
+ .../src/fast/attached.rs                      | 39 +++++++++++++
+ .../src/fast/frame_schedule.rs                |  6 +-
+ crates/gpui_platform_windows/src/fast/mod.rs  |  1 +
+ crates/gpui_platform_windows/src/platform.rs  | 57 +++++++++++++++----
+ 6 files changed, 106 insertions(+), 15 deletions(-)
+ create mode 100644 crates/gpui_platform_windows/src/fast/attached.rs
+
+diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
+index 02076a04..8057578f 100644
+--- a/crates/gpui_platform/src/gpui_platform.rs
++++ b/crates/gpui_platform/src/gpui_platform.rs
+@@ -19,6 +19,14 @@ pub fn application() -> gpui::Application {
+     gpui::Application::with_platform(current_platform(false))
+ }
+ 
++/// Create a Windows application on a host-owned OLE STA and message loop.
++/// Start it with [`gpui::Application::run_embedded`].
++#[cfg(target_os = "windows")]
++pub fn application_attached() -> gpui::Result<gpui::Application> {
++    let platform = gpui_platform_windows::WindowsPlatform::new_attached()?;
++    Ok(gpui::Application::with_platform(Rc::new(platform)))
++}
++
+ pub fn headless() -> gpui::Application {
+     gpui::Application::with_platform(current_platform(true))
+ }
+diff --git a/crates/gpui_platform_windows/src/fast/app_borrow.rs b/crates/gpui_platform_windows/src/fast/app_borrow.rs
+index 5fca1f8c..83811bd5 100644
+--- a/crates/gpui_platform_windows/src/fast/app_borrow.rs
++++ b/crates/gpui_platform_windows/src/fast/app_borrow.rs
+@@ -156,6 +156,16 @@ pub(crate) fn handle_timer(
+     Some(0)
+ }
+ 
++/// Drops an attached platform's deferred messages and stops its timer.
++pub(crate) fn discard(platform: &crate::platform::WindowsPlatformInner) {
++    DEFERRED.with_borrow_mut(VecDeque::clear);
++    if TIMER_ARMED.replace(false) {
++        let hwnd = platform.dispatcher.platform_window_handle.as_raw();
++        // This timer belongs to the embedded platform's private HWND.
++        unsafe { KillTimer(Some(hwnd), DEFERRED_EVENTS_TIMER_ID) }.log_err();
++    }
++}
++
+ /// Handles deferred events oldest first, until the queue empties or the app is borrowed again.
+ pub(crate) fn drain(platform: &crate::platform::WindowsPlatformInner) {
+     let platform_window = platform.dispatcher.platform_window_handle.as_raw();
+diff --git a/crates/gpui_platform_windows/src/fast/attached.rs b/crates/gpui_platform_windows/src/fast/attached.rs
+new file mode 100644
+index 00000000..2e0d1be0
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/attached.rs
+@@ -0,0 +1,39 @@
++//! Lifecycle for a Windows platform whose UI message loop belongs to its host.
++
++use anyhow::{Result, ensure};
++use windows::{
++    UI::ViewManagement::UISettings,
++    Win32::System::Com::{
++        APTTYPE, APTTYPE_MAINSTA, APTTYPE_STA, APTTYPEQUALIFIER, CoGetApartmentType,
++    },
++};
++
++use crate::WindowsPlatform;
++
++impl WindowsPlatform {
++    /// Construct a windowed platform on the host's existing OLE STA thread.
++    ///
++    /// Use `Application::run_embedded` and keep dispatching Win32 messages on
++    /// this thread. Drop the application and platform on the same thread
++    /// after closing all of its windows.
++    pub fn new_attached() -> Result<Self> {
++        require_sta()?;
++        let platform = Self::new_with_loop(false, true)?;
++        // Exercise the same WinRT factory cache used by system settings.
++        let _ = UISettings::new()?.AnimationsEnabled()?;
++        require_sta()?;
++        Ok(platform)
++    }
++}
++
++fn require_sta() -> Result<()> {
++    let mut apartment = APTTYPE::default();
++    let mut qualifier = APTTYPEQUALIFIER::default();
++    // Only queries this thread. The host owns the matching OLE initialization.
++    unsafe { CoGetApartmentType(&mut apartment, &mut qualifier) }?;
++    ensure!(
++        matches!(apartment, APTTYPE_STA | APTTYPE_MAINSTA),
++        "an attached GPUI platform requires the host's OLE STA"
++    );
++    Ok(())
++}
+diff --git a/crates/gpui_platform_windows/src/fast/frame_schedule.rs b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
+index edd38991..cc8a3ebf 100644
+--- a/crates/gpui_platform_windows/src/fast/frame_schedule.rs
++++ b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
+@@ -212,11 +212,9 @@ impl Worker {
+         }
+     }
+ 
+-    pub(crate) fn wait(&self, stopped: &AtomicBool) -> Option<bool> {
++    pub(crate) fn wait(&self, stopped: &AtomicBool, allow_device_poll: bool) -> Option<bool> {
+         // Keep device recovery available if Windows cannot register device notification.
+-        let timeout = self
+-            .device_wake
+-            .is_none()
++        let timeout = (allow_device_poll && self.device_wake.is_none())
+             .then_some(NO_DEVICE_NOTIFICATION_POLL);
+         self.wake.wait_for_work(stopped, timeout)
+     }
+diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
+index 0719a0dc..fb0c3733 100644
+--- a/crates/gpui_platform_windows/src/fast/mod.rs
++++ b/crates/gpui_platform_windows/src/fast/mod.rs
+@@ -8,6 +8,7 @@
+ //! topic.
+ 
+ pub(crate) mod app_borrow;
++pub(crate) mod attached;
+ pub(crate) mod backdrop;
+ pub(crate) mod caption_buttons;
+ pub(crate) mod class_names;
+diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
+index 8fc11371..23978d6c 100644
+--- a/crates/gpui_platform_windows/src/platform.rs
++++ b/crates/gpui_platform_windows/src/platform.rs
+@@ -65,6 +65,7 @@ pub struct WindowsPlatform {
+     // The below members will never change throughout the entire lifecycle of the app.
+     /// Created with `headless()`: never windowed, and without a real text system.
+     headless: bool,
++    fast_attached: bool,
+     icon: HICON,
+     foreground_executor: ForegroundExecutor,
+     text_system: Arc<dyn PlatformTextSystem>,
+@@ -80,6 +81,7 @@ pub struct WindowsPlatform {
+ }
+ 
+ pub(crate) struct WindowsPlatformInner {
++    fast_attached: bool,
+     pub(crate) popup_focus: crate::window::anchored_popup::PopupFocusTracker,
+     state: WindowsPlatformState,
+     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+@@ -186,13 +188,17 @@ impl Drop for PowerRequest {
+ 
+ impl WindowsPlatform {
+     pub fn new(headless: bool) -> Result<Self> {
++        Self::new_with_loop(headless, false)
++    }
++
++    pub(crate) fn new_with_loop(headless: bool, fast_attached: bool) -> Result<Self> {
+         anyhow::ensure!(
+             headless || cfg!(feature = "d3d11"),
+             WINDOWING_REQUIRES_D3D11
+         );
+         crate::fast::winrt_factory::keep_factories_loaded();
+-        unsafe {
+-            OleInitialize(None).context("unable to initialize Windows OLE")?;
++        if !fast_attached {
++            unsafe { OleInitialize(None).context("unable to initialize Windows OLE")? };
+         }
+         // A platform that can become windowed needs the real text system from the start: the app
+         // keeps the one it's created with.
+@@ -213,6 +219,7 @@ impl WindowsPlatform {
+         register_platform_window_class();
+         let mut context = PlatformWindowCreateContext {
+             inner: None,
++            fast_attached,
+             raw_window_handles: Arc::downgrade(&raw_window_handles),
+             validation_number,
+             main_sender: Some(main_sender),
+@@ -273,6 +280,7 @@ impl WindowsPlatform {
+             vsync_stop: RefCell::new(None),
+             cloak_hook: None,
+             headless,
++            fast_attached,
+             icon,
+             foreground_executor,
+             text_system,
+@@ -290,6 +298,9 @@ impl WindowsPlatform {
+                 &platform.inner,
+             )?);
+         }
++        if fast_attached {
++            platform.attach_gpu()?;
++        }
+         Ok(platform)
+     }
+ 
+@@ -482,6 +493,7 @@ impl WindowsPlatform {
+         let stop = Arc::new(AtomicBool::new(false));
+         *self.vsync_stop.borrow_mut() = Some(stop.clone());
+         let validation_number = self.inner.validation_number;
++        let fast_attached = self.fast_attached;
+         let all_windows = Arc::downgrade(&self.raw_window_handles);
+         let fast_frame_wake =
+             crate::fast::frame_schedule::frame_wake(&self.inner.state.draw_coordinator);
+@@ -496,7 +508,7 @@ impl WindowsPlatform {
+                     fast_frame_wake,
+                     &crate::fast::frame_schedule::WatchedDevice::device(&fast_device),
+                 );
+-                while let Some(parked) = fast_worker.wait(&stop) {
++                while let Some(parked) = fast_worker.wait(&stop, !fast_attached) {
+                     let signal_source = fast_worker.next(&vsync_provider, parked);
+                     let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
+                     if stop.load(Ordering::Acquire) {
+@@ -640,6 +652,10 @@ impl Platform for WindowsPlatform {
+     }
+ 
+     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
++        if self.fast_attached {
++            on_finish_launching();
++            return;
++        }
+         if !self.headless {
+             self.connect_initially();
+         }
+@@ -667,6 +683,9 @@ impl Platform for WindowsPlatform {
+     }
+ 
+     fn quit(&self) {
++        if self.fast_attached {
++            return;
++        }
+         self.foreground_executor()
+             .spawn(async { unsafe { PostQuitMessage(0) } })
+             .detach();
+@@ -701,6 +720,9 @@ impl Platform for WindowsPlatform {
+     }
+ 
+     fn restart(&self, binary_path: Option<PathBuf>, arguments: Vec<OsString>) {
++        if self.fast_attached {
++            return;
++        }
+         let pid = std::process::id();
+         let Some(app_path) = binary_path.or(self.app_path().log_err()) else {
+             return;
+@@ -1221,6 +1243,7 @@ impl WindowsPlatformInner {
+         let state = WindowsPlatformState::new();
+         Ok(Rc::new(Self {
+             state,
++            fast_attached: context.fast_attached,
+             popup_focus: Default::default(),
+             raw_window_handles: context.raw_window_handles.clone(),
+             foreground_executor: ForegroundExecutor::new(dispatcher.clone()),
+@@ -1347,6 +1370,9 @@ impl WindowsPlatformInner {
+     }
+ 
+     fn handle_end_session(&self) -> Option<isize> {
++        if self.fast_attached {
++            return Some(0);
++        }
+         let mut shutdown_completed = false;
+         self.with_callback(
+             |callbacks| &callbacks.quit,
+@@ -1391,12 +1417,12 @@ impl WindowsPlatformInner {
+ 
+     #[inline]
+     fn run_foreground_task(&self) -> Option<isize> {
+-        const MAIN_TASK_TIMEOUT: u128 = 10;
++        let task_budget_ms = if self.fast_attached { 1 } else { 10 };
+ 
+         let start = std::time::Instant::now();
+         'tasks: loop {
+             'timeout_loop: loop {
+-                if start.elapsed().as_millis() >= MAIN_TASK_TIMEOUT {
++                if start.elapsed().as_millis() >= task_budget_ms {
+                     log::debug!("foreground task timeout reached");
+                     // we spent our budget on gpui tasks, we likely have a lot of work queued so drain system events first to stay responsive
+                     // then quit out of foreground work to allow us to process other gpui events first before returning back to foreground task work
+@@ -1413,11 +1439,13 @@ impl WindowsPlatformInner {
+                     };
+                     // We need to process a paint message here as otherwise we will re-enter `run_foreground_task` before painting if we have work remaining.
+                     // The reason for this is that windows prefers custom application message processing over system messages.
+-                    if peek_msg(&mut msg, PM_QS_PAINT) {
+-                        process_message(&msg);
+-                    }
+-                    while peek_msg(&mut msg, PM_QS_INPUT) {
+-                        process_message(&msg);
++                    if !self.fast_attached {
++                        if peek_msg(&mut msg, PM_QS_PAINT) {
++                            process_message(&msg);
++                        }
++                        while peek_msg(&mut msg, PM_QS_INPUT) {
++                            process_message(&msg);
++                        }
+                     }
+                     // Allow the main loop to process other gpui events before going back into `run_foreground_task`
+                     unsafe {
+@@ -1576,6 +1604,10 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
+ impl Drop for WindowsPlatform {
+     fn drop(&mut self) {
+         self.cloak_hook.take();
++        if self.fast_attached {
++            crate::fast::app_borrow::discard(&self.inner);
++            crate::fast::popup_host::platform_stopped();
++        }
+         if let Some(stop) = self.vsync_stop.borrow_mut().take() {
+             crate::fast::frame_schedule::stop_vsync(stop, &self.inner.state.draw_coordinator);
+         }
+@@ -1590,7 +1622,9 @@ impl Drop for WindowsPlatform {
+             DestroyWindow(self.handle)
+                 .context("Destroying platform window")
+                 .log_err();
+-            OleUninitialize();
++            if !self.fast_attached {
++                OleUninitialize();
++            }
+         }
+     }
+ }
+@@ -1612,6 +1646,7 @@ pub(crate) struct WindowCreationInfo {
+ }
+ 
+ struct PlatformWindowCreateContext {
++    fast_attached: bool,
+     inner: Option<Result<Rc<WindowsPlatformInner>>>,
+     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+     validation_number: usize,

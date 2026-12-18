@@ -1,0 +1,410 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 19:13:13 +0530
+Subject: [PATCH 07/20] windows: support hosted child surfaces
+
+---
+ crates/gpui/src/platform.rs                   |  9 ++
+ crates/gpui/src/window.rs                     |  4 +
+ crates/gpui_platform_windows/src/events.rs    | 13 +--
+ .../src/fast/hosted_child.rs                  | 56 ++++++++++++
+ crates/gpui_platform_windows/src/fast/mod.rs  |  1 +
+ crates/gpui_platform_windows/src/platform.rs  |  2 +-
+ crates/gpui_platform_windows/src/window.rs    | 86 ++++++++++++++++---
+ .../src/window/anchored_popup.rs              |  5 +-
+ 8 files changed, 154 insertions(+), 22 deletions(-)
+ create mode 100644 crates/gpui_platform_windows/src/fast/hosted_child.rs
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index d4233a8c..a905b0ad 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -2855,6 +2855,11 @@ pub struct WindowOptions {
+     /// child HWNDs (such as a system-backdrop bridge or embedded native view) that GPUI's transparent
+     /// swap chain must draw over.
+     pub topmost_direct_composition: bool,
++
++    /// Native parent on an attached Windows UI thread. Bounds are in
++    /// parent-client DIPs. The host owns sizing and activation.
++    #[cfg(target_os = "windows")]
++    pub native_child_parent: Option<std::num::NonZeroIsize>,
+ }
+ 
+ /// The variables that can be configured when creating a new window
+@@ -2928,6 +2933,8 @@ pub struct WindowParams {
+ 
+     #[cfg(target_os = "windows")]
+     pub topmost_direct_composition: bool,
++    #[cfg(target_os = "windows")]
++    pub native_child_parent: Option<std::num::NonZeroIsize>,
+ }
+ 
+ /// Represents the status of how a window should be opened.
+@@ -2994,6 +3001,8 @@ impl Default for WindowOptions {
+             tabbing_identifier: None,
+             use_display_p3: false,
+             topmost_direct_composition: false,
++            #[cfg(target_os = "windows")]
++            native_child_parent: None,
+         }
+     }
+ }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index ce4bb3cf..e7b7b247 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -2017,6 +2017,8 @@ impl Window {
+             use_display_p3,
+             #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+             topmost_direct_composition,
++            #[cfg(target_os = "windows")]
++            native_child_parent,
+         } = options;
+ 
+         let initial_window_title = titlebar
+@@ -2064,6 +2066,8 @@ impl Window {
+                 use_display_p3,
+                 #[cfg(target_os = "windows")]
+                 topmost_direct_composition,
++                #[cfg(target_os = "windows")]
++                native_child_parent,
+             },
+         )?;
+ 
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index 6c4d99a2..9963d3bd 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -107,10 +107,11 @@ impl WindowsWindowInner {
+             // press, `DefWindowProc` never sees it, so the window is never activated at all.
+             // So, let's eagerly activate the window.
+             WM_MOUSEACTIVATE => {
+-                let passive = self
+-                    .anchored_popup
+-                    .as_ref()
+-                    .is_some_and(|popup| !popup.grab);
++                let passive = self.hosted_child
++                    || self
++                        .anchored_popup
++                        .as_ref()
++                        .is_some_and(|popup| !popup.grab);
+                 Some(if passive { MA_NOACTIVATE } else { MA_ACTIVATE } as isize)
+             }
+             WM_NCACTIVATE => self.handle_ncactivate_msg(handle, wparam, lparam),
+@@ -830,7 +831,7 @@ impl WindowsWindowInner {
+         wparam: WPARAM,
+         lparam: LPARAM,
+     ) -> Option<isize> {
+-        if self.is_anchored_popup() {
++        if self.is_anchored_popup() || self.hosted_child {
+             return Some(0);
+         }
+         if !self.hide_title_bar || self.state.is_fullscreen() {
+@@ -1133,7 +1134,7 @@ impl WindowsWindowInner {
+     }
+ 
+     fn handle_hit_test_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+-        if self.is_anchored_popup() {
++        if self.is_anchored_popup() || self.hosted_child {
+             return Some(HTCLIENT as isize);
+         }
+         if self.state.is_fullscreen() {
+diff --git a/crates/gpui_platform_windows/src/fast/hosted_child.rs b/crates/gpui_platform_windows/src/fast/hosted_child.rs
+new file mode 100644
+index 00000000..565f76de
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/hosted_child.rs
+@@ -0,0 +1,56 @@
++//! Native child geometry for an attached Windows platform.
++
++use std::num::NonZeroIsize;
++
++use anyhow::{Context as _, Result, ensure};
++use gpui::{Bounds, DevicePixels, WindowBounds};
++use windows::Win32::{
++    Foundation::HWND,
++    Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
++    System::Threading::GetCurrentThreadId,
++    UI::{
++        HiDpi::GetDpiForWindow,
++        WindowsAndMessaging::{GetWindowThreadProcessId, USER_DEFAULT_SCREEN_DPI},
++    },
++};
++
++use crate::display::WindowsDisplay;
++
++pub(crate) struct HostedChild {
++    pub parent: HWND,
++    pub display: WindowsDisplay,
++    pub bounds: Bounds<DevicePixels>,
++}
++
++impl HostedChild {
++    pub(crate) fn new(
++        raw_parent: NonZeroIsize,
++        window_bounds: WindowBounds,
++        attached: bool,
++    ) -> Result<Self> {
++        ensure!(
++            attached,
++            "a native child needs an attached Windows platform"
++        );
++        let WindowBounds::Windowed(bounds) = window_bounds else {
++            anyhow::bail!("a native child needs explicit client bounds");
++        };
++        let parent = HWND(raw_parent.get() as *mut _);
++        let owner_thread = unsafe { GetWindowThreadProcessId(parent, None) };
++        let current_thread = unsafe { GetCurrentThreadId() };
++        ensure!(
++            owner_thread == current_thread,
++            "the native parent must live on the attached UI thread"
++        );
++        let dpi = unsafe { GetDpiForWindow(parent) };
++        ensure!(dpi != 0, "failed to determine native parent DPI");
++        let monitor = unsafe { MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST) };
++        let display = WindowsDisplay::new(WindowsDisplay::display_id_for_monitor(monitor))
++            .context("failed to determine the native parent's monitor")?;
++        Ok(Self {
++            parent,
++            display,
++            bounds: bounds.to_device_pixels(dpi as f32 / USER_DEFAULT_SCREEN_DPI as f32),
++        })
++    }
++}
+diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
+index fb0c3733..e233fdae 100644
+--- a/crates/gpui_platform_windows/src/fast/mod.rs
++++ b/crates/gpui_platform_windows/src/fast/mod.rs
+@@ -19,6 +19,7 @@ pub(crate) mod device_wake;
+ pub(crate) mod drop_target_helper;
+ pub(crate) mod font_fallback;
+ pub(crate) mod frame_schedule;
++pub(crate) mod hosted_child;
+ pub(crate) mod initial_placement;
+ pub(crate) mod minimize_restore;
+ #[cfg(test)]
+diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
+index 23978d6c..8fc191cd 100644
+--- a/crates/gpui_platform_windows/src/platform.rs
++++ b/crates/gpui_platform_windows/src/platform.rs
+@@ -81,7 +81,7 @@ pub struct WindowsPlatform {
+ }
+ 
+ pub(crate) struct WindowsPlatformInner {
+-    fast_attached: bool,
++    pub(crate) fast_attached: bool,
+     pub(crate) popup_focus: crate::window::anchored_popup::PopupFocusTracker,
+     state: WindowsPlatformState,
+     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 2755093c..564348cf 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -123,6 +123,7 @@ pub(crate) struct WindowsWindowInner {
+     pub(crate) platform_window_handle: HWND,
+     pub(crate) parent_hwnd: Option<HWND>,
+     pub(crate) anchored_popup: Option<anchored_popup::AnchoredPopupState>,
++    pub(crate) hosted_child: bool,
+     windows_build_number: u32,
+ }
+ 
+@@ -336,6 +337,7 @@ impl WindowsWindowInner {
+             system_settings: WindowsSystemSettings::new(),
+             parent_hwnd: context.parent_hwnd,
+             anchored_popup: context.anchored_popup.take(),
++            hosted_child: context.hosted_child,
+             windows_build_number: context.windows_build_number,
+         }))
+     }
+@@ -541,6 +543,7 @@ struct WindowCreateContext {
+     draw_coordinator: Rc<DrawCoordinator>,
+     parent_hwnd: Option<HWND>,
+     anchored_popup: Option<anchored_popup::AnchoredPopupState>,
++    hosted_child: bool,
+     border_offset: WindowBorderOffset,
+     client_bounds: Bounds<DevicePixels>,
+     restore_bounds: Bounds<DevicePixels>,
+@@ -573,6 +576,24 @@ impl WindowsWindow {
+             graphics,
+             draw_coordinator,
+         } = creation_info;
++        let hosted_child = params
++            .native_child_parent
++            .map(|parent| {
++                anyhow::ensure!(
++                    params.kind == WindowKind::Normal,
++                    "a native child needs normal window kind"
++                );
++                crate::fast::hosted_child::HostedChild::new(
++                    parent,
++                    params.window_bounds,
++                    platform
++                        .upgrade()
++                        .is_some_and(|platform| platform.fast_attached),
++                )
++            })
++            .transpose()?;
++        let is_hosted_child = hosted_child.is_some();
++        let child_parent = hosted_child.as_ref().map(|child| child.parent);
+         register_window_class(icon);
+         let parent_hwnd = if params.kind == WindowKind::Dialog {
+             let parent_window = unsafe { GetActiveWindow() };
+@@ -589,6 +610,7 @@ impl WindowsWindow {
+             None
+         };
+         let hide_title_bar = is_anchored_popup
++            || is_hosted_child
+             || params
+                 .titlebar
+                 .as_ref()
+@@ -603,7 +625,12 @@ impl WindowsWindow {
+                 .unwrap_or(""),
+         );
+ 
+-        let (mut dwexstyle, dwstyle) = if let Some(options) = popup_options {
++        let (mut dwexstyle, dwstyle) = if is_hosted_child {
++            (
++                WS_EX_NOREDIRECTIONBITMAP,
++                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
++            )
++        } else if let Some(options) = popup_options {
+             let mut style = WS_EX_TOOLWINDOW;
+             if !options.grab {
+                 style |= WS_EX_NOACTIVATE;
+@@ -630,7 +657,7 @@ impl WindowsWindow {
+ 
+             (dwexstyle, dwstyle)
+         };
+-        let dwstyle = if is_anchored_popup {
++        let dwstyle = if is_anchored_popup || is_hosted_child {
+             dwstyle
+         } else {
+             dwexstyle |= WS_EX_WINDOWEDGE;
+@@ -650,11 +677,36 @@ impl WindowsWindow {
+             fullscreen,
+             created,
+             anchored_popup,
+-        ) = if let Some(options) = popup_options {
++        ) = if let Some(child) = hosted_child {
++            let bounds = child.bounds;
++            (
++                child.display,
++                WindowBorderOffset::default(),
++                bounds,
++                bounds,
++                None,
++                StyleAndBounds {
++                    style: dwstyle,
++                    x: bounds.origin.x.0,
++                    y: bounds.origin.y.0,
++                    cx: bounds.size.width.0.max(1),
++                    cy: bounds.size.height.0.max(1),
++                },
++                None,
++            )
++        } else if let Some(options) = popup_options {
+             let parent = platform
+                 .upgrade()
+                 .and_then(|platform| platform.window_by_handle(options.parent))
+                 .context("anchored popup parent window is no longer open")?;
++            let owner = if parent.hosted_child {
++                // A Windows owned window needs a top-level owner. Keep the
++                // anchor relative to the child, but activate and return to
++                // the native frame that owns the page's keyboard focus.
++                unsafe { GetAncestor(parent.hwnd, GA_ROOT) }
++            } else {
++                parent.hwnd
++            };
+             let mut client_origin = POINT::default();
+             // The parent is a live tracked window on this thread.
+             let _ = unsafe { ClientToScreen(parent.hwnd, &mut client_origin) };
+@@ -704,10 +756,7 @@ impl WindowsWindow {
+                 bounds,
+                 None,
+                 created,
+-                Some(anchored_popup::AnchoredPopupState::new(
+-                    parent.hwnd,
+-                    options.grab,
+-                )),
++                Some(anchored_popup::AnchoredPopupState::new(owner, options.grab)),
+             )
+         } else {
+             let display = if let Some(display_id) = params.display_id {
+@@ -762,16 +811,17 @@ impl WindowsWindow {
+         let owner_hwnd = anchored_popup
+             .as_ref()
+             .map(|popup| popup.owner_hwnd)
+-            .or(parent_hwnd);
++            .or(parent_hwnd)
++            .or(child_parent);
+         let is_fullscreen = fullscreen.is_some();
+         let mut context = WindowCreateContext {
+             inner: None,
+             handle,
+             hide_title_bar,
+             display,
+-            is_movable: !is_anchored_popup && params.is_movable,
+-            is_resizable: !is_anchored_popup && params.is_resizable,
+-            is_minimizable: !is_anchored_popup && params.is_minimizable,
++            is_movable: !is_anchored_popup && !is_hosted_child && params.is_movable,
++            is_resizable: !is_anchored_popup && !is_hosted_child && params.is_resizable,
++            is_minimizable: !is_anchored_popup && !is_hosted_child && params.is_minimizable,
+             min_size: params.window_min_size,
+             executor,
+             current_cursor,
+@@ -788,6 +838,7 @@ impl WindowsWindow {
+             draw_coordinator,
+             parent_hwnd,
+             anchored_popup,
++            hosted_child: is_hosted_child,
+             border_offset,
+             client_bounds,
+             restore_bounds,
+@@ -817,14 +868,18 @@ impl WindowsWindow {
+         let this = this.unwrap();
+ 
+         register_drag_drop(&this)?;
+-        set_non_rude_hwnd(hwnd, !is_fullscreen);
+-        configure_dwm_dark_mode(hwnd, appearance);
++        if !is_hosted_child {
++            set_non_rude_hwnd(hwnd, !is_fullscreen);
++            configure_dwm_dark_mode(hwnd, appearance);
++        }
+         if params.kind == WindowKind::PopUp || is_anchored_popup {
+             hide_dwm_border(hwnd, windows_build_number);
+         }
+         // Both show the window in the state it was created in, while
+         // `SW_SHOWNOACTIVATE` would restore a maximized window.
+-        let show = if let Some(options) = popup_options {
++        let show = if is_hosted_child {
++            SW_SHOWNA
++        } else if let Some(options) = popup_options {
+             if params.show && options.grab && params.focus {
+                 SW_SHOW
+             } else {
+@@ -1085,6 +1140,9 @@ impl PlatformWindow for WindowsWindow {
+     }
+ 
+     fn activate(&self) {
++        if self.inner.hosted_child {
++            return;
++        }
+         let hwnd = self.inner.hwnd;
+         let this = self.inner.clone();
+         self.inner
+diff --git a/crates/gpui_platform_windows/src/window/anchored_popup.rs b/crates/gpui_platform_windows/src/window/anchored_popup.rs
+index 708e7357..dd539a71 100644
+--- a/crates/gpui_platform_windows/src/window/anchored_popup.rs
++++ b/crates/gpui_platform_windows/src/window/anchored_popup.rs
+@@ -76,7 +76,10 @@ impl PopupFocusTracker {
+         let mut current = popup;
+         let mut last_owner = None;
+         for _ in 0..16 {
+-            let window = platform.window_from_hwnd(current)?;
++            let Some(window) = platform.window_from_hwnd(current) else {
++                // The terminal owner can be a foreign top-level host.
++                return last_owner;
++            };
+             let Some(owner) = window.popup_owner() else {
+                 return last_owner;
+             };

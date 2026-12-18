@@ -1,0 +1,88 @@
+{
+  "folder": {
+    "fluent": "folder_open",
+    "lucide": "folder-open",
+    "phosphor": "folder-open",
+    "tabler": "folder-open"
+  },
+  "folder_add": {
+    "fluent": "folder_add",
+    "lucide": "folder-plus",
+    "phosphor": "folder-plus",
+    "tabler": "folder-plus"
+  },
+  "file": {
+    "fluent": "document",
+    "lucide": "file",
+    "phosphor": "file",
+    "tabler": "file",
+    "radix": "File"
+  },
+  "arrow_export_up": {
+    "fluent": "arrow_export_up",
+    "lucide": "upload",
+    "phosphor": "upload-simple",
+    "tabler": "upload",
+    "radix": "Upload"
+  },
+  "tab_desktop_multiple": {
+    "fluent": "tab_desktop_multiple",
+    "lucide": "panels-top-left",
+    "phosphor": "browsers",
+    "tabler": "app-window",
+    "radix": "Layers"
+  },
+  "layout_cell_four": {
+    "fluent": "layout_cell_four",
+    "lucide": "layout-grid",
+    "phosphor": "squares-four",
+    "tabler": "layout-grid",
+    "radix": "Grid"
+  },
+  "layout_rows": {
+    "fluent": "split_vertical",
+    "lucide": "rows-2",
+    "phosphor": "rows",
+    "tabler": "layout-rows",
+    "radix": "Rows"
+  },
+  "split": {
+    "fluent": "split_horizontal",
+    "lucide": "columns-2",
+    "phosphor": "columns",
+    "tabler": "layout-columns",
+    "radix": "Columns"
+  },
+  "link": {
+    "fluent": "link",
+    "lucide": "link",
+    "phosphor": "link",
+    "tabler": "link",
+    "radix": "Link2"
+  },
+  "link_off": {
+    "fluent": "link_dismiss",
+    "lucide": "unlink",
+    "phosphor": "link-break",
+    "tabler": "link-off",
+    "radix": "LinkBreak2"
+  },
+  "archive": {
+    "fluent": "archive",
+    "lucide": "archive",
+    "phosphor": "archive",
+    "tabler": "archive",
+    "radix": "Archive"
+  },
+  "unarchive": {
+    "fluent": "archive_arrow_back",
+    "lucide": "archive-restore",
+    "phosphor": "box-arrow-up"
+  },
+  "book_open": {
+    "fluent": "book_open",
+    "lucide": "book-open",
+    "phosphor": "book-open",
+    "tabler": "book"
+  }
+}

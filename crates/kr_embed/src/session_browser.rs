@@ -1,0 +1,928 @@
+//! `kr_shell::Browser` implementation backed by `kr_embed`'s C ABI host callbacks.
+
+use std::{cell::RefCell, mem::size_of, num::NonZeroU32, ptr::null, rc::Rc};
+
+use gpui::{App, Context, WeakEntity};
+use kr_abi_types::{
+    KrAddressKey, KrAddressKey_KR_ADDRESS_KEY_CONTROL, KrAddressKey_KR_ADDRESS_KEY_DELETE_MATCH,
+    KrAddressKey_KR_ADDRESS_KEY_DOWN, KrAddressKey_KR_ADDRESS_KEY_ESCAPE,
+    KrAddressKey_KR_ADDRESS_KEY_PAGE_DOWN, KrAddressKey_KR_ADDRESS_KEY_PAGE_UP,
+    KrAddressKey_KR_ADDRESS_KEY_TAB, KrAddressKey_KR_ADDRESS_KEY_UP, KrMultiPageCommand,
+    KrMultiPageCommandKind_KR_MULTI_PAGE_CHOOSE_SPLIT_LAYOUT,
+    KrMultiPageCommandKind_KR_MULTI_PAGE_CLOSE_GLANCE,
+    KrMultiPageCommandKind_KR_MULTI_PAGE_EDIT_SPLIT,
+    KrMultiPageCommandKind_KR_MULTI_PAGE_EXPAND_GLANCE,
+    KrMultiPageCommandKind_KR_MULTI_PAGE_NEW_SPLIT,
+    KrMultiPageCommandKind_KR_MULTI_PAGE_OPEN_GLANCE,
+    KrMultiPageCommandKind_KR_MULTI_PAGE_SET_SPLIT_LAYOUT,
+    KrMultiPageCommandKind_KR_MULTI_PAGE_SPLIT_GLANCE, KrSplitEdit,
+    KrSplitEditKind_KR_SPLIT_ACTIVATE, KrSplitEditKind_KR_SPLIT_DETACH,
+    KrSplitEditKind_KR_SPLIT_INSERT, KrSplitEditKind_KR_SPLIT_MOVE,
+    KrSplitEditKind_KR_SPLIT_RESIZE, KrSplitEditKind_KR_SPLIT_SET_LAYOUT,
+    KrSplitEditKind_KR_SPLIT_SET_WORKSPACE, KrSplitEditKind_KR_SPLIT_UNSPLIT, KrSplitMember,
+};
+use kr_core::{
+    core::{
+        flags::Flags,
+        geometry::Rect,
+        ids::{ActionId, DownloadId, MediaId, PermissionId, SpaceId, TabId, TaskId},
+        result::{Error, ErrorCode, Result as CoreResult},
+    },
+    model::{
+        address::{AddressFlag, AddressSelection},
+        address_key::{AddressKey, AddressModifier},
+        browser_tools::{PermissionDecision, PermissionSetting},
+        downloads::DownloadCommand,
+        folder::FolderCommand,
+        layout::SidebarToggle,
+        media::MediaCommand,
+        multi_page::split::{MAX_SPLIT_MEMBERS, SplitEdit},
+        navigation::{Disposition, NavCommand},
+        tabs::TabFlag,
+        window::WindowCommand,
+    },
+    state::store::{Changes, MenuRequest, SidebarToggleOutcome},
+};
+use kr_shell::{Browser, MultiPageCapabilities, MultiPageCommand, ShellSession};
+
+use crate::{
+    browser_abi::{BrowserCallbacks, OwnedAddressState, borrow_str},
+    registry::ShellId,
+    spike::read_live,
+};
+
+/// Bridges `kr_shell` UI intents to the host browser's `KrBrowser` table.
+///
+/// Fire-and-forget intents run inside `cx.defer` outside any entity lease.
+/// Fallible commands record an active host-callout guard so any synchronous host
+/// re-entry queues instead of double-borrowing `App` or [`ShellSession`].
+pub(super) struct EmbedBrowser {
+    id: ShellId,
+    host: Rc<BrowserCallbacks>,
+    session: RefCell<Option<WeakEntity<ShellSession>>>,
+}
+
+impl EmbedBrowser {
+    pub(super) fn new(id: ShellId, host: Rc<BrowserCallbacks>) -> Self {
+        Self {
+            id,
+            host,
+            session: RefCell::new(None),
+        }
+    }
+
+    pub(super) fn attach_session(&self, session: WeakEntity<ShellSession>) {
+        *self.session.borrow_mut() = Some(session);
+    }
+
+    fn defer_host(&self, cx: &mut App, action: impl FnOnce(&BrowserCallbacks, &mut App) + 'static) {
+        let host = Rc::clone(&self.host);
+        cx.defer(move |cx| action(&host, cx));
+    }
+
+    fn schedule_address_open(
+        &self,
+        require_active_tab: bool,
+        cx: &mut App,
+        action: impl FnOnce(&mut ShellSession, &mut Context<ShellSession>) + 'static,
+    ) {
+        let id = self.id;
+        let captured = read_live(id, |shell| {
+            let snap = shell.snapshot();
+            let presented = snap.presented;
+            let active_tab = snap.active_tab;
+            let generation = presented
+                .then(|| shell.address_focus_generation(false))
+                .flatten();
+            (presented, generation, active_tab)
+        });
+        let Some((true, Some(expected_generation), expected_tab)) = captured else {
+            return;
+        };
+        if require_active_tab && expected_tab.is_none() {
+            return;
+        }
+        let Some(session) = self.session.borrow().clone() else {
+            return;
+        };
+        cx.defer(move |cx| {
+            // User-initiated requests (`OnCommandBarRequested` / `OnAddressPointerRequested`,
+            // `shell.cpp:756-763`) compare only the interaction generation (`false`), unlike
+            // host-driven automatic new-tab focus (`defer_address_focus` /
+            // `AutomaticAddressFocusGeneration`, `address_controller.cpp:25-41`), which checks
+            // `address_focus_generation(true)` and would reject clicks while capture is held.
+            let still_eligible = read_live(id, |shell| {
+                shell.snapshot().presented
+                    && shell.address_focus_generation(false) == Some(expected_generation)
+            })
+            .unwrap_or(false);
+            if !still_eligible {
+                return;
+            }
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            session.update(cx, |s, cx| {
+                if !s.presented() {
+                    return;
+                }
+                let current_tab = s.store().tabs().active();
+                if (require_active_tab && current_tab.is_none()) || current_tab != expected_tab {
+                    return;
+                }
+                action(s, cx);
+            });
+        });
+    }
+}
+
+impl Browser for EmbedBrowser {
+    fn activate_tab(&self, tab: TabId, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.activate_tab(cx, tab));
+    }
+
+    fn close_tab(&self, tab: TabId, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.close_tab(cx, tab));
+    }
+
+    fn new_tab(&self, cx: &mut App) {
+        self.defer_host(cx, BrowserCallbacks::new_tab);
+    }
+
+    fn move_tab(&self, tab: TabId, space: Option<SpaceId>, to_index: usize, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.move_tab(cx, tab, space, to_index));
+    }
+
+    fn set_tab_flags(
+        &self,
+        tab: TabId,
+        mask: Flags<TabFlag>,
+        values: Flags<TabFlag>,
+        cx: &mut App,
+    ) {
+        self.defer_host(cx, move |host, cx| {
+            host.set_tab_flags(cx, tab, mask, values);
+        });
+    }
+
+    fn navigate(&self, text: &str, disposition: Disposition, cx: &mut App) {
+        let text = text.to_owned();
+        self.defer_host(cx, move |host, cx| host.navigate(cx, &text, disposition));
+    }
+
+    fn nav_command(&self, command: NavCommand, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.nav_command(cx, command));
+    }
+
+    fn request_address(&self, cx: &mut App) {
+        self.schedule_address_open(true, cx, |s, cx| s.focus_address(true, cx));
+    }
+
+    fn request_command_bar(&self, cx: &mut App) {
+        self.schedule_address_open(false, cx, ShellSession::open_launcher);
+    }
+
+    fn request_security_menu(&self, _cx: &mut App) {
+        log::debug!("embed: request_security_menu not in this build (Phase 6 menus)");
+    }
+
+    fn supports_suggestion_snapshots(&self) -> bool {
+        self.host.supports_suggestion_snapshots()
+    }
+
+    fn focus_page(&self, cx: &mut App) {
+        self.defer_host(cx, BrowserCallbacks::focus_page);
+    }
+
+    fn query_suggestions(&self, request: NonZeroU32, text: &str, cx: &mut App) {
+        let text = text.to_owned();
+        self.defer_host(cx, move |host, cx| {
+            host.query_suggestions(cx, request, &text);
+        });
+    }
+
+    fn cancel_suggestions(&self, request: NonZeroU32, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.cancel_suggestions(cx, request));
+    }
+
+    fn accept_suggestion(
+        &self,
+        request: Option<NonZeroU32>,
+        index: usize,
+        disposition: Disposition,
+        cx: &mut App,
+    ) {
+        self.defer_host(cx, move |host, cx| {
+            host.accept_suggestion(cx, request, index, disposition);
+        });
+    }
+
+    fn accept_suggestion_snapshot(
+        &self,
+        request: NonZeroU32,
+        generation: u64,
+        index: usize,
+        disposition: Disposition,
+        cx: &mut App,
+    ) {
+        self.defer_host(cx, move |host, cx| {
+            host.accept_suggestion_snapshot(cx, request, generation, index, disposition);
+        });
+    }
+
+    fn select_suggestion_snapshot(
+        &self,
+        request: NonZeroU32,
+        generation: u64,
+        index: usize,
+        cx: &mut App,
+    ) {
+        self.defer_host(cx, move |host, cx| {
+            host.select_suggestion_snapshot(cx, request, generation, index);
+        });
+    }
+
+    fn delete_suggestion(&self, request: NonZeroU32, generation: u64, index: usize, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| {
+            host.delete_suggestion_snapshot(cx, request, generation, index);
+        });
+    }
+
+    fn notify_address_state(
+        &self,
+        flags: Flags<AddressFlag>,
+        request: Option<NonZeroU32>,
+        text: &str,
+        selection: AddressSelection,
+        edit_revision: u64,
+        cx: &mut App,
+    ) {
+        let state = OwnedAddressState::from_parts(
+            flags,
+            request,
+            text.to_owned(),
+            selection,
+            edit_revision,
+        );
+        self.defer_host(cx, move |host, cx| host.address_state_changed(cx, &state));
+    }
+
+    fn invoke_action(&self, action: ActionId, bounds: Rect, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.invoke_action(cx, action, bounds));
+    }
+
+    fn can_move_extension_action(&self) -> bool {
+        self.host.can_move_extension_action()
+    }
+
+    fn move_extension_action(&self, action: ActionId, pinned: bool, index: usize, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| {
+            host.move_extension_action(cx, action, pinned, index);
+        });
+    }
+
+    fn download_command(&self, id: DownloadId, command: DownloadCommand, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.download_command(cx, id, command));
+    }
+
+    fn media_command(&self, id: MediaId, command: MediaCommand, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.media_command(cx, id, command));
+    }
+
+    fn media_seek(&self, id: MediaId, seconds: f64, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.media_seek(cx, id, seconds));
+    }
+
+    fn forward_address_key(
+        &self,
+        key: AddressKey,
+        modifiers: Flags<AddressModifier>,
+        cx: &mut App,
+    ) -> bool {
+        self.host
+            .handle_address_key(cx, raw_address_key(key).cast_unsigned(), modifiers.bits())
+    }
+
+    fn resize_sidebar(&self, width: f32, cx: &mut App) {
+        let session = self.session.borrow().clone();
+        let host = Rc::clone(&self.host);
+        cx.defer(move |cx| {
+            let Some(session) = session.as_ref().and_then(WeakEntity::upgrade) else {
+                return;
+            };
+            // Matches `Shell::OnSidebarResized` (`shell.cpp:950-965`).
+            let Some(next) = session.read(cx).store().sidebar_resize_prefs(width) else {
+                return;
+            };
+            host.set_layout_prefs(cx, next);
+        });
+    }
+
+    fn toggle_sidebar(&self, toggle: SidebarToggle, cx: &mut App) {
+        let session = self.session.borrow().clone();
+        let host = Rc::clone(&self.host);
+        cx.defer(move |cx| {
+            let Some(session) = session.as_ref().and_then(WeakEntity::upgrade) else {
+                return;
+            };
+            // Matches `Shell::OnSidebarToggled` (`shell.cpp:928-948`).
+            let outcome = session.update(cx, |s, cx| {
+                s.update_store(cx, |store| match store.toggle_sidebar(toggle) {
+                    SidebarToggleOutcome::LocalChanges(changes) => (changes, None),
+                    SidebarToggleOutcome::SetLayoutPrefs(prefs) => (Changes::EMPTY, Some(prefs)),
+                    SidebarToggleOutcome::Ignored => (Changes::EMPTY, None),
+                })
+            });
+            if let Some(next) = outcome {
+                host.set_layout_prefs(cx, next);
+            }
+        });
+    }
+
+    fn can_switch_space(&self) -> bool {
+        self.host.can_switch_space()
+    }
+
+    fn select_space(&self, space: SpaceId, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.switch_space(cx, space));
+    }
+
+    fn move_space(&self, space: SpaceId, to_index: usize, cx: &mut App) -> CoreResult {
+        self.host.move_space(cx, space, to_index)
+    }
+
+    fn move_space_tab(
+        &self,
+        tab: TabId,
+        space: SpaceId,
+        to_index: usize,
+        cx: &mut App,
+    ) -> CoreResult {
+        self.host.move_space_tab(cx, tab, space, to_index)
+    }
+
+    fn request_space_menu(&self, _space: Option<SpaceId>, _cx: &mut App) {
+        log::debug!("embed: request_space_menu awaits anchored menu request");
+    }
+
+    fn can_folders(&self) -> bool {
+        self.host.can_folders()
+    }
+
+    fn folder_command(&self, command: &FolderCommand<'_>, cx: &mut App) -> CoreResult {
+        self.host.folder_command(cx, command)
+    }
+
+    fn multi_page_capabilities(&self) -> MultiPageCapabilities {
+        let (splits, glance, snap_layouts) = self.host.multi_page_capabilities();
+        MultiPageCapabilities {
+            splits,
+            glance,
+            snap_layouts,
+        }
+    }
+
+    fn multi_page_command(&self, command: &MultiPageCommand, cx: &mut App) -> CoreResult {
+        dispatch_multi_page(&self.host, cx, command)
+    }
+
+    fn toggle_library(&self, _cx: &mut App) {
+        log::debug!("embed: toggle_library awaits Task 2b/2d Library surface wiring");
+    }
+
+    fn refresh_downloads(&self, cx: &mut App) {
+        self.defer_host(cx, BrowserCallbacks::refresh_downloads);
+    }
+
+    fn request_create_menu(&self, _cx: &mut App) {
+        log::debug!("embed: request_create_menu awaits anchored menu request");
+    }
+
+    fn request_app_menu(&self, _cx: &mut App) {
+        log::debug!("embed: request_app_menu awaits anchored menu request");
+    }
+
+    fn request_menu(&self, request: MenuRequest, cx: &mut App) {
+        let session = self.session.borrow().clone();
+        self.defer_host(cx, move |host, cx| {
+            if !host.request_menu(cx, request)
+                && let Some(session) = session.as_ref().and_then(WeakEntity::upgrade)
+            {
+                session.update(cx, |s, cx| {
+                    let _retired = s.dismiss_menu(request.id, cx);
+                });
+            }
+        });
+    }
+
+    fn menu_command(&self, id: NonZeroU32, command_id: i32, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.menu_command(cx, id, command_id));
+    }
+
+    fn menu_closed(&self, id: NonZeroU32, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.menu_closed(cx, id));
+    }
+
+    fn window_command(&self, command: WindowCommand, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.window_command(cx, command));
+    }
+
+    fn request_tab_preview(&self, request_id: u32, tab: TabId, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| {
+            host.request_tab_preview(cx, request_id, tab);
+        });
+    }
+
+    fn cancel_tab_preview(&self, request_id: u32, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.cancel_tab_preview(cx, request_id));
+    }
+
+    fn request_tab_switcher_previews(&self, request_id: u32, tabs: &[TabId], cx: &mut App) {
+        let owned = tabs.to_vec();
+        self.defer_host(cx, move |host, cx| {
+            host.request_tab_switcher_previews(cx, request_id, &owned);
+        });
+    }
+
+    fn cancel_tab_switcher_previews(&self, request_id: u32, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| {
+            host.cancel_tab_switcher_previews(cx, request_id);
+        });
+    }
+
+    fn task_manager_visibility_changed(&self, visible: bool, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| {
+            host.task_manager_visibility_changed(cx, visible);
+        });
+    }
+
+    fn activate_task(&self, task: TaskId, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.activate_task(cx, task.get()));
+    }
+
+    fn end_tasks(&self, tasks: &[TaskId], cx: &mut App) -> CoreResult {
+        let ids: Vec<u64> = tasks.iter().map(|id| id.get()).collect();
+        self.host.end_tasks(cx, &ids)
+    }
+
+    fn site_permissions_visibility_changed(&self, origin: &str, visible: bool, cx: &mut App) {
+        let owned = origin.to_owned();
+        self.defer_host(cx, move |host, cx| {
+            host.site_permissions_visibility_changed(cx, &owned, visible);
+        });
+    }
+
+    fn set_site_permission(
+        &self,
+        id: PermissionId,
+        setting: PermissionSetting,
+        cx: &mut App,
+    ) -> CoreResult {
+        self.host.set_site_permission(cx, id.get(), setting as u32)
+    }
+
+    fn reset_site_permissions(&self, origin: &str, cx: &mut App) -> CoreResult {
+        self.host.reset_site_permissions(cx, origin)
+    }
+
+    fn can_respond_to_permission_prompt(&self) -> bool {
+        self.host.can_respond_to_permission_prompt()
+    }
+
+    fn respond_to_permission_prompt(
+        &self,
+        request: u64,
+        decision: PermissionDecision,
+        cx: &mut App,
+    ) {
+        self.defer_host(cx, move |host, cx| {
+            host.permission_prompt_response(cx, request, decision as u32);
+        });
+    }
+
+    fn can_edit_appearance(&self) -> bool {
+        self.host.can_edit_appearance()
+    }
+
+    fn can_edit_layout(&self) -> bool {
+        self.host.can_edit_layout()
+    }
+
+    fn set_layout_prefs(&self, prefs: kr_core::model::layout::LayoutPrefs, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| {
+            host.set_layout_prefs(cx, prefs);
+        });
+    }
+
+    fn can_edit_settings(&self) -> bool {
+        self.host.can_edit_settings()
+    }
+
+    fn can_invoke_settings(&self) -> bool {
+        self.host.can_invoke_settings()
+    }
+
+    fn can_set_default_browser(&self) -> bool {
+        self.host.can_set_default_browser()
+    }
+
+    fn can_choose_search(&self) -> bool {
+        self.host.can_choose_search()
+    }
+
+    fn set_appearance_prefs(
+        &self,
+        prefs: kr_core::model::appearance::AppearancePrefs,
+        interface_font: Option<&str>,
+        cx: &mut App,
+    ) {
+        let font = interface_font.map(str::to_owned);
+        self.defer_host(cx, move |host, cx| {
+            host.set_appearance_prefs(prefs, font.as_deref(), cx);
+        });
+    }
+
+    fn settings_visibility_changed(
+        &self,
+        section: kr_core::model::settings::SettingsSection,
+        visible: bool,
+        cx: &mut App,
+    ) {
+        self.defer_host(cx, move |host, cx| {
+            host.settings_visibility_changed(section, visible, cx);
+        });
+    }
+
+    fn edit_browser_setting(
+        &self,
+        request: std::num::NonZeroU64,
+        setting: kr_core::model::browser_settings::BrowserSetting,
+        value: u32,
+        cx: &mut App,
+    ) {
+        self.defer_host(cx, move |host, cx| {
+            host.edit_browser_setting(request, setting, value, cx);
+        });
+    }
+
+    fn invoke_settings_action(
+        &self,
+        request: std::num::NonZeroU64,
+        action: kr_core::model::browser_settings::SettingsAction,
+        cx: &mut App,
+    ) {
+        self.defer_host(cx, move |host, cx| {
+            host.invoke_settings_action(request, action, cx);
+        });
+    }
+
+    fn request_default_browser(&self, _request: std::num::NonZeroU64, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| {
+            host.request_default_browser(cx);
+        });
+    }
+
+    fn set_default_search_engine(&self, engine: kr_core::core::ids::SearchEngineId, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| {
+            host.set_default_search_engine(engine, cx);
+        });
+    }
+
+    fn can_edit_privacy_features(&self) -> bool {
+        self.host.can_edit_privacy_features()
+    }
+
+    fn can_relaunch_browser(&self) -> bool {
+        self.host.can_relaunch_browser()
+    }
+
+    fn privacy_features_visibility_changed(&self, visible: bool, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| {
+            host.privacy_features_visibility_changed(cx, visible);
+        });
+    }
+
+    fn set_privacy_feature(
+        &self,
+        id: kr_core::core::ids::PrivacyFeatureId,
+        enabled: bool,
+        cx: &mut App,
+    ) -> CoreResult {
+        self.host.set_privacy_feature(cx, id, enabled)
+    }
+
+    fn relaunch_browser(&self, cx: &mut App) {
+        self.defer_host(cx, |host, cx| {
+            host.relaunch_browser(cx);
+        });
+    }
+
+    fn can_edit_shortcuts(&self) -> bool {
+        self.host.can_edit_shortcuts()
+    }
+
+    fn request_shortcuts(&self, cx: &mut App) {
+        self.defer_host(cx, |host, cx| {
+            host.request_shortcuts(cx);
+        });
+    }
+
+    fn set_shortcut(
+        &self,
+        command: u32,
+        chord: kr_core::model::settings::ShortcutChord,
+        replace_conflict: u32,
+        cx: &mut App,
+    ) -> kr_core::model::settings::ShortcutResult {
+        self.host.set_shortcut(cx, command, chord, replace_conflict)
+    }
+
+    fn unassign_shortcut(
+        &self,
+        command: u32,
+        cx: &mut App,
+    ) -> kr_core::model::settings::ShortcutResult {
+        self.host.unassign_shortcut(cx, command)
+    }
+
+    fn reset_shortcut(
+        &self,
+        command: u32,
+        cx: &mut App,
+    ) -> kr_core::model::settings::ShortcutResult {
+        self.host.reset_shortcut(cx, command)
+    }
+
+    fn suspend_shortcuts(&self, suspended: bool, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| {
+            host.suspend_shortcuts(cx, suspended);
+        });
+    }
+
+    fn can_edit_containers(&self) -> bool {
+        self.host.can_edit_containers()
+    }
+
+    fn request_container_catalog(&self, profile: kr_core::core::ids::ProfileId, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| {
+            if let Err(err) = host.request_containers(cx, profile) {
+                log::warn!("embed: request_containers failed: {err:?}");
+            }
+        });
+    }
+
+    fn edit_container(
+        &self,
+        profile: kr_core::core::ids::ProfileId,
+        kind: kr_core::model::containers::ContainerEdit,
+        container: &kr_core::model::containers::Container,
+        index: usize,
+        cx: &mut App,
+    ) -> CoreResult {
+        self.host
+            .edit_container(cx, profile, kind, container, index)
+    }
+
+    fn can_manage_local_models(&self) -> bool {
+        self.host.can_manage_local_models()
+    }
+
+    fn manage_local_model(
+        &self,
+        kind: kr_core::model::local_models::LocalModelKind,
+        id: u32,
+        command: kr_core::model::local_models::LocalModelCommand,
+        cx: &mut App,
+    ) -> CoreResult {
+        self.host.manage_local_model(cx, kind, id, command)
+    }
+}
+
+const fn raw_address_key(key: AddressKey) -> KrAddressKey {
+    match key {
+        AddressKey::Up => KrAddressKey_KR_ADDRESS_KEY_UP,
+        AddressKey::Down => KrAddressKey_KR_ADDRESS_KEY_DOWN,
+        AddressKey::PageUp => KrAddressKey_KR_ADDRESS_KEY_PAGE_UP,
+        AddressKey::PageDown => KrAddressKey_KR_ADDRESS_KEY_PAGE_DOWN,
+        AddressKey::Tab => KrAddressKey_KR_ADDRESS_KEY_TAB,
+        AddressKey::Escape => KrAddressKey_KR_ADDRESS_KEY_ESCAPE,
+        AddressKey::DeleteMatch => KrAddressKey_KR_ADDRESS_KEY_DELETE_MATCH,
+        AddressKey::Control => KrAddressKey_KR_ADDRESS_KEY_CONTROL,
+    }
+}
+
+fn dispatch_multi_page(
+    host: &BrowserCallbacks,
+    cx: &mut App,
+    command: &MultiPageCommand,
+) -> CoreResult {
+    let base = || KrMultiPageCommand {
+        struct_size: size_of::<KrMultiPageCommand>(),
+        kind: 0,
+        tab: 0,
+        group: 0,
+        revision: 0,
+        edit: null(),
+        members: null(),
+        member_count: 0,
+        member_size: 0,
+        layout: 0,
+        url: borrow_str(""),
+    };
+
+    match command {
+        MultiPageCommand::NewSplit {
+            tab,
+            members,
+            layout,
+        } => {
+            let mut packed = [KrSplitMember {
+                struct_size: size_of::<KrSplitMember>(),
+                tab: 0,
+            }; MAX_SPLIT_MEMBERS];
+            let mut count = 0usize;
+            for member in members.iter().flatten() {
+                let Some(slot) = packed.get_mut(count) else {
+                    return Err(Error::new(
+                        ErrorCode::InvalidArgument,
+                        "too many split members",
+                    ));
+                };
+                slot.tab = member.get();
+                count += 1;
+            }
+            let payload = KrMultiPageCommand {
+                kind: KrMultiPageCommandKind_KR_MULTI_PAGE_NEW_SPLIT,
+                tab: tab.get(),
+                members: packed.as_ptr(),
+                member_count: count,
+                member_size: size_of::<KrSplitMember>(),
+                layout: (*layout as u32).cast_signed(),
+                ..base()
+            };
+            host.multi_page_command(cx, &payload)
+        }
+        MultiPageCommand::EditSplit {
+            tab,
+            group,
+            revision,
+            layout,
+            edit,
+        } => {
+            let edit_payload = match edit {
+                SplitEdit::Activate(target) => KrSplitEdit {
+                    struct_size: size_of::<KrSplitEdit>(),
+                    kind: KrSplitEditKind_KR_SPLIT_ACTIVATE,
+                    revision: *revision,
+                    tab: target.get(),
+                    space: 0,
+                    index: 0,
+                    layout: (*layout as u32).cast_signed(),
+                    weight: 0.5,
+                },
+                SplitEdit::Layout(next_layout) => KrSplitEdit {
+                    struct_size: size_of::<KrSplitEdit>(),
+                    kind: KrSplitEditKind_KR_SPLIT_SET_LAYOUT,
+                    revision: *revision,
+                    tab: tab.get(),
+                    space: 0,
+                    index: 0,
+                    layout: (*next_layout as u32).cast_signed(),
+                    weight: 0.5,
+                },
+                SplitEdit::Insert {
+                    tab: insert_tab,
+                    space,
+                    index,
+                } => KrSplitEdit {
+                    struct_size: size_of::<KrSplitEdit>(),
+                    kind: KrSplitEditKind_KR_SPLIT_INSERT,
+                    revision: *revision,
+                    tab: insert_tab.get(),
+                    space: space.map_or(0, SpaceId::get),
+                    index: *index,
+                    layout: (*layout as u32).cast_signed(),
+                    weight: 0.5,
+                },
+                SplitEdit::Detach(target) => KrSplitEdit {
+                    struct_size: size_of::<KrSplitEdit>(),
+                    kind: KrSplitEditKind_KR_SPLIT_DETACH,
+                    revision: *revision,
+                    tab: target.get(),
+                    space: 0,
+                    index: 0,
+                    layout: (*layout as u32).cast_signed(),
+                    weight: 0.5,
+                },
+                SplitEdit::Move {
+                    tab: move_tab,
+                    index,
+                } => KrSplitEdit {
+                    struct_size: size_of::<KrSplitEdit>(),
+                    kind: KrSplitEditKind_KR_SPLIT_MOVE,
+                    revision: *revision,
+                    tab: move_tab.get(),
+                    space: 0,
+                    index: *index,
+                    layout: (*layout as u32).cast_signed(),
+                    weight: 0.5,
+                },
+                SplitEdit::Resize { divider, weight } => KrSplitEdit {
+                    struct_size: size_of::<KrSplitEdit>(),
+                    kind: KrSplitEditKind_KR_SPLIT_RESIZE,
+                    revision: *revision,
+                    tab: tab.get(),
+                    space: 0,
+                    index: *divider,
+                    layout: (*layout as u32).cast_signed(),
+                    weight: *weight,
+                },
+                SplitEdit::Unsplit => KrSplitEdit {
+                    struct_size: size_of::<KrSplitEdit>(),
+                    kind: KrSplitEditKind_KR_SPLIT_UNSPLIT,
+                    revision: *revision,
+                    tab: tab.get(),
+                    space: 0,
+                    index: 0,
+                    layout: (*layout as u32).cast_signed(),
+                    weight: 0.5,
+                },
+                SplitEdit::Workspace(space) => KrSplitEdit {
+                    struct_size: size_of::<KrSplitEdit>(),
+                    kind: KrSplitEditKind_KR_SPLIT_SET_WORKSPACE,
+                    revision: *revision,
+                    tab: tab.get(),
+                    space: space.get(),
+                    index: 0,
+                    layout: (*layout as u32).cast_signed(),
+                    weight: 0.5,
+                },
+            };
+            let payload = KrMultiPageCommand {
+                kind: KrMultiPageCommandKind_KR_MULTI_PAGE_EDIT_SPLIT,
+                tab: tab.get(),
+                group: group.get(),
+                revision: *revision,
+                edit: &raw const edit_payload,
+                ..base()
+            };
+            host.multi_page_command(cx, &payload)
+        }
+        MultiPageCommand::CloseGlance { tab } => host.multi_page_command(
+            cx,
+            &KrMultiPageCommand {
+                kind: KrMultiPageCommandKind_KR_MULTI_PAGE_CLOSE_GLANCE,
+                tab: tab.get(),
+                ..base()
+            },
+        ),
+        MultiPageCommand::ExpandGlance { tab } => host.multi_page_command(
+            cx,
+            &KrMultiPageCommand {
+                kind: KrMultiPageCommandKind_KR_MULTI_PAGE_EXPAND_GLANCE,
+                tab: tab.get(),
+                ..base()
+            },
+        ),
+        MultiPageCommand::SplitGlance { tab } => host.multi_page_command(
+            cx,
+            &KrMultiPageCommand {
+                kind: KrMultiPageCommandKind_KR_MULTI_PAGE_SPLIT_GLANCE,
+                tab: tab.get(),
+                ..base()
+            },
+        ),
+        MultiPageCommand::OpenGlance { tab, url } => host.multi_page_command(
+            cx,
+            &KrMultiPageCommand {
+                kind: KrMultiPageCommandKind_KR_MULTI_PAGE_OPEN_GLANCE,
+                tab: tab.get(),
+                url: borrow_str(url),
+                ..base()
+            },
+        ),
+        MultiPageCommand::ChooseSplitLayout { group, revision } => host.multi_page_command(
+            cx,
+            &KrMultiPageCommand {
+                kind: KrMultiPageCommandKind_KR_MULTI_PAGE_CHOOSE_SPLIT_LAYOUT,
+                group: group.get(),
+                revision: *revision,
+                ..base()
+            },
+        ),
+        MultiPageCommand::SetSplitLayout {
+            group,
+            revision,
+            layout,
+        } => host.multi_page_command(
+            cx,
+            &KrMultiPageCommand {
+                kind: KrMultiPageCommandKind_KR_MULTI_PAGE_SET_SPLIT_LAYOUT,
+                group: group.get(),
+                revision: *revision,
+                layout: (*layout as u32).cast_signed(),
+                ..base()
+            },
+        ),
+    }
+}

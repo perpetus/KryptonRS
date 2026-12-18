@@ -1,0 +1,4 @@
+[submodule "third_party/gpui"]
+	path = third_party/gpui
+	url = https://github.com/longbridge/gpui-fast.git
+	ignore = dirty

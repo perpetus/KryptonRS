@@ -1,0 +1,172 @@
+//! Host-side chrome mount contract shared between `kr_preview` and `kr_embed`.
+//!
+//! `kr_shell` views stay free of window creation and platform crates. Each host
+//! mounts [`ChromeSurface`] roots inside its own window or composed child HWND
+//! and handles top-level tool windows through [`ShellHost`].
+
+use gpui::{AnyWindowHandle, App, ExternalFileDrag, ExternalFileDragCancel, KeyDownEvent, Window};
+use kr_core::core::geometry::Rect;
+
+/// One chrome region that a host mounts against a shared [`crate::ShellSession`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChromeSurface {
+    /// Steady docked vertical sidebar.
+    Sidebar,
+    /// Steady docked top toolbar and/or horizontal tab strip.
+    Toolbar,
+    /// Compact-mode floating sidebar overlay raised above the page.
+    SidebarReveal,
+    /// Compact-mode floating toolbar overlay raised above the page.
+    ToolbarReveal,
+    /// Full-window onboarding surface.
+    Onboarding,
+}
+
+/// Which UI surface currently owns chrome text-input focus
+/// (`shell_view.cpp:1985-1991`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextInputSurface {
+    /// Chrome surface hosting an inline editor (space creation, tab/folder rename).
+    Chrome(ChromeSurface),
+    /// Anchored or floating popup surface hosting an editor (command bar).
+    Popup,
+}
+
+/// Top-level tool windows opened by the host on behalf of `kr_shell`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToolWindowKind {
+    Settings,
+    TaskManager,
+    SitePermissions,
+}
+
+/// Host-pushed edge-hover trigger state for compact mode reveals.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EdgeHoverState {
+    pub sidebar_edge: bool,
+    pub toolbar_edge: bool,
+}
+
+/// Continuation invoked once the host has a popup anchor window handle.
+pub type PopupAnchorCallback = Box<dyn FnOnce(AnyWindowHandle, &mut App)>;
+
+/// Host operations that `kr_shell` delegates to `kr_preview` or `kr_embed`.
+pub trait ShellHost: 'static {
+    /// Opens or focuses a top-level tool window.
+    fn open_tool_window(&self, kind: ToolWindowKind, cx: &mut App);
+
+    /// Closes an open top-level tool window if present.
+    fn close_tool_window(&self, kind: ToolWindowKind, cx: &mut App);
+
+    /// Provides a popup anchor window handle when no steady [`ChromeSurface`]
+    /// is visible (for host-triggered context menus, Ctrl+L command bar, and
+    /// Ctrl+Tab switcher).
+    ///
+    /// The host may defer invoking `open` until its 1×1 anchor exists or drop
+    /// it if the profile hides or tears down first. Callers must revalidate
+    /// interaction generation and focus/presentation state before opening.
+    fn with_popup_anchor(&self, open: PopupAnchorCallback, cx: &mut App);
+
+    /// Publishes measured interactive chrome control rectangles in frame-client
+    /// DIPs (`shell_view.cpp:4158-4225`). `None` means controls have not been
+    /// measured yet (fail closed).
+    fn set_caption_controls(&self, _controls: Option<&[Rect]>) {}
+
+    /// Publishes which chrome surface currently holds keyboard text-input focus
+    /// so the embed host can grant or release Win32 HWND focus.
+    fn set_text_input(&self, _surface: Option<TextInputSurface>) {}
+
+    /// Forwards an unhandled root keystroke to the host browser shortcut handler
+    /// (`NativeInput::ForwardUnhandledKey`, `native_input.cpp:406-427`).
+    ///
+    /// Returns `true` when the host consumed the keystroke.
+    fn forward_unhandled_key(&self, _keystroke: &gpui::Keystroke) -> bool {
+        false
+    }
+    /// Notifies the host when a shell popup (`AnchoredPopup`) opens or finishes
+    /// hiding so `kr_embed` can track active `GrabbingPopup` HWNDs across
+    /// retained show/hide cycles.
+    ///
+    /// Called inside the popup's window closure/update: `open = true` right
+    /// after opening or `show_anchored_popup()`, and `open = false`
+    /// immediately *after* `hide_anchored_popup()` returns (never on release or
+    /// destroy).
+    fn popup_visibility_changed(&self, _window: &Window, _open: bool) {}
+
+    /// Marks a passive, display-only popup (`tab_preview`, `notification`) as
+    /// click-through and non-activating on platforms that support it.
+    fn configure_passive_popup(&self, _window: &Window) {}
+
+    /// Prepares a download file-drag lifecycle for a measured source window.
+    /// Embedded hosts can reject a gesture superseded by a newer input owner.
+    fn download_file_drag(&self, _window: &Window) -> Option<ExternalFileDrag> {
+        Some(ExternalFileDrag {
+            cancel: ExternalFileDragCancel::default(),
+            begin: Box::new(|| true),
+            end: Box::new(|_| {}),
+        })
+    }
+
+    /// Attaches native owned top-level window styles, owner, DWM titlebar
+    /// theme, and min-size subclass for Settings, Task Manager, or Site
+    /// Permissions.
+    fn configure_tool_window(
+        &self,
+        _kind: ToolWindowKind,
+        _window: &Window,
+        _width_dip: f32,
+        _height_dip: f32,
+        _min_width_dip: f32,
+        _min_height_dip: f32,
+    ) {
+    }
+
+    /// Notifies the host when a top-level tool window becomes visible or hides
+    /// so `kr_embed` can show/hide it and queue a hover refresh on hide.
+    fn tool_window_visibility_changed(
+        &self,
+        _kind: ToolWindowKind,
+        _window: &Window,
+        _visible: bool,
+    ) {
+    }
+}
+
+/// Default no-op host for standalone sessions or tests without secondary windows.
+#[derive(Default)]
+pub struct NoopShellHost;
+
+impl ShellHost for NoopShellHost {
+    fn open_tool_window(&self, _kind: ToolWindowKind, _cx: &mut App) {}
+
+    fn close_tool_window(&self, _kind: ToolWindowKind, _cx: &mut App) {}
+
+    fn with_popup_anchor(&self, _open: PopupAnchorCallback, _cx: &mut App) {}
+}
+
+/// Forwards an unhandled bubble-phase root `key_down` event to [`ShellHost`],
+/// skipping IME composition and text-producing keystrokes while a text input is
+/// focused so `WM_CHAR` typing never triggers browser shortcuts.
+pub(crate) fn forward_unhandled_root_key<V>(
+    host: &dyn ShellHost,
+    event: &KeyDownEvent,
+    text_input_focused: bool,
+    ime_composing: bool,
+    cx: &mut gpui::Context<V>,
+) {
+    if ime_composing {
+        return;
+    }
+    let mods = event.keystroke.modifiers;
+    let is_text_char = text_input_focused
+        && event.keystroke.key_char.is_some()
+        && !mods.control
+        && !mods.alt
+        && !mods.platform;
+    if is_text_char {
+        return;
+    }
+    if host.forward_unhandled_key(&event.keystroke) {
+        cx.stop_propagation();
+    }
+}

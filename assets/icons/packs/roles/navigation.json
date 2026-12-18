@@ -1,0 +1,181 @@
+{
+  "back": {
+    "fluent": "arrow_left",
+    "lucide": "arrow-left",
+    "phosphor": "arrow-left",
+    "tabler": "arrow-left",
+    "radix": "ArrowLeft"
+  },
+  "forward": {
+    "fluent": "arrow_right",
+    "lucide": "arrow-right",
+    "phosphor": "arrow-right",
+    "tabler": "arrow-right",
+    "radix": "ArrowRight"
+  },
+  "reload": {
+    "fluent": "arrow_clockwise",
+    "lucide": "rotate-cw",
+    "phosphor": "arrow-clockwise",
+    "tabler": "refresh",
+    "radix": "Reload"
+  },
+  "stop": {
+    "fluent": "dismiss",
+    "lucide": "x",
+    "phosphor": "x",
+    "tabler": "x",
+    "radix": "Cross2"
+  },
+  "close": {
+    "fluent": "dismiss",
+    "lucide": "x",
+    "phosphor": "x",
+    "tabler": "x",
+    "radix": "Cross2"
+  },
+  "more": {
+    "fluent": "more_horizontal",
+    "lucide": "ellipsis",
+    "phosphor": "dots-three",
+    "tabler": "dots",
+    "radix": "DotsHorizontal"
+  },
+  "search": {
+    "fluent": "search",
+    "lucide": "search",
+    "phosphor": "magnifying-glass",
+    "tabler": "search",
+    "radix": "MagnifyingGlass"
+  },
+  "lock": {
+    "fluent": "lock_closed",
+    "lucide": "lock",
+    "phosphor": "lock",
+    "tabler": "lock",
+    "radix": "LockClosed"
+  },
+  "info": {
+    "fluent": "info",
+    "lucide": "info",
+    "phosphor": "info",
+    "tabler": "info-circle",
+    "radix": "InfoCircled"
+  },
+  "sidebar": {
+    "fluent": "panel_left",
+    "lucide": "panel-left",
+    "phosphor": "sidebar",
+    "tabler": "layout-sidebar",
+    "radix": "ViewVertical"
+  },
+  "add": {
+    "fluent": "add",
+    "lucide": "plus",
+    "phosphor": "plus",
+    "tabler": "plus",
+    "radix": "Plus"
+  },
+  "home": {
+    "fluent": "home",
+    "lucide": "house",
+    "phosphor": "house",
+    "tabler": "home",
+    "radix": "Home"
+  },
+  "chevron_down": {
+    "fluent": "chevron_down",
+    "lucide": "chevron-down",
+    "phosphor": "caret-down",
+    "tabler": "chevron-down",
+    "radix": "ChevronDown"
+  },
+  "chevron_left": {
+    "fluent": "chevron_left",
+    "lucide": "chevron-left",
+    "phosphor": "caret-left",
+    "tabler": "chevron-left",
+    "radix": "ChevronLeft"
+  },
+  "chevron_right": {
+    "fluent": "chevron_right",
+    "lucide": "chevron-right",
+    "phosphor": "caret-right",
+    "tabler": "chevron-right",
+    "radix": "ChevronRight"
+  },
+  "globe": {
+    "fluent": "globe",
+    "lucide": "globe",
+    "phosphor": "globe",
+    "tabler": "world",
+    "radix": "Globe"
+  },
+  "history": {
+    "fluent": "history",
+    "lucide": "history",
+    "phosphor": "clock-counter-clockwise",
+    "tabler": "history",
+    "radix": "CounterClockwiseClock"
+  },
+  "bookmark": {
+    "fluent": "bookmark",
+    "lucide": "bookmark",
+    "phosphor": "bookmark-simple",
+    "tabler": "bookmark",
+    "radix": "Bookmark"
+  },
+  "tab": {
+    "fluent": "tab_desktop",
+    "lucide": "app-window",
+    "phosphor": "app-window",
+    "tabler": "app-window",
+    "radix": "Layout"
+  },
+  "command": {
+    "fluent": "code",
+    "lucide": "command",
+    "phosphor": "command",
+    "tabler": "command",
+    "radix": "Code"
+  },
+  "panel_right": {
+    "fluent": "panel_right",
+    "lucide": "panel-right",
+    "phosphor": "sidebar-simple",
+    "tabler": "layout-sidebar-right"
+  },
+  "new_window": {
+    "fluent": "window_new",
+    "lucide": "app-window-mac",
+    "phosphor": "app-window",
+    "tabler": "browser-plus",
+    "radix": "ExternalLink"
+  },
+  "arrow_up": {
+    "fluent": "arrow_up",
+    "lucide": "arrow-up",
+    "phosphor": "arrow-up",
+    "tabler": "arrow-up",
+    "radix": "ArrowUp"
+  },
+  "arrow_down": {
+    "fluent": "arrow_down",
+    "lucide": "arrow-down",
+    "phosphor": "arrow-down",
+    "tabler": "arrow-down",
+    "radix": "ArrowDown"
+  },
+  "window_top": {
+    "fluent": "panel_top_gallery",
+    "lucide": "panel-top",
+    "phosphor": "browser",
+    "tabler": "layout-navbar"
+  },
+  "window_bottom": {
+    "fluent": "panel_bottom",
+    "lucide": "panel-bottom",
+    "phosphor": "browser",
+    "tabler": "layout-bottombar"
+  }
+}

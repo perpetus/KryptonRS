@@ -1,0 +1,56 @@
+[package]
+name = "kr_embed"
+description = "Krypton UI ABI module"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "krypton_ui"
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "kr_embed_spike"
+path = "src/bin/host.rs"
+required-features = ["embed-spike"]
+
+[features]
+embed-spike = ["dep:gpui", "dep:gpui_platform", "dep:kr_abi_types", "dep:kr_core", "dep:kr_i18n", "dep:log", "dep:raw-window-handle", "dep:windows"]
+embed-shell = ["embed-spike", "dep:kr_platform_win", "dep:kr_shell", "dep:kr_ui"]
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+gpui = { workspace = true, optional = true }
+gpui_platform = { workspace = true, features = ["windows-manifest-provided-by-host"], optional = true }
+kr_abi_types = { path = "../kr_abi_types", optional = true }
+kr_core = { workspace = true, optional = true }
+kr_i18n = { workspace = true, optional = true }
+kr_platform_win = { workspace = true, optional = true }
+kr_shell = { workspace = true, optional = true }
+kr_ui = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+raw-window-handle = { workspace = true, optional = true }
+windows = { workspace = true, optional = true, features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+kr_gpui_patches.workspace = true
+
+[lints]
+workspace = true

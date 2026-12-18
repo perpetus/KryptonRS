@@ -1,0 +1,292 @@
+{
+  "database": {
+    "fluent": "database",
+    "lucide": "database",
+    "phosphor": "database",
+    "tabler": "database"
+  },
+  "rounded_square": {
+    "fluent": "square",
+    "lucide": "square",
+    "phosphor": "square",
+    "tabler": "square",
+    "radix": "Square"
+  },
+  "bluetooth": {
+    "fluent": "bluetooth",
+    "lucide": "bluetooth",
+    "phosphor": "bluetooth",
+    "tabler": "bluetooth"
+  },
+  "location": {
+    "fluent": "location",
+    "lucide": "map-pin",
+    "phosphor": "map-pin",
+    "tabler": "map-pin"
+  },
+  "notifications": {
+    "fluent": "alert",
+    "lucide": "bell",
+    "phosphor": "bell",
+    "tabler": "bell",
+    "radix": "Bell"
+  },
+  "usb": {
+    "fluent": "usb_plug",
+    "lucide": "usb",
+    "phosphor": "usb",
+    "tabler": "usb"
+  },
+  "download": {
+    "fluent": "arrow_download",
+    "lucide": "download",
+    "phosphor": "download-simple",
+    "tabler": "download",
+    "radix": "Download"
+  },
+  "arrow_download": {
+    "fluent": "arrow_download",
+    "lucide": "download",
+    "phosphor": "download-simple",
+    "tabler": "download",
+    "radix": "Download"
+  },
+  "incognito": {
+    "fluent": "eye",
+    "lucide": "eye",
+    "phosphor": "eye",
+    "tabler": "eye",
+    "radix": "EyeOpen"
+  },
+  "apps": {
+    "fluent": "apps",
+    "lucide": "layout-grid",
+    "phosphor": "squares-four",
+    "tabler": "apps",
+    "radix": "Grid"
+  },
+  "arrow_repeat_all": {
+    "fluent": "arrow_repeat_all",
+    "lucide": "repeat",
+    "phosphor": "repeat",
+    "tabler": "repeat",
+    "radix": "Loop"
+  },
+  "local_language": {
+    "fluent": "local_language",
+    "lucide": "languages",
+    "phosphor": "translate",
+    "tabler": "language"
+  },
+  "options": {
+    "fluent": "options",
+    "lucide": "sliders-horizontal",
+    "phosphor": "sliders",
+    "tabler": "adjustments-horizontal",
+    "radix": "MixerHorizontal"
+  },
+  "person": {
+    "fluent": "person",
+    "lucide": "user",
+    "phosphor": "user",
+    "tabler": "user",
+    "radix": "Person"
+  },
+  "pin": {
+    "fluent": "pin",
+    "lucide": "pin",
+    "phosphor": "push-pin",
+    "tabler": "pin",
+    "radix": "DrawingPin"
+  },
+  "plug_puzzle": {
+    "fluent": "plug_puzzle",
+    "lucide": "puzzle",
+    "phosphor": "puzzle-piece",
+    "tabler": "puzzle",
+    "radix": "Component1"
+  },
+  "settings": {
+    "fluent": "settings",
+    "lucide": "settings",
+    "phosphor": "gear",
+    "tabler": "settings",
+    "radix": "Gear"
+  },
+  "share": {
+    "fluent": "share",
+    "lucide": "share",
+    "phosphor": "share-network",
+    "tabler": "share",
+    "radix": "Share2"
+  },
+  "shield": {
+    "fluent": "shield",
+    "lucide": "shield",
+    "phosphor": "shield",
+    "tabler": "shield"
+  },
+  "shield_checkmark": {
+    "fluent": "shield_checkmark",
+    "lucide": "shield-check",
+    "phosphor": "shield-check",
+    "tabler": "shield-check"
+  },
+  "shield_error": {
+    "fluent": "shield_error",
+    "lucide": "shield-alert",
+    "phosphor": "shield-warning",
+    "tabler": "shield-exclamation"
+  },
+  "weather_moon": {
+    "fluent": "weather_moon",
+    "lucide": "moon",
+    "phosphor": "moon",
+    "tabler": "moon",
+    "radix": "Moon"
+  },
+  "window_arrow_up": {
+    "fluent": "window_arrow_up",
+    "lucide": "arrow-up-right",
+    "phosphor": "arrow-square-out",
+    "tabler": "external-link",
+    "radix": "ExternalLink"
+  },
+  "arrow_rotate_clockwise": {
+    "fluent": "arrow_rotate_clockwise",
+    "lucide": "rotate-cw",
+    "phosphor": "arrow-clockwise",
+    "tabler": "rotate-clockwise",
+    "radix": "Reload"
+  },
+  "arrow_rotate_counterclockwise": {
+    "fluent": "arrow_rotate_counterclockwise",
+    "lucide": "rotate-ccw",
+    "phosphor": "arrow-counter-clockwise",
+    "tabler": "rotate-2"
+  },
+  "check": {
+    "fluent": "checkmark",
+    "lucide": "check",
+    "phosphor": "check",
+    "tabler": "check",
+    "radix": "Check"
+  },
+  "remove": {
+    "fluent": "subtract",
+    "lucide": "minus",
+    "phosphor": "minus",
+    "tabler": "minus",
+    "radix": "Minus"
+  },
+  "send": {
+    "fluent": "send",
+    "lucide": "send",
+    "phosphor": "paper-plane-tilt",
+    "tabler": "send",
+    "radix": "PaperPlane"
+  },
+  "chat": {
+    "fluent": "chat",
+    "lucide": "message-circle",
+    "phosphor": "chat-circle",
+    "tabler": "message-circle",
+    "radix": "ChatBubble"
+  },
+  "warning": {
+    "fluent": "warning",
+    "lucide": "triangle-alert",
+    "phosphor": "warning",
+    "tabler": "alert-triangle",
+    "radix": "ExclamationTriangle"
+  },
+  "sparkles": {
+    "fluent": "sparkle",
+    "lucide": "sparkles",
+    "phosphor": "sparkle",
+    "tabler": "sparkles",
+    "radix": "MagicWand"
+  },
+  "terminal": {
+    "fluent": "window_console",
+    "lucide": "terminal",
+    "phosphor": "terminal",
+    "tabler": "terminal",
+    "radix": "Code"
+  },
+  "privacy": {
+    "fluent": "eye_off",
+    "lucide": "eye-off",
+    "phosphor": "eye-slash",
+    "tabler": "eye-off",
+    "radix": "EyeClosed"
+  },
+  "accessibility": {
+    "fluent": "accessibility",
+    "lucide": "accessibility",
+    "phosphor": "person-simple",
+    "tabler": "wheelchair",
+    "radix": "Accessibility"
+  },
+  "keyboard": {
+    "fluent": "keyboard",
+    "lucide": "keyboard",
+    "phosphor": "keyboard",
+    "tabler": "keyboard"
+  },
+  "star": {
+    "fluent": "star",
+    "lucide": "star",
+    "phosphor": "star",
+    "tabler": "star",
+    "radix": "Star"
+  },
+  "stop_square": {
+    "fluent": "stop",
+    "lucide": "square",
+    "phosphor": "stop",
+    "tabler": "player-stop",
+    "radix": "Stop"
+  },
+  "select": {
+    "fluent": "checkbox_checked",
+    "lucide": "square-check",
+    "phosphor": "check-square",
+    "tabler": "checkbox",
+    "radix": "Checkbox"
+  },
+  "printer": {
+    "fluent": "print",
+    "lucide": "printer",
+    "phosphor": "printer",
+    "tabler": "printer"
+  },
+  "password": {
+    "fluent": "key",
+    "lucide": "key",
+    "phosphor": "key",
+    "tabler": "key",
+    "radix": "LockClosed"
+  },
+  "full_screen": {
+    "fluent": "full_screen_maximize",
+    "lucide": "maximize",
+    "phosphor": "corners-out",
+    "tabler": "maximize",
+    "radix": "EnterFullScreen"
+  },
+  "exit": {
+    "fluent": "door_arrow_right",
+    "lucide": "log-out",
+    "phosphor": "sign-out",
+    "tabler": "logout",
+    "radix": "Exit"
+  },
+  "graph": {
+    "fluent": "pulse",
+    "lucide": "activity",
+    "phosphor": "pulse",
+    "tabler": "activity",
+    "radix": "ActivityLog"
+  }
+}

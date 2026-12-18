@@ -1,0 +1,479 @@
+//! Host-readable shell snapshot mirrored outside GPUI `App`.
+//!
+//! Synchronous ABI queries, validation gates, and host geometry publications
+//! read this snapshot rather than entering `App`, and accepted ABI mutations
+//! update relevant fields immediately so sequential calls inside one host
+//! callback observe prior accepted calls even before queued tasks drain.
+
+use std::{
+    collections::{HashMap, HashSet},
+    num::NonZeroU32,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use kr_core::{
+    core::{
+        geometry::{Point, Rect},
+        ids::{ActionId, SpaceId, TabId},
+    },
+    layout::{
+        drag_regions::DragRegions,
+        frame_hit_test::{FrameGeometry, FrameHit, hit_test_frame},
+        shell_layout::{ShellLayout, ShellLayoutInput, compute_layout},
+    },
+    metrics::{tabs, toolbar, window},
+    model::{
+        actions::Action,
+        layout::{LayoutFlag, LayoutPrefs, TabLayout, browser_layout_of, tab_layout_of},
+        menu::MenuKind,
+        space::Space,
+        window::{AnchorTarget, Element, NativeTitleBarMetrics, WindowState},
+    },
+    state::store::{Changes, Dirty, Store},
+};
+use kr_shell::{ChromeSurface, ShellSession};
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ShellMetricsSnapshot {
+    pub(super) minimum_width: f32,
+    pub(super) minimum_height: f32,
+}
+
+impl ShellMetricsSnapshot {
+    #[must_use]
+    pub(super) fn from_layout(layout: &ShellLayout) -> Self {
+        Self {
+            minimum_width: window::MINIMUM_PAGE_WIDTH
+                .max(layout.native_titlebar.left_inset + layout.native_titlebar.right_inset)
+                + window::WINDOW_MARGIN * 2.0,
+            minimum_height: toolbar::HEIGHT.max(layout.native_titlebar.height)
+                + tabs::HEIGHT
+                + window::WINDOW_MARGIN * 2.0,
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn matches(self, other: Self) -> bool {
+        self.minimum_width.to_bits() == other.minimum_width.to_bits()
+            && self.minimum_height.to_bits() == other.minimum_height.to_bits()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ContentBoundsSnapshot {
+    pub(super) rect: Rect,
+    pub(super) top_radius: f32,
+    pub(super) bottom_radius: f32,
+}
+
+impl ContentBoundsSnapshot {
+    #[must_use]
+    pub(super) const fn from_layout(layout: &ShellLayout) -> Self {
+        Self {
+            rect: layout.card,
+            top_radius: if layout.seamless_toolbar {
+                0.0
+            } else {
+                layout.card_radius
+            },
+            bottom_radius: layout.card_radius,
+        }
+    }
+
+    #[must_use]
+    pub(super) fn matches(self, other: Self) -> bool {
+        self.rect == other.rect
+            && self.top_radius.to_bits() == other.top_radius.to_bits()
+            && self.bottom_radius.to_bits() == other.bottom_radius.to_bits()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct GeometryCache {
+    pub(super) last_metrics: Option<ShellMetricsSnapshot>,
+    pub(super) last_content_bounds: Option<ContentBoundsSnapshot>,
+}
+
+#[derive(Default)]
+pub(super) struct ShellSnapshot {
+    pub(super) layout: ShellLayout,
+    pub(super) window: WindowState,
+    pub(super) presented: bool,
+    pub(super) command_bar_open: bool,
+    pub(super) editor_open: bool,
+    pub(super) modal_open: bool,
+    pub(super) menu_id: Option<NonZeroU32>,
+    pub(super) menu_kind: Option<MenuKind>,
+    pub(super) theme_dark: bool,
+    pub(super) theme_high_contrast: bool,
+    pub(super) switcher_open: bool,
+    pub(super) url_drag_active: bool,
+    pub(super) url_drag_point: Point,
+    prefs: LayoutPrefs,
+    native_titlebar: NativeTitleBarMetrics,
+    sidebar_visibility: Option<bool>,
+    sidebar_creating_space: bool,
+    sidebar_revealed: bool,
+    toolbar_revealed: bool,
+    show_shadows: bool,
+    quick_address_only: bool,
+    tab_count: usize,
+    active_space: Option<SpaceId>,
+    pub(super) active_tab: Option<TabId>,
+    spaces: HashSet<SpaceId>,
+    actions: Vec<ActionId>,
+    tabs: HashMap<TabId, Option<SpaceId>>,
+    drag_builder: DragRegions,
+    drag_candidates: Vec<Rect>,
+    /// Measured interactive controls inside the move areas, in client DIPs.
+    /// `None` until the chrome publishes them: the move areas then fail closed.
+    caption_controls: Option<Vec<Rect>>,
+    effective_drag_regions: Vec<Rect>,
+}
+
+impl ShellSnapshot {
+    pub(super) fn sync_from_store(&mut self, store: &Store, changes: Changes) {
+        if changes.has(Dirty::Window) {
+            self.window = store.window().window;
+            self.native_titlebar = store.window().native_titlebar;
+            self.sidebar_visibility = store.window().sidebar_visibility;
+            self.quick_address_only = store
+                .window()
+                .quick_window()
+                .is_some_and(|info| info.address_only);
+        }
+        if changes.has(Dirty::Layout) {
+            self.prefs = *store.window().prefs();
+            self.sidebar_visibility = store.window().sidebar_visibility;
+            self.native_titlebar = store.window().native_titlebar;
+        }
+        if changes.has(Dirty::WorkspaceEditor) {
+            self.sidebar_creating_space = store.workspace_editor().sidebar_creation.is_some();
+        }
+        if changes.has(Dirty::CommandBar) {
+            self.command_bar_open = store.command_bar().open;
+        }
+        self.editor_open = store.tab_switcher().open
+            || store.workspace_editor().sidebar_creation.is_some()
+            || store.workspace_editor().open
+            || store.themes().editor().is_some();
+        self.modal_open = store.settings().open;
+        self.theme_dark = store.window().theme.dark;
+        self.theme_high_contrast = store.window().theme.high_contrast;
+        self.switcher_open = store.tab_switcher().open;
+        self.menu_id = store.menu().map(|open| open.request.id);
+        self.menu_kind = store.menu().map(|open| open.request.kind);
+        if changes.has(Dirty::Actions) {
+            self.record_actions(store.actions());
+        }
+        if changes.has(Dirty::Spaces) {
+            self.record_spaces(store.workspaces().spaces(), store.workspaces().active());
+        }
+        self.active_tab = store.tabs().active();
+        self.tab_count = store.tabs().tabs().len();
+    }
+
+    pub(super) fn sync_session(&mut self, session: &ShellSession) {
+        let store = session.store();
+        let window_chrome = store.window();
+        self.layout = session.layout();
+        self.window = session.window_state();
+        self.prefs = *window_chrome.prefs();
+        self.native_titlebar = window_chrome.native_titlebar;
+        self.sidebar_visibility = window_chrome.sidebar_visibility;
+        self.quick_address_only = window_chrome
+            .quick_window()
+            .is_some_and(|info| info.address_only);
+        self.sidebar_creating_space = store.workspace_editor().sidebar_creation.is_some();
+        self.sidebar_revealed = session.sidebar_revealed();
+        self.toolbar_revealed = session.toolbar_revealed();
+        self.show_shadows = true;
+        self.active_tab = store.tabs().active();
+        self.tab_count = store.tabs().tabs().len();
+        self.presented = session.presented();
+        self.command_bar_open = store.command_bar().open;
+        self.editor_open = store.tab_switcher().open
+            || store.workspace_editor().sidebar_creation.is_some()
+            || store.workspace_editor().open
+            || store.themes().editor().is_some();
+        self.modal_open = store.settings().open;
+        self.menu_id = session.menu().map(|open| open.request.id);
+        self.menu_kind = session.menu().map(|open| open.request.kind);
+        self.refresh_drag_regions();
+    }
+
+    pub(super) fn sync_tabs_from_store(&mut self, store: &Store) {
+        self.tabs.clear();
+        for tab in store.tabs().tabs() {
+            self.tabs.insert(tab.id, tab.space);
+        }
+        self.tab_count = self.tabs.len();
+    }
+
+    pub(super) fn record_tab_insert(&mut self, id: TabId, space: Option<SpaceId>) {
+        self.tabs.insert(id, space);
+        self.tab_count = self.tabs.len();
+    }
+
+    pub(super) fn record_tab_update(&mut self, id: TabId, space: Option<SpaceId>) {
+        if let Some(entry) = self.tabs.get_mut(&id) {
+            *entry = space;
+        }
+    }
+
+    pub(super) fn record_tab_remove(&mut self, id: TabId) {
+        self.tabs.remove(&id);
+        if self.active_tab == Some(id) {
+            self.active_tab = None;
+        }
+        self.tab_count = self.tabs.len();
+    }
+
+    pub(super) fn record_spaces(&mut self, spaces: &[Space], active: Option<SpaceId>) {
+        self.active_space = active;
+        self.spaces.clear();
+        self.spaces
+            .extend(spaces.iter().filter_map(|space| space.id));
+    }
+
+    pub(super) fn record_actions(&mut self, actions: &[Action]) {
+        self.actions.clear();
+        self.actions.extend(actions.iter().map(|row| row.id));
+    }
+
+    pub(super) fn record_window_state(&mut self, state: WindowState) {
+        self.window = state;
+        self.recompute_layout_snapshot();
+    }
+
+    pub(super) fn record_layout_prefs(&mut self, prefs: LayoutPrefs) {
+        let previous = self.prefs.flags;
+        let same_mode = tab_layout_of(previous) == tab_layout_of(prefs.flags)
+            && browser_layout_of(previous) == browser_layout_of(prefs.flags)
+            && previous.has(LayoutFlag::CompactMode) == prefs.flags.has(LayoutFlag::CompactMode);
+        if !same_mode {
+            self.sidebar_visibility = None;
+        }
+        if previous != prefs.flags {
+            self.sidebar_revealed = false;
+            self.toolbar_revealed = false;
+        }
+        self.prefs = prefs;
+        self.recompute_layout_snapshot();
+    }
+
+    pub(super) fn record_command_bar_open(&mut self, open: bool) {
+        self.command_bar_open = open;
+    }
+
+    /// Classifies a frame point in client DIPs (`native_frame.cpp:220-231`).
+    #[must_use]
+    pub(super) fn hit_test_frame(&self, point: Point, frame: &FrameGeometry) -> FrameHit {
+        let geometry = FrameGeometry {
+            fullscreen: self.fullscreen(),
+            ..*frame
+        };
+        hit_test_frame(&geometry, point, &self.effective_drag_regions)
+    }
+
+    #[must_use]
+    pub(super) fn fullscreen(&self) -> bool {
+        use kr_core::model::window::WindowFlag;
+        self.window.flags.has(WindowFlag::Fullscreen)
+            || self.window.flags.has(WindowFlag::TabFullscreen)
+    }
+
+    /// Returns the active menu request ID when scroll outside the popup should
+    /// dismiss it (`MenuPresenter::ContextMenuGeneration`, `menu_presenter.cpp:237-256`).
+    #[must_use]
+    pub(super) const fn menu_scroll_dismissible(&self) -> Option<NonZeroU32> {
+        let Some(id) = self.menu_id else {
+            return None;
+        };
+        let Some(kind) = self.menu_kind else {
+            return None;
+        };
+        if matches!(
+            kind,
+            MenuKind::Tab
+                | MenuKind::Sidebar
+                | MenuKind::SidebarLayout
+                | MenuKind::Space
+                | MenuKind::Page
+                | MenuKind::SiteData
+                | MenuKind::Action
+                | MenuKind::Download
+                | MenuKind::LibraryItem
+        ) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    /// Records the chrome's measured controls inside the move areas.
+    pub(super) fn set_caption_controls(&mut self, controls: Option<&[Rect]>) {
+        let unchanged = match (&self.caption_controls, controls) {
+            (None, None) => true,
+            (Some(current), Some(next)) => current.as_slice() == next,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        match controls {
+            Some(next) => {
+                let current = self.caption_controls.get_or_insert_with(Vec::new);
+                current.clear();
+                current.extend_from_slice(next);
+            }
+            None => self.caption_controls = None,
+        }
+        self.refresh_drag_regions();
+    }
+
+    #[must_use]
+    pub(super) fn caption_controls(&self) -> Option<&[Rect]> {
+        self.caption_controls.as_deref()
+    }
+
+    pub(super) fn record_native_titlebar(&mut self, metrics: NativeTitleBarMetrics) {
+        if self.native_titlebar == metrics {
+            return;
+        }
+        self.native_titlebar = metrics;
+        self.recompute_layout_snapshot();
+    }
+
+    #[must_use]
+    pub(super) const fn caption_blocked(&self) -> bool {
+        self.command_bar_open || self.editor_open || self.modal_open || self.menu_id.is_some()
+    }
+
+    #[must_use]
+    pub(super) fn has_focus_target(&self, target: AnchorTarget) -> bool {
+        match target {
+            AnchorTarget::Element(_) => true,
+            AnchorTarget::Action(id) => self.actions.contains(&id),
+            AnchorTarget::Tab(id) => self
+                .tabs
+                .get(&id)
+                .is_some_and(|space| *space == self.active_space),
+        }
+    }
+
+    /// Maps a host focus target onto the currently visible chrome surface that
+    /// hosts it (`ShellView::TryNativeFocus`, `shell_view.cpp:1672-1690`).
+    #[must_use]
+    pub(super) fn surface_for_focus_target(&self, target: AnchorTarget) -> Option<ChromeSurface> {
+        if !self.presented || (!self.layout.sidebar_visible && !self.layout.toolbar_visible) {
+            return None;
+        }
+        let sidebar = if self.layout.sidebar_overlays {
+            ChromeSurface::SidebarReveal
+        } else {
+            ChromeSurface::Sidebar
+        };
+        let sidebar_visible = self.layout.sidebar_visible
+            && (!self.layout.sidebar_overlays || !self.layout.sidebar_island.is_empty());
+        let toolbar = if self.layout.toolbar_overlays {
+            ChromeSurface::ToolbarReveal
+        } else {
+            ChromeSurface::Toolbar
+        };
+        let toolbar_visible = self.layout.toolbar_visible
+            && (!self.layout.toolbar_overlays || !self.layout.toolbar_island.is_empty());
+
+        let prefer_sidebar = match target {
+            AnchorTarget::Element(
+                Element::Sidebar | Element::Create | Element::Library | Element::Workspace,
+            ) => true,
+            AnchorTarget::Tab(_) => self.layout.tabs == TabLayout::Vertical,
+            AnchorTarget::Element(
+                Element::Address
+                | Element::SecurityChip
+                | Element::Back
+                | Element::Forward
+                | Element::Reload
+                | Element::NewTab
+                | Element::AppMenu
+                | Element::Toolbar
+                | Element::SidebarToggle
+                | Element::CompactMode,
+            )
+            | AnchorTarget::Action(_) => false,
+        };
+
+        if prefer_sidebar {
+            if sidebar_visible {
+                Some(sidebar)
+            } else if toolbar_visible {
+                Some(toolbar)
+            } else {
+                None
+            }
+        } else if toolbar_visible {
+            Some(toolbar)
+        } else if sidebar_visible {
+            Some(sidebar)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub(super) fn has_editor_space(&self, space: Option<SpaceId>, use_active: bool) -> bool {
+        let target = if use_active {
+            space.or(self.active_space)
+        } else {
+            space
+        };
+        target.is_none_or(|id| self.spaces.contains(&id))
+    }
+
+    #[must_use]
+    pub(super) fn has_tab(&self, id: TabId) -> bool {
+        self.tabs.contains_key(&id)
+    }
+
+    fn recompute_layout_snapshot(&mut self) {
+        let input = ShellLayoutInput {
+            sidebar_revealed: self.sidebar_revealed,
+            toolbar_revealed: self.toolbar_revealed,
+            native_titlebar: self.native_titlebar,
+            tab_count: self.tab_count,
+            show_shadows: self.show_shadows,
+            quick_address_only: self.quick_address_only,
+            sidebar_visibility: self.sidebar_visibility,
+            sidebar_creating_space: self.sidebar_creating_space,
+        };
+        self.layout = compute_layout(&self.window, &self.prefs, input);
+        self.refresh_drag_regions();
+    }
+
+    /// Move areas minus measured controls, as `NativeFrame::Update`
+    /// (`native_frame.cpp:180-193`, `shell_view.cpp:4237-4238`). The caption
+    /// strip joins them only while presented. Until the chrome has published
+    /// its controls, only the caption strip moves the window, so no control
+    /// is ever under a caption.
+    fn refresh_drag_regions(&mut self) {
+        self.drag_candidates.clear();
+        let controls: &[Rect] = if let Some(controls) = &self.caption_controls {
+            self.drag_candidates
+                .extend_from_slice(self.layout.drag_area());
+            controls
+        } else {
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                log::debug!("frame: chrome caption controls not published; move areas fail closed");
+            }
+            &[]
+        };
+        if self.presented && !self.layout.caption_strip.is_empty() {
+            self.drag_candidates.push(self.layout.caption_strip);
+        }
+        let regions = self.drag_builder.update(&self.drag_candidates, controls);
+        self.effective_drag_regions.clear();
+        self.effective_drag_regions.extend_from_slice(regions);
+    }
+}

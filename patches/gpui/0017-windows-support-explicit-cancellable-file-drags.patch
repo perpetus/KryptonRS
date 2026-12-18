@@ -1,0 +1,536 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 23:52:54 +0530
+Subject: [PATCH 17/20] windows: support explicit cancellable file drags
+
+Let views start OLE file drags at the system threshold. Dispatch outside the app lease and report completion on every accepted request.
+---
+ crates/gpui/src/fast/file_drag.rs             |  61 ++++
+ crates/gpui/src/fast/mod.rs                   |   1 +
+ crates/gpui/src/gpui.rs                       |   1 +
+ crates/gpui/src/platform.rs                   |  10 +
+ crates/gpui_platform_windows/src/events.rs    |  10 +-
+ .../src/fast/external_file_drag.rs            | 269 ++++++++++++++++++
+ crates/gpui_platform_windows/src/fast/mod.rs  |   1 +
+ crates/gpui_platform_windows/src/window.rs    |  24 +-
+ 8 files changed, 373 insertions(+), 4 deletions(-)
+ create mode 100644 crates/gpui/src/fast/file_drag.rs
+ create mode 100644 crates/gpui_platform_windows/src/fast/external_file_drag.rs
+
+diff --git a/crates/gpui/src/fast/file_drag.rs b/crates/gpui/src/fast/file_drag.rs
+new file mode 100644
+index 00000000..2409ca8a
+--- /dev/null
++++ b/crates/gpui/src/fast/file_drag.rs
+@@ -0,0 +1,61 @@
++//! Explicit outbound file drag and completion on the UI thread.
++
++use std::{cell::Cell, rc::Rc};
++
++use crate::{FileDragPaths, Pixels, Size, Window};
++
++/// The result of an explicitly requested native file drag.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum ExternalFileDragResult {
++    /// The target accepted a copy of the offered files.
++    Copied,
++    /// The request was abandoned or the drop was cancelled.
++    Cancelled,
++    /// The native backend could not complete the request.
++    Failed,
++}
++
++/// A UI-thread handle for cancelling a pending or active native drag.
++#[derive(Clone, Default)]
++pub struct ExternalFileDragCancel(Rc<Cell<bool>>);
++
++impl ExternalFileDragCancel {
++    /// Cancels the drag at the next native drag dispatch.
++    pub fn cancel(&self) {
++        self.0.set(true);
++    }
++
++    /// Whether the application has cancelled this drag.
++    pub fn is_cancelled(&self) -> bool {
++        self.0.get()
++    }
++}
++
++/// Lifecycle for an explicit drag. Callbacks run on the UI thread.
++pub struct ExternalFileDrag {
++    /// Cancels this request before or during native ownership.
++    pub cancel: ExternalFileDragCancel,
++    /// Starts native ownership, or rejects a gesture that became stale.
++    pub begin: Box<dyn FnOnce() -> bool>,
++    /// Receives the result after the platform releases ownership.
++    pub end: Box<dyn FnOnce(ExternalFileDragResult)>,
++}
++
++impl Window {
++    /// Returns the native drag threshold in logical client pixels when supported.
++    pub fn external_file_drag_threshold(&self) -> Option<Size<Pixels>> {
++        self.platform_window.external_file_drag_threshold()
++    }
++
++    /// Schedules a native copy drag even when the pointer is still inside the
++    /// window. A true return transfers the request and its completion callback
++    /// to the platform. No GPUI app or window lease spans the OS drag loop.
++    pub fn start_external_file_drag(
++        &mut self,
++        paths: &FileDragPaths,
++        lifecycle: ExternalFileDrag,
++    ) -> bool {
++        self.platform_window
++            .start_external_file_drag(paths, lifecycle)
++    }
++}
+diff --git a/crates/gpui/src/fast/mod.rs b/crates/gpui/src/fast/mod.rs
+index 1ae03700..3f2db261 100644
+--- a/crates/gpui/src/fast/mod.rs
++++ b/crates/gpui/src/fast/mod.rs
+@@ -24,6 +24,7 @@ pub(crate) mod dependencies;
+ pub(crate) mod dispatch;
+ pub(crate) mod dynamic_textures;
+ pub(crate) mod edge_shimmer;
++pub(crate) mod file_drag;
+ pub(crate) mod em_metrics;
+ pub(crate) mod global_id;
+ pub(crate) mod glyph_transform;
+diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
+index 07cc994c..a78b1bba 100644
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -134,6 +134,7 @@ pub use fast::dynamic_textures::{
+     DynamicTexture, DynamicTextureId, DynamicTexturePlatform, set_dynamic_texture_platform,
+ };
+ pub use fast::edge_shimmer::{CompositorEdgeLight, CompositorEdgeShimmer, PlatformEdgeShimmer};
++pub use fast::file_drag::{ExternalFileDrag, ExternalFileDragCancel, ExternalFileDragResult};
+ pub use fast::layers::scene::{
+     LAYER_TILE_TEXTURE_BASE, LayerContent, LayerFrame, LayerKey, SceneLayers, TileCoord,
+     decode_layer_tile, layer_tile_id, layer_tile_texture_id, painted_path_key,
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index cdffd6fb..0aeeadaa 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1460,6 +1460,16 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn start_external_drag(&self, _payload: &ExternalDragPayload) -> bool {
+         false
+     }
++    fn external_file_drag_threshold(&self) -> Option<Size<Pixels>> {
++        None
++    }
++    fn start_external_file_drag(
++        &self,
++        _paths: &crate::FileDragPaths,
++        _lifecycle: crate::ExternalFileDrag,
++    ) -> bool {
++        false
++    }
+     fn start_window_resize(&self, _edge: ResizeEdge) {}
+     fn set_exclusive_zone(&self, _zone: Pixels) {}
+     #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index 8641843b..b563b993 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -351,6 +351,7 @@ impl WindowsWindowInner {
+     }
+ 
+     fn handle_destroy_msg(&self) -> Option<isize> {
++        self.cancel_explicit_file_drag();
+         crate::fast::teardown::on_destroy(&self.state.fast_teardown, self.hwnd);
+         self.destroyed.set(true);
+         // Windows also destroys owned windows when their owner is destroyed.
+@@ -1531,6 +1532,8 @@ impl WindowsWindowInner {
+         self.report_visibility();
+         if wparam.0 == 1 {
+             self.draw_window(handle, false);
++        } else {
++            self.cancel_explicit_file_drag();
+         }
+         None
+     }
+@@ -1591,8 +1594,13 @@ impl WindowsWindowInner {
+     }
+ 
+     fn handle_start_external_drag(self: &Rc<Self>, handle: HWND) -> Option<isize> {
++        if self.dispatch_explicit_file_drag() {
++            return Some(0);
++        }
+         let global = self.state.pending_external_drag.take()?;
+-        start_file_drag(handle, global).log_err();
++        if let Some(_drag) = crate::fast::external_file_drag::ModalDrag::begin() {
++            start_file_drag(handle, global, None).log_err();
++        }
+         // GPUI handed its drag to the platform when it accepted this drag, and only `Ended`
+         // gives it back. When this message is handled in a nested message loop while the
+         // input callback is running, deliver `Ended` once that update completes instead.
+diff --git a/crates/gpui_platform_windows/src/fast/external_file_drag.rs b/crates/gpui_platform_windows/src/fast/external_file_drag.rs
+new file mode 100644
+index 00000000..ebcbee90
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/external_file_drag.rs
+@@ -0,0 +1,269 @@
++use std::{
++    cell::Cell,
++    panic::{AssertUnwindSafe, catch_unwind},
++    rc::Rc,
++};
++
++use gpui::{
++    ExternalFileDrag, ExternalFileDragCancel, ExternalFileDragResult, FileDragPaths, Pixels, Size,
++    px, size,
++};
++use windows::{
++    Win32::{
++        Foundation::{
++            DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HGLOBAL, LPARAM,
++            S_OK, WPARAM,
++        },
++        System::{
++            Ole::{DROPEFFECT, DROPEFFECT_COPY, IDropSource, IDropSource_Impl},
++            SystemServices::MODIFIERKEYS_FLAGS,
++        },
++        UI::{
++            HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
++            Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_LBUTTON, VK_RBUTTON},
++            WindowsAndMessaging::{
++                GetSystemMetrics, IsWindowVisible, PostMessageW, SM_CXDRAG, SM_CYDRAG,
++                SM_SWAPBUTTON,
++            },
++        },
++    },
++    core::{BOOL, HRESULT, Owned, implement},
++};
++
++use crate::{
++    WM_GPUI_START_EXTERNAL_DRAG,
++    window::{WindowsWindowInner, drop_files_global, start_file_drag},
++};
++
++thread_local! {
++    // OLE can pump a posted request for another window while a drag is active.
++    static OLE_DRAG_ACTIVE: Cell<bool> = const { Cell::new(false) };
++}
++
++#[derive(Default)]
++pub(crate) struct FileDragState {
++    pending: Cell<Option<Pending>>,
++    active: Cell<Option<ExternalFileDragCancel>>,
++}
++
++struct Pending {
++    global: Owned<HGLOBAL>,
++    lifecycle: ExternalFileDrag,
++}
++
++impl WindowsWindowInner {
++    pub(crate) fn file_drag_threshold(&self) -> Option<Size<Pixels>> {
++        // SAFETY: The DPI query only reads the live HWND.
++        let dpi = unsafe { GetDpiForWindow(self.hwnd) };
++        if dpi == 0 {
++            return None;
++        }
++        // SAFETY: The drag metrics both accept the live HWND's DPI.
++        let width = unsafe { GetSystemMetricsForDpi(SM_CXDRAG, dpi) };
++        // SAFETY: The drag metrics both accept the live HWND's DPI.
++        let height = unsafe { GetSystemMetricsForDpi(SM_CYDRAG, dpi) };
++        let scale = self.state.scale_factor.get();
++        Some(size(px(width as f32 / scale), px(height as f32 / scale)))
++    }
++
++    pub(crate) fn post_file_drag(
++        &self,
++        paths: &FileDragPaths,
++        lifecycle: ExternalFileDrag,
++    ) -> bool {
++        let state = &self.state.explicit_file_drag;
++        if self.destroyed.get()
++            || OLE_DRAG_ACTIVE.get()
++            || self.state.pending_external_drag.borrow().is_some()
++        {
++            return false;
++        }
++        if let Some(pending) = state.pending.take() {
++            state.pending.set(Some(pending));
++            return false;
++        }
++        let global = match drop_files_global(paths) {
++            Ok(global) => global,
++            Err(error) => {
++                log::warn!("unable to prepare explicit file drag: {error:#}");
++                return false;
++            }
++        };
++        state.pending.set(Some(Pending { global, lifecycle }));
++        // SAFETY: This posts only a validation number to the source HWND.
++        let posted = unsafe {
++            PostMessageW(
++                Some(self.hwnd),
++                WM_GPUI_START_EXTERNAL_DRAG,
++                WPARAM(self.validation_number),
++                LPARAM(0),
++            )
++        };
++        if let Err(error) = posted {
++            state.pending.take();
++            log::warn!("unable to post explicit file drag: {error:#}");
++            return false;
++        }
++        true
++    }
++
++    pub(crate) fn explicit_file_drag_pending(&self) -> bool {
++        let state = &self.state.explicit_file_drag;
++        let pending = state.pending.take();
++        let has_pending = pending.is_some();
++        state.pending.set(pending);
++        has_pending
++    }
++
++    pub(crate) fn dispatch_explicit_file_drag(self: &Rc<Self>) -> bool {
++        if !self.explicit_file_drag_pending() {
++            return false;
++        }
++        if gpui::app_is_borrowed() {
++            // The platform foreground-task message defers while GPUI's app is
++            // borrowed, including posts dispatched by a foreign nested pump.
++            let window = self.clone();
++            self.executor
++                .spawn(async move { window.run_explicit_file_drag() })
++                .detach();
++        } else {
++            self.run_explicit_file_drag();
++        }
++        true
++    }
++
++    fn run_explicit_file_drag(&self) {
++        let Some(Pending { global, lifecycle }) = self.state.explicit_file_drag.pending.take()
++        else {
++            return;
++        };
++        let ExternalFileDrag { cancel, begin, end } = lifecycle;
++        // SAFETY: This only queries visibility. A destroyed HWND is invisible.
++        let visible = !self.destroyed.get() && unsafe { IsWindowVisible(self.hwnd) }.as_bool();
++        let buttons = Buttons::current();
++        let outcome = if !visible || cancel.is_cancelled() || !buttons.primary_held() {
++            ExternalFileDragResult::Cancelled
++        } else if let Some(_drag) = ModalDrag::begin() {
++            self.state
++                .explicit_file_drag
++                .active
++                .set(Some(cancel.clone()));
++            let result = match catch_unwind(AssertUnwindSafe(begin)) {
++                Ok(true) if !cancel.is_cancelled() => {
++                    let source = IDropSource::from(FileDropSource { cancel, buttons });
++                    match start_file_drag(self.hwnd, global, Some(&source)) {
++                        Ok(effect) if effect == DROPEFFECT_COPY => ExternalFileDragResult::Copied,
++                        Ok(_) => ExternalFileDragResult::Cancelled,
++                        Err(error) => {
++                            log::warn!("explicit file drag failed: {error:#}");
++                            ExternalFileDragResult::Failed
++                        }
++                    }
++                }
++                Ok(_) => ExternalFileDragResult::Cancelled,
++                Err(panic) => {
++                    let _panic = std::mem::ManuallyDrop::new(panic);
++                    log::error!("explicit file drag begin callback panicked");
++                    ExternalFileDragResult::Failed
++                }
++            };
++            self.state.explicit_file_drag.active.take();
++            result
++        } else {
++            ExternalFileDragResult::Cancelled
++        };
++        finish(end, outcome);
++    }
++
++    pub(crate) fn cancel_explicit_file_drag(&self) {
++        if let Some(cancel) = self.state.explicit_file_drag.active.take() {
++            cancel.cancel();
++        }
++        if let Some(pending) = self.state.explicit_file_drag.pending.take() {
++            self.executor
++                .spawn(async move {
++                    finish(pending.lifecycle.end, ExternalFileDragResult::Cancelled);
++                })
++                .detach();
++        }
++    }
++}
++
++fn finish(end: Box<dyn FnOnce(ExternalFileDragResult)>, outcome: ExternalFileDragResult) {
++    if let Err(panic) = catch_unwind(AssertUnwindSafe(|| end(outcome))) {
++        let _panic = std::mem::ManuallyDrop::new(panic);
++        log::error!("explicit file drag end callback panicked");
++    }
++}
++
++pub(crate) struct ModalDrag;
++
++impl ModalDrag {
++    pub(crate) fn begin() -> Option<Self> {
++        if OLE_DRAG_ACTIVE.replace(true) {
++            None
++        } else {
++            Some(Self)
++        }
++    }
++}
++
++impl Drop for ModalDrag {
++    fn drop(&mut self) {
++        OLE_DRAG_ACTIVE.set(false);
++    }
++}
++
++struct Buttons {
++    primary: VIRTUAL_KEY,
++    secondary: VIRTUAL_KEY,
++}
++
++impl Buttons {
++    fn current() -> Self {
++        // SAFETY: This only queries the physical mouse-button mapping.
++        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
++        if swapped {
++            Self {
++                primary: VK_RBUTTON,
++                secondary: VK_LBUTTON,
++            }
++        } else {
++            Self {
++                primary: VK_LBUTTON,
++                secondary: VK_RBUTTON,
++            }
++        }
++    }
++
++    fn primary_held(&self) -> bool {
++        button_held(self.primary) && !button_held(self.secondary)
++    }
++}
++
++fn button_held(key: VIRTUAL_KEY) -> bool {
++    // SAFETY: The query uses a valid physical mouse button virtual key.
++    unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
++}
++
++#[implement(IDropSource)]
++struct FileDropSource {
++    cancel: ExternalFileDragCancel,
++    buttons: Buttons,
++}
++
++impl IDropSource_Impl for FileDropSource_Impl {
++    fn QueryContinueDrag(&self, escape: BOOL, _: MODIFIERKEYS_FLAGS) -> HRESULT {
++        if escape.as_bool() || self.cancel.is_cancelled() || button_held(self.buttons.secondary) {
++            DRAGDROP_S_CANCEL
++        } else if button_held(self.buttons.primary) {
++            S_OK
++        } else {
++            DRAGDROP_S_DROP
++        }
++    }
++
++    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
++        DRAGDROP_S_USEDEFAULTCURSORS
++    }
++}
+diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
+index e233fdae..96513c1a 100644
+--- a/crates/gpui_platform_windows/src/fast/mod.rs
++++ b/crates/gpui_platform_windows/src/fast/mod.rs
+@@ -17,6 +17,7 @@ pub(crate) mod composition;
+ pub(crate) mod device_recovery;
+ pub(crate) mod device_wake;
+ pub(crate) mod drop_target_helper;
++pub(crate) mod external_file_drag;
+ pub(crate) mod font_fallback;
+ pub(crate) mod frame_schedule;
+ pub(crate) mod hosted_child;
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 895f15b5..63a069d8 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -103,6 +103,7 @@ pub(crate) struct WindowsWindowState {
+     /// The `CF_HDROP` data of a drag that `start_external_drag` accepted, waiting for
+     /// `WM_GPUI_START_EXTERNAL_DRAG` to start the OS drag outside of GPUI's update.
+     pub(crate) pending_external_drag: RefCell<Option<Owned<HGLOBAL>>>,
++    pub(crate) explicit_file_drag: crate::fast::external_file_drag::FileDragState,
+ }
+ 
+ pub(crate) struct WindowsWindowInner {
+@@ -223,6 +224,7 @@ impl WindowsWindowState {
+             a11y: RefCell::new(None),
+             mouse_position: Cell::new(Point::default()),
+             pending_external_drag: RefCell::new(None),
++            explicit_file_drag: Default::default(),
+         })
+     }
+ 
+@@ -934,6 +936,7 @@ impl Drop for WindowsWindow {
+         if self.inner.destroyed.get() {
+             return;
+         }
++        self.inner.cancel_explicit_file_drag();
+         self.inner.return_popup_focus_once();
+         self.inner.unregister();
+         // Hiding the HWND can report deactivation and visibility changes after
+@@ -1524,6 +1527,9 @@ impl PlatformWindow for WindowsWindow {
+     }
+ 
+     fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
++        if self.inner.explicit_file_drag_pending() {
++            return false;
++        }
+         let ExternalDragPayload::Files(paths) = payload;
+         // Encode the paths now so a payload with nothing draggable declines the drag
+         // instead of handing GPUI's drag to an OS drag that never starts.
+@@ -1552,6 +1558,14 @@ impl PlatformWindow for WindowsWindow {
+         posted
+     }
+ 
++    fn external_file_drag_threshold(&self) -> Option<Size<Pixels>> {
++        self.inner.file_drag_threshold()
++    }
++
++    fn start_external_file_drag(&self, paths: &FileDragPaths, lifecycle: ExternalFileDrag) -> bool {
++        self.inner.post_file_drag(paths, lifecycle)
++    }
++
+     fn play_system_bell(&self) {
+         // MB_OK: The sound specified as the Windows Default Beep sound.
+         let _ = unsafe { MessageBeep(MB_OK) };
+@@ -1771,7 +1785,11 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+ }
+ 
+ /// Runs the OS drag loop for `global`, the `CF_HDROP` data built by [`drop_files_global`].
+-pub(crate) fn start_file_drag(hwnd: HWND, global: Owned<HGLOBAL>) -> Result<DROPEFFECT> {
++pub(crate) fn start_file_drag(
++    hwnd: HWND,
++    global: Owned<HGLOBAL>,
++    source: Option<&IDropSource>,
++) -> Result<DROPEFFECT> {
+     // SAFETY: `hwnd` is the source window's handle. `format` and `medium` describe `global`,
+     // a valid moveable global holding `CF_HDROP` data, and both outlive the `SetData` call.
+     // With `fRelease` set, a successful `SetData` takes ownership of `global`, so it is
+@@ -1798,13 +1816,13 @@ pub(crate) fn start_file_drag(hwnd: HWND, global: Owned<HGLOBAL>) -> Result<DROP
+         Ok(SHDoDragDrop(
+             Some(hwnd),
+             &data_object,
+-            None::<&IDropSource>,
++            source,
+             DROPEFFECT_COPY,
+         )?)
+     }
+ }
+ 
+-fn drop_files_global(paths: &FileDragPaths) -> Result<Owned<HGLOBAL>> {
++pub(crate) fn drop_files_global(paths: &FileDragPaths) -> Result<Owned<HGLOBAL>> {
+     use std::os::windows::ffi::OsStrExt as _;
+ 
+     let mut wide = Vec::<u16>::new();

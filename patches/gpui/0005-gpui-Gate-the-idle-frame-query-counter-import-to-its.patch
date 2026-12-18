@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 18:10:40 +0530
+Subject: [PATCH 05/20] gpui: Gate the idle-frame query counter import to its
+ callers
+
+---
+ crates/gpui/src/fast/misc/idle_frame_power.rs | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/crates/gpui/src/fast/misc/idle_frame_power.rs b/crates/gpui/src/fast/misc/idle_frame_power.rs
+index c6165d5d..b68bcf97 100644
+--- a/crates/gpui/src/fast/misc/idle_frame_power.rs
++++ b/crates/gpui/src/fast/misc/idle_frame_power.rs
+@@ -4,6 +4,7 @@
+ //! asks the system for the thermal state and power mode on each one. Only a
+ //! frame with demand is paced by them, so an idle tick skips both queries.
+ 
++#[cfg(any(test, feature = "test-support"))]
+ use std::cell::Cell;
+ 
+ use anyhow::Context as _;

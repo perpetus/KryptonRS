@@ -1,0 +1,4 @@
+# rust-analyzer checks into target/rust-analyzer, so its proc-macro server
+# never holds DLLs that `cargo build` needs to relink in target/debug.
+[cargo]
+targetDir = true

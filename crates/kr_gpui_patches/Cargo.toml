@@ -1,0 +1,9 @@
+[package]
+name = "kr_gpui_patches"
+description = "Reads the GPUI patch series and finds whether third_party/gpui has it applied"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

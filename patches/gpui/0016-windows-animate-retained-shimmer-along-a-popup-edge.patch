@@ -1,0 +1,834 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 23:38:21 +0530
+Subject: [PATCH 16/20] windows: animate retained shimmer along a popup edge
+
+Keep the three glow waves and their clip on the compositor so the sweep and fade need no application frames.
+---
+ crates/gpui/src/fast/composition.rs           |  51 +++
+ crates/gpui/src/fast/edge_shimmer.rs          |  78 ++++
+ crates/gpui/src/fast/mod.rs                   |   1 +
+ crates/gpui/src/gpui.rs                       |   1 +
+ crates/gpui/src/platform.rs                   |   7 +
+ .../src/fast/composition.rs                   |  15 +
+ crates/gpui_platform_windows/src/window.rs    |   8 +
+ .../src/fast/composition.rs                   |  18 +
+ .../src/fast/edge_shimmer.rs                  | 374 ++++++++++++++++++
+ crates/gpui_renderer_d3d11/src/fast/mod.rs    |   1 +
+ .../src/fast/system_composition.rs            |  79 +++-
+ .../src/fast/text_shine.rs                    |  10 +-
+ 12 files changed, 635 insertions(+), 8 deletions(-)
+ create mode 100644 crates/gpui/src/fast/edge_shimmer.rs
+ create mode 100644 crates/gpui_renderer_d3d11/src/fast/edge_shimmer.rs
+
+diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
+index f857372e..b547fece 100644
+--- a/crates/gpui/src/fast/composition.rs
++++ b/crates/gpui/src/fast/composition.rs
+@@ -1435,6 +1435,57 @@ impl WindowComposition<'_> {
+         let mut state = self.state.borrow_mut();
+         state.system_visual_updates = state.system_visual_updates.wrapping_add(1);
+     }
++
++    /// Plays a one-shot edge shimmer over the card on this retained surface.
++    ///
++    /// Call on opening when motion and the effect are enabled. The compositor
++    /// finishes the sweep and fades to zero without a completion callback.
++    pub fn play_edge_shimmer(
++        &self,
++        surface: CompositionSurfaceId,
++        bounds: Bounds<Pixels>,
++        radius: Pixels,
++        style: &crate::CompositorEdgeShimmer,
++        duration: std::time::Duration,
++    ) -> Result<()> {
++        self.apply_edge_shimmer(
++            surface,
++            crate::PlatformEdgeShimmer::Play {
++                bounds,
++                radius,
++                style,
++                duration,
++            },
++        )
++    }
++
++    /// Repositions a retained shimmer without restarting it.
++    pub fn place_edge_shimmer(
++        &self,
++        surface: CompositionSurfaceId,
++        bounds: Bounds<Pixels>,
++        radius: Pixels,
++    ) -> Result<()> {
++        self.apply_edge_shimmer(
++            surface,
++            crate::PlatformEdgeShimmer::Place { bounds, radius },
++        )
++    }
++
++    /// Stops and hides the effect before the card is hidden or motion is disabled.
++    pub fn stop_edge_shimmer(&self, surface: CompositionSurfaceId) -> Result<()> {
++        self.apply_edge_shimmer(surface, crate::PlatformEdgeShimmer::Stop)
++    }
++
++    fn apply_edge_shimmer(
++        &self,
++        surface: CompositionSurfaceId,
++        command: crate::PlatformEdgeShimmer<'_>,
++    ) -> Result<()> {
++        self.platform_window.apply_edge_shimmer(surface, command)?;
++        self.record_system_visual_update();
++        Ok(())
++    }
+ }
+ 
+ fn switch_surface(window: &mut Window, surface: CompositionSurfaceId) {
+diff --git a/crates/gpui/src/fast/edge_shimmer.rs b/crates/gpui/src/fast/edge_shimmer.rs
+new file mode 100644
+index 00000000..d456cec3
+--- /dev/null
++++ b/crates/gpui/src/fast/edge_shimmer.rs
+@@ -0,0 +1,78 @@
++//! Params for a retained shimmer that follows the edge of a surface.
++
++use std::time::Duration;
++
++use crate::{Bounds, Pixels, Rgba};
++
++/// An elliptical light along a portion of the edge.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct CompositorEdgeLight {
++    /// Maximum reach along the edge, in logical pixels.
++    pub along: Pixels,
++    /// Reach across the edge, in logical pixels.
++    pub across: Pixels,
++    /// Opacity before applying the color and falloff.
++    pub opacity: f32,
++}
++
++/// Shape, color and timing of three traveling edge highlights.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct CompositorEdgeShimmer {
++    /// Wave colors from leading to trailing.
++    pub colors: [Rgba; 3],
++    /// Distance between waves, as a fraction of the perimeter.
++    pub wave_gap: f32,
++    /// Gradient stop positions and alpha, from center to outside.
++    pub falloff: [(f32, f32); 6],
++    /// Maximum along-edge reach as a fraction of the card width.
++    pub share: f32,
++    /// How far to blend the light's orientation near a corner.
++    pub corner_blend: Pixels,
++    /// Width of the highlight stroke.
++    pub line_width: Pixels,
++    /// Gradient applied to the edge stroke.
++    pub line: CompositorEdgeLight,
++    /// Gradient applied to the clipped inside glow.
++    pub glow: CompositorEdgeLight,
++    /// Number of perimeter turns over the sweep.
++    pub turn: f32,
++    /// Fractional perimeter offset applied to the initial lead.
++    pub start_offset: f32,
++    /// Normalized completion time of the fade-in.
++    pub fade_in: f32,
++    /// Normalized time at the halfway point of the sweep.
++    pub midpoint: f32,
++    /// Normalized end time of the sweep.
++    pub sweep_end: f32,
++    /// Normalized start time of the fade-out.
++    pub fade_out_start: f32,
++    /// Cubic Bézier control points for the increasing segment.
++    pub ease_in: [f32; 4],
++    /// Cubic Bézier control points for the decreasing segment.
++    pub ease_out: [f32; 4],
++}
++
++/// Event-driven updates to an edge shimmer.
++#[doc(hidden)]
++pub enum PlatformEdgeShimmer<'a> {
++    /// Starts a compositor sweep on this surface.
++    Play {
++        /// Window-local logical bounds of the card.
++        bounds: Bounds<Pixels>,
++        /// Outer corner radius after subtracting the card's border.
++        radius: Pixels,
++        /// The effect's appearance and normalized keyframes.
++        style: &'a CompositorEdgeShimmer,
++        /// The resolved duration after applying motion policy.
++        duration: Duration,
++    },
++    /// Carries the in-progress effect through a real geometry change.
++    Place {
++        /// Window-local logical bounds of the card.
++        bounds: Bounds<Pixels>,
++        /// Outer corner radius after subtracting the card's border.
++        radius: Pixels,
++    },
++    /// Stops the effect immediately while keeping its resources reusable.
++    Stop,
++}
+diff --git a/crates/gpui/src/fast/mod.rs b/crates/gpui/src/fast/mod.rs
+index 232b612d..1ae03700 100644
+--- a/crates/gpui/src/fast/mod.rs
++++ b/crates/gpui/src/fast/mod.rs
+@@ -23,6 +23,7 @@ pub(crate) mod composition;
+ pub(crate) mod dependencies;
+ pub(crate) mod dispatch;
+ pub(crate) mod dynamic_textures;
++pub(crate) mod edge_shimmer;
+ pub(crate) mod em_metrics;
+ pub(crate) mod global_id;
+ pub(crate) mod glyph_transform;
+diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
+index 7a4250bd..07cc994c 100644
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -133,6 +133,7 @@ pub use fast::composition::{
+ pub use fast::dynamic_textures::{
+     DynamicTexture, DynamicTextureId, DynamicTexturePlatform, set_dynamic_texture_platform,
+ };
++pub use fast::edge_shimmer::{CompositorEdgeLight, CompositorEdgeShimmer, PlatformEdgeShimmer};
+ pub use fast::layers::scene::{
+     LAYER_TILE_TEXTURE_BASE, LayerContent, LayerFrame, LayerKey, SceneLayers, TileCoord,
+     decode_layer_tile, layer_tile_id, layer_tile_texture_id, painted_path_key,
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 82ddf48c..cdffd6fb 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1369,6 +1369,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     ) -> Result<()> {
+         crate::fast::composition::unsupported("compositor text shine")
+     }
++    fn apply_edge_shimmer(
++        &self,
++        _surface: crate::CompositionSurfaceId,
++        _command: crate::PlatformEdgeShimmer<'_>,
++    ) -> Result<()> {
++        crate::fast::composition::unsupported("compositor edge shimmer")
++    }
+     fn create_native_surface(
+         &self,
+     ) -> Result<Rc<dyn crate::fast::composition::PlatformSurfaceAttachment>> {
+diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
+index cb8b4363..ad6b59cc 100644
+--- a/crates/gpui_platform_windows/src/fast/composition.rs
++++ b/crates/gpui_platform_windows/src/fast/composition.rs
+@@ -92,6 +92,21 @@ pub(crate) fn apply_text_shine(
+     )
+ }
+ 
++pub(crate) fn apply_edge_shimmer(
++    window: &WindowsWindow,
++    surface: gpui::CompositionSurfaceId,
++    command: gpui::PlatformEdgeShimmer<'_>,
++) -> Result<()> {
++    anyhow::ensure!(!window.state.fast_teardown.destroyed(), "window has closed");
++    let mut renderer = window.state.renderer.try_borrow_mut()?;
++    gpui_renderer_d3d11::fast::composition::apply_edge_shimmer(
++        &mut renderer,
++        surface,
++        window.state.scale_factor.get(),
++        command,
++    )
++}
++
+ pub(crate) fn swap_chain_presents(window: &WindowsWindow) -> Option<u64> {
+     let renderer = window.state.renderer.try_borrow().ok()?;
+     Some(gpui_renderer_d3d11::fast::composition::swap_chain_presents(
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 8043f3b7..895f15b5 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1408,6 +1408,14 @@ impl PlatformWindow for WindowsWindow {
+         crate::fast::composition::apply_text_shine(self, surface, command)
+     }
+ 
++    fn apply_edge_shimmer(
++        &self,
++        surface: gpui::CompositionSurfaceId,
++        command: gpui::PlatformEdgeShimmer<'_>,
++    ) -> anyhow::Result<()> {
++        crate::fast::composition::apply_edge_shimmer(self, surface, command)
++    }
++
+     fn create_native_surface(&self) -> anyhow::Result<Rc<dyn PlatformSurfaceAttachment>> {
+         crate::fast::composition::create_native_surface(self)
+     }
+diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+index b5b20558..560a1766 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+@@ -153,6 +153,24 @@ pub fn apply_text_shine(
+     composition.apply_text_shine(surface, base, scale, command)
+ }
+ 
++/// Starts, places, or stops a compositor-owned edge shimmer.
++pub fn apply_edge_shimmer(
++    renderer: &mut DirectXRenderer,
++    surface: CompositionSurfaceId,
++    scale: f32,
++    command: gpui::PlatformEdgeShimmer<'_>,
++) -> Result<()> {
++    let composition = renderer
++        .system_composition
++        .as_mut()
++        .context("no system compositor")?;
++    let base = renderer
++        .fast_composition
++        .base
++        .context("no GPUI composition surface")?;
++    composition.apply_edge_shimmer(surface, base, scale, command)
++}
++
+ /// Forwarded to by `WindowsWindow::create_native_surface`.
+ pub fn create_native_surface(
+     renderer: &mut DirectXRenderer,
+diff --git a/crates/gpui_renderer_d3d11/src/fast/edge_shimmer.rs b/crates/gpui_renderer_d3d11/src/fast/edge_shimmer.rs
+new file mode 100644
+index 00000000..45c6e794
+--- /dev/null
++++ b/crates/gpui_renderer_d3d11/src/fast/edge_shimmer.rs
+@@ -0,0 +1,374 @@
++//! Edge lighting built from retained Windows composition shapes and gradients.
++
++use std::time::Duration;
++
++use anyhow::{Result, ensure};
++use gpui::{Bounds, CompositorEdgeLight, CompositorEdgeShimmer, Pixels, Rgba};
++use windows::{
++    UI::{
++        Color,
++        Composition::{
++            AnimationStopBehavior, CompositionMappingMode, CompositionObject,
++            CompositionPropertySet, CompositionRadialGradientBrush,
++            CompositionRoundedRectangleGeometry, CompositionSpriteShape, Compositor,
++            ContainerVisual, RectangleClip, ScalarKeyFrameAnimation,
++        },
++    },
++    core::{HSTRING, Interface as _, h},
++};
++use windows_numerics::{Vector2, Vector3};
++
++use super::system_composition::time_span;
++
++pub(super) struct EdgeShimmer {
++    parent: ContainerVisual,
++    visual: ContainerVisual,
++    metrics: CompositionPropertySet,
++    clip: RectangleClip,
++    ring: CompositionRoundedRectangleGeometry,
++    strokes: Vec<CompositionSpriteShape>,
++    sweep: ScalarKeyFrameAnimation,
++    fade: ScalarKeyFrameAnimation,
++    pub(super) style: CompositorEdgeShimmer,
++    placement: Option<(Bounds<Pixels>, Pixels, f32)>,
++}
++
++impl EdgeShimmer {
++    pub(super) fn new(
++        compositor: &Compositor,
++        parent: &ContainerVisual,
++        style: CompositorEdgeShimmer,
++        bounds: Bounds<Pixels>,
++        scale: f32,
++    ) -> Result<Self> {
++        let visual = compositor.CreateContainerVisual()?;
++        visual.SetSize(Vector2::new(
++            f32::from(bounds.size.width) * scale,
++            f32::from(bounds.size.height) * scale,
++        ))?;
++        visual.SetOpacity(0.0)?;
++        visual.SetIsHitTestVisible(false)?;
++        let glows = compositor.CreateContainerVisual()?;
++        let lines = compositor.CreateShapeVisual()?;
++        let fill = Vector2::new(1.0, 1.0);
++        glows.SetRelativeSizeAdjustment(fill)?;
++        lines.SetRelativeSizeAdjustment(fill)?;
++        let clip = compositor.CreateRectangleClip()?;
++        glows.SetClip(&clip)?;
++        let ring = compositor.CreateRoundedRectangleGeometry()?;
++
++        let metrics = compositor.CreatePropertySet()?;
++        metrics.InsertScalar(h!("Progress"), 0.0)?;
++        metrics.InsertScalar(h!("Scale"), scale)?;
++        let path = compositor.CreatePropertySet()?;
++        let frame = compositor.CreatePropertySet()?;
++        let expressions = Expressions {
++            compositor,
++            metrics: metrics.cast()?,
++            path: path.cast()?,
++            frame: frame.cast()?,
++            host: visual.cast()?,
++        };
++        let mut strokes = Vec::with_capacity(style.colors.len());
++        // Build trailing waves first so the leading wave stays above them.
++        for (index, color) in style.colors.into_iter().enumerate().rev() {
++            let names = WaveNames {
++                distance: HSTRING::from(format!("Distance{index}")),
++                head: HSTRING::from(format!("Head{index}")),
++                vertical: HSTRING::from(format!("Vertical{index}")),
++            };
++            path.InsertScalar(&names.distance, 0.0)?;
++            frame.InsertVector2(&names.head, Vector2::new(0.0, 0.0))?;
++            frame.InsertScalar(&names.vertical, 0.0)?;
++            expressions.bind_wave(
++                &names,
++                style.start_offset - style.wave_gap * index as f32,
++                f32::from(style.corner_blend),
++            )?;
++
++            let glow = compositor.CreateSpriteVisual()?;
++            glow.SetRelativeSizeAdjustment(fill)?;
++            glow.SetBrush(&expressions.brush(&names, &style, color, style.glow)?)?;
++            glows.Children()?.InsertAtTop(&glow)?;
++
++            let stroke = compositor.CreateSpriteShapeWithGeometry(&ring)?;
++            stroke.SetStrokeBrush(&expressions.brush(&names, &style, color, style.line)?)?;
++            lines.Shapes()?.Append(&stroke)?;
++            strokes.push(stroke);
++        }
++        visual.Children()?.InsertAtTop(&glows)?;
++        visual.Children()?.InsertAtTop(&lines)?;
++
++        let [in_x1, in_y1, in_x2, in_y2] = style.ease_in;
++        let [out_x1, out_y1, out_x2, out_y2] = style.ease_out;
++        let ease_in = compositor.CreateCubicBezierEasingFunction(
++            Vector2::new(in_x1, in_y1),
++            Vector2::new(in_x2, in_y2),
++        )?;
++        let ease_out = compositor.CreateCubicBezierEasingFunction(
++            Vector2::new(out_x1, out_y1),
++            Vector2::new(out_x2, out_y2),
++        )?;
++        let sweep = compositor.CreateScalarKeyFrameAnimation()?;
++        sweep.InsertKeyFrame(0.0, 0.0)?;
++        sweep.InsertKeyFrameWithEasingFunction(style.midpoint, style.turn * 0.5, &ease_in)?;
++        sweep.InsertKeyFrameWithEasingFunction(style.sweep_end, style.turn, &ease_out)?;
++        sweep.InsertKeyFrame(1.0, style.turn)?;
++        let fade = compositor.CreateScalarKeyFrameAnimation()?;
++        fade.InsertKeyFrame(0.0, 0.0)?;
++        fade.InsertKeyFrameWithEasingFunction(style.fade_in, 1.0, &ease_out)?;
++        fade.InsertKeyFrame(style.fade_out_start, 1.0)?;
++        fade.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease_in)?;
++        fade.SetStopBehavior(AnimationStopBehavior::SetToFinalValue)?;
++
++        parent.Children()?.InsertAtTop(&visual)?;
++        Ok(Self {
++            parent: parent.clone(),
++            visual,
++            metrics,
++            clip,
++            ring,
++            strokes,
++            sweep,
++            fade,
++            style,
++            placement: None,
++        })
++    }
++
++    pub(super) fn play(&self, duration: Duration) -> Result<()> {
++        ensure!(
++            duration.as_millis() != 0,
++            "edge shimmer requires a positive duration"
++        );
++        self.stop()?;
++        let duration = time_span(duration)?;
++        self.sweep.SetDuration(duration)?;
++        self.fade.SetDuration(duration)?;
++        self.metrics.StartAnimation(h!("Progress"), &self.sweep)?;
++        self.visual.StartAnimation(h!("Opacity"), &self.fade)?;
++        Ok(())
++    }
++
++    pub(super) fn place(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        radius: Pixels,
++        scale: f32,
++    ) -> Result<()> {
++        if self.placement == Some((bounds, radius, scale)) {
++            return Ok(());
++        }
++        let x = f32::from(bounds.origin.x) * scale;
++        let y = f32::from(bounds.origin.y) * scale;
++        let width = f32::from(bounds.size.width) * scale;
++        let height = f32::from(bounds.size.height) * scale;
++        let outer = f32::from(radius).max(0.0) * scale;
++        ensure!(
++            [x, y, width, height, outer, scale]
++                .into_iter()
++                .all(f32::is_finite)
++                && scale > 0.0
++                && width > 0.0
++                && height > 0.0,
++            "invalid edge shimmer bounds"
++        );
++        self.visual.SetOffset(Vector3::new(x, y, 0.0))?;
++        self.visual.SetSize(Vector2::new(width, height))?;
++        self.metrics.InsertScalar(h!("Scale"), scale)?;
++        self.clip.SetRight(width)?;
++        self.clip.SetBottom(height)?;
++        let corners = Vector2::new(outer, outer);
++        self.clip.SetTopLeftRadius(corners)?;
++        self.clip.SetTopRightRadius(corners)?;
++        self.clip.SetBottomLeftRadius(corners)?;
++        self.clip.SetBottomRightRadius(corners)?;
++
++        let stroke_width = f32::from(self.style.line_width) * scale;
++        let inset = stroke_width * 0.5;
++        let inner = (outer - inset).max(0.0);
++        self.ring.SetOffset(Vector2::new(inset, inset))?;
++        self.ring.SetSize(Vector2::new(
++            (width - stroke_width).max(0.0),
++            (height - stroke_width).max(0.0),
++        ))?;
++        self.ring.SetCornerRadius(Vector2::new(inner, inner))?;
++        for stroke in &self.strokes {
++            stroke.SetStrokeThickness(stroke_width)?;
++        }
++        self.placement = Some((bounds, radius, scale));
++        Ok(())
++    }
++
++    pub(super) fn stop(&self) -> Result<()> {
++        let progress = self.metrics.StopAnimation(h!("Progress"));
++        let fade = self.visual.StopAnimation(h!("Opacity"));
++        self.visual.SetOpacity(0.0)?;
++        progress?;
++        fade?;
++        Ok(())
++    }
++}
++
++impl Drop for EdgeShimmer {
++    fn drop(&mut self) {
++        drop(self.stop());
++        // The expressions read the host's size. Sever those references
++        // before dropping the visual tree that owns the gradient brushes.
++        if let Ok(children) = self.visual.Children() {
++            drop(children.RemoveAll());
++        }
++        drop(
++            self.parent
++                .Children()
++                .and_then(|children| children.Remove(&self.visual)),
++        );
++    }
++}
++
++struct Expressions<'a> {
++    compositor: &'a Compositor,
++    metrics: CompositionObject,
++    host: CompositionObject,
++    path: CompositionObject,
++    frame: CompositionObject,
++}
++
++struct WaveNames {
++    distance: HSTRING,
++    head: HSTRING,
++    vertical: HSTRING,
++}
++
++impl Expressions<'_> {
++    fn bind_wave(&self, wave: &WaveNames, lead: f32, blend: f32) -> Result<()> {
++        const WIDTH: &str = "host.Size.X";
++        const HEIGHT: &str = "host.Size.Y";
++        const LAP: &str = "(2 * (host.Size.X + host.Size.Y))";
++        let top_end = WIDTH;
++        let right_end = format!("({WIDTH} + {HEIGHT})");
++        let bottom_end = format!("(2 * {WIDTH} + {HEIGHT})");
++        let path_distance = format!("p.{}", wave.distance);
++        let next = format!("({path_distance} - {LAP})");
++
++        self.bind(
++            &self.path,
++            &wave.distance,
++            &format!("{WIDTH} + {HEIGHT} / 2 + (Lead + m.Progress) * {LAP}"),
++            &[(h!("host"), &self.host), (h!("m"), &self.metrics)],
++            &[(h!("Lead"), lead)],
++        )?;
++        // Two clamped laps cover the wrap at top-left without a modulus.
++        let segment = |base: &str, extent: &str, start: &str, end: &str| {
++            format!("Clamp({base} - {start}, 0, {extent}) - Clamp({base} - {end}, 0, {extent})")
++        };
++        self.bind(
++            &self.frame,
++            &wave.head,
++            &format!(
++                "Vector2({} + {}, {} + {})",
++                segment(&path_distance, WIDTH, "0", &right_end),
++                segment(&next, WIDTH, "0", &right_end),
++                segment(&path_distance, HEIGHT, top_end, &bottom_end),
++                segment(&next, HEIGHT, top_end, &bottom_end),
++            ),
++            &[(h!("host"), &self.host), (h!("p"), &self.path)],
++            &[],
++        )?;
++        let ramp = |base: &str, at: &str| {
++            format!("Clamp(({base} - {at}) / (2 * Blend * m.Scale) + 0.5, 0, 1)")
++        };
++        let lap = |base: &str| {
++            format!(
++                "{} - {} + {} - {}",
++                ramp(base, top_end),
++                ramp(base, &right_end),
++                ramp(base, &bottom_end),
++                ramp(base, LAP),
++            )
++        };
++        self.bind(
++            &self.frame,
++            &wave.vertical,
++            &format!("{} + {}", lap(&path_distance), lap(&next)),
++            &[
++                (h!("host"), &self.host),
++                (h!("p"), &self.path),
++                (h!("m"), &self.metrics),
++            ],
++            &[(h!("Blend"), blend)],
++        )
++    }
++
++    fn brush(
++        &self,
++        wave: &WaveNames,
++        style: &CompositorEdgeShimmer,
++        color: Rgba,
++        light: CompositorEdgeLight,
++    ) -> Result<CompositionRadialGradientBrush> {
++        let brush = self.compositor.CreateRadialGradientBrush()?;
++        brush.SetMappingMode(CompositionMappingMode::Absolute)?;
++        brush.SetGradientOriginOffset(Vector2::new(0.0, 0.0))?;
++        let stops = brush.ColorStops()?;
++        let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
++        let rgb = Color {
++            A: 0,
++            R: byte(color.r),
++            G: byte(color.g),
++            B: byte(color.b),
++        };
++        for (position, falloff) in style.falloff {
++            let color = Color {
++                A: byte(color.a * light.opacity * falloff),
++                ..rgb
++            };
++            stops.Append(
++                &self
++                    .compositor
++                    .CreateColorGradientStopWithOffsetAndColor(position, color)?,
++            )?;
++        }
++        let target = brush.cast::<CompositionObject>()?;
++        self.bind(
++            &target,
++            h!("EllipseCenter"),
++            &format!("f.{}", wave.head),
++            &[(h!("f"), &self.frame)],
++            &[],
++        )?;
++        let reach = "Min(host.Size.X * Share, Along * m.Scale)";
++        let vertical = format!("f.{}", wave.vertical);
++        self.bind(
++            &target,
++            h!("EllipseRadius"),
++            &format!(
++                "Vector2({reach} * (1 - {vertical}) + Across * m.Scale * {vertical}, {reach} * {vertical} + Across * m.Scale * (1 - {vertical}))"
++            ),
++            &[(h!("f"), &self.frame), (h!("host"), &self.host), (h!("m"), &self.metrics)],
++            &[(h!("Share"), style.share), (h!("Along"), f32::from(light.along)), (h!("Across"), f32::from(light.across))],
++        )?;
++        Ok(brush)
++    }
++
++    fn bind(
++        &self,
++        target: &CompositionObject,
++        property: &HSTRING,
++        formula: &str,
++        references: &[(&HSTRING, &CompositionObject)],
++        scalars: &[(&HSTRING, f32)],
++    ) -> Result<()> {
++        let expression = self
++            .compositor
++            .CreateExpressionAnimationWithExpression(&HSTRING::from(formula))?;
++        for &(name, source) in references {
++            expression.SetReferenceParameter(name, source)?;
++        }
++        for &(name, value) in scalars {
++            expression.SetScalarParameter(name, value)?;
++        }
++        target.StartAnimation(property, &expression)?;
++        Ok(())
++    }
++}
+diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+index 0ada54b4..67aff635 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+@@ -11,6 +11,7 @@ pub(crate) mod composition_scene;
+ pub mod device_recovery;
+ pub(crate) mod draw_state;
+ pub(crate) mod dynamic_textures;
++pub(crate) mod edge_shimmer;
+ pub(crate) mod frame;
+ pub(crate) mod globals;
+ pub(crate) mod layers;
+diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+index 959bd21f..c9f347fe 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+@@ -1,9 +1,12 @@
+ //! System compositor visuals for GPUI's retained composition surfaces.
+ 
++use std::time::Duration;
++
+ use anyhow::{Context as _, Result};
+ use gpui::{CompositionSurfaceId, PlatformCompositionSurface};
+ use gpui_util::collections::FxHashMap;
+ use windows::{
++    Foundation::TimeSpan,
+     System::DispatcherQueue,
+     UI::Composition::{
+         CompositionSurfaceBrush, Compositor, ContainerVisual, Desktop::DesktopWindowTarget,
+@@ -18,7 +21,7 @@ use windows::{
+ };
+ use windows_numerics::{Vector2, Vector3};
+ 
+-use super::text_shine::TextShine;
++use super::{edge_shimmer::EdgeShimmer, text_shine::TextShine};
+ 
+ /// The window owns this tree on its UI thread. An application never owns the
+ /// target or needs to keep WinRT animation objects alive beyond window close.
+@@ -39,6 +42,8 @@ struct Layer {
+     glyphs: SpriteVisual,
+     text_shine: Option<TextShine>,
+     text_shine_failed: bool,
++    edge_shimmer: Option<EdgeShimmer>,
++    edge_shimmer_failed: bool,
+ }
+ 
+ impl SystemComposition {
+@@ -202,6 +207,70 @@ impl SystemComposition {
+         }
+         result
+     }
++
++    pub(crate) fn apply_edge_shimmer(
++        &mut self,
++        id: CompositionSurfaceId,
++        base: CompositionSurfaceId,
++        scale: f32,
++        command: gpui::PlatformEdgeShimmer<'_>,
++    ) -> Result<()> {
++        use gpui::PlatformEdgeShimmer::{Place, Play, Stop};
++
++        let layer = if id == base {
++            &mut self.base
++        } else {
++            self.layers
++                .get_mut(&id)
++                .context("system compositor layer is missing")?
++        };
++        anyhow::ensure!(
++            !layer.edge_shimmer_failed,
++            "edge shimmer is unavailable on this surface"
++        );
++        let result = (|| match command {
++            Play {
++                bounds,
++                radius,
++                style,
++                duration,
++            } => {
++                if layer
++                    .edge_shimmer
++                    .as_ref()
++                    .is_none_or(|shimmer| shimmer.style != *style)
++                {
++                    layer.edge_shimmer = Some(EdgeShimmer::new(
++                        &self.compositor,
++                        &layer.content,
++                        *style,
++                        bounds,
++                        scale,
++                    )?);
++                }
++                let shimmer = layer
++                    .edge_shimmer
++                    .as_mut()
++                    .context("edge shimmer is missing")?;
++                shimmer.place(bounds, radius, scale)?;
++                shimmer.play(duration)
++            }
++            Place { bounds, radius } => layer
++                .edge_shimmer
++                .as_mut()
++                .map_or(Ok(()), |shimmer| shimmer.place(bounds, radius, scale)),
++            Stop => layer
++                .edge_shimmer
++                .as_ref()
++                .map_or(Ok(()), EdgeShimmer::stop),
++        })();
++        if let Err(error) = &result {
++            layer.edge_shimmer = None;
++            layer.edge_shimmer_failed = true;
++            log::warn!("system edge shimmer disabled on surface: {error:#}");
++        }
++        result
++    }
+ }
+ 
+ impl Drop for SystemComposition {
+@@ -236,6 +305,8 @@ impl Layer {
+             glyphs: sprite,
+             text_shine: None,
+             text_shine_failed: false,
++            edge_shimmer: None,
++            edge_shimmer_failed: false,
+         };
+         layer.set_swap_chain(compositor, swap_chain)?;
+         Ok(layer)
+@@ -249,3 +320,9 @@ impl Layer {
+         Ok(())
+     }
+ }
++
++pub(super) fn time_span(duration: Duration) -> Result<TimeSpan> {
++    // Native chrome truncates motion durations to whole milliseconds.
++    let ticks = i64::try_from(duration.as_millis().saturating_mul(10_000))?;
++    Ok(TimeSpan { Duration: ticks })
++}
+diff --git a/crates/gpui_renderer_d3d11/src/fast/text_shine.rs b/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
+index fc8d5821..1561a9bb 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
+@@ -9,7 +9,7 @@ use std::{
+ use anyhow::{Context as _, Result, ensure};
+ use gpui::CompositorTextShine;
+ use windows::{
+-    Foundation::{TimeSpan, TypedEventHandler},
++    Foundation::TypedEventHandler,
+     UI::{
+         Color,
+         Composition::{
+@@ -23,6 +23,8 @@ use windows::{
+ };
+ use windows_numerics::{Vector2, Vector3};
+ 
++use super::system_composition::time_span;
++
+ pub(super) struct TextShine {
+     parent: ContainerVisual,
+     visual: SpriteVisual,
+@@ -298,9 +300,3 @@ impl Drop for TextShine {
+         );
+     }
+ }
+-
+-fn time_span(duration: Duration) -> Result<TimeSpan> {
+-    // Native chrome truncates motion durations to whole milliseconds.
+-    let ticks = i64::try_from(duration.as_millis().saturating_mul(10_000))?;
+-    Ok(TimeSpan { Duration: ticks })
+-}

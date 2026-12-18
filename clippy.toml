@@ -1,0 +1,10 @@
+avoid-breaking-exported-api = false
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+disallowed-methods = [
+  { path = "std::thread::sleep", reason = "no blocking waits; push, never poll" },
+  { path = "std::process::exit", reason = "the module runs inside the browser process" },
+  { path = "std::process::abort", reason = "the module runs inside the browser process" },
+]

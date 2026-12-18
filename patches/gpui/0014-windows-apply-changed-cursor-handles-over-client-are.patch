@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:20:02 +0530
+Subject: [PATCH 14/20] windows: apply changed cursor handles over client areas
+
+Use the effective native hit test before applying a posted cursor style change, including when both cursor handles are non-null.
+---
+ crates/gpui_platform_windows/src/events.rs    | 26 +++++++++----------
+ .../src/fast/pointer_exit.rs                  |  9 ++++++-
+ 2 files changed, 21 insertions(+), 14 deletions(-)
+
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index c1ea2d11..8641843b 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -1415,17 +1415,12 @@ impl WindowsWindowInner {
+         None
+     }
+ 
+-    fn handle_cursor_changed(&self, lparam: LPARAM) -> Option<isize> {
+-        let had_cursor = self.state.current_cursor.get().is_some();
+-
+-        self.state.current_cursor.set(if lparam.0 == 0 {
+-            None
+-        } else {
+-            Some(HCURSOR(lparam.0 as _))
+-        });
+-
+-        if had_cursor != self.state.current_cursor.get().is_some() {
+-            unsafe { SetCursor(self.state.current_cursor.get()) };
++    fn handle_cursor_changed(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
++        let cursor = (lparam.0 != 0).then(|| HCURSOR(lparam.0 as _));
++        if self.state.current_cursor.replace(cursor) != cursor
++            && crate::fast::pointer_exit::pointer_in_client(handle)
++        {
++            self.apply_cursor();
+         }
+ 
+         Some(0)
+@@ -1447,6 +1442,12 @@ impl WindowsWindowInner {
+         {
+             return None;
+         }
++        self.apply_cursor();
++        // Returning TRUE tells Win32 that this window selected the cursor.
++        Some(1)
++    }
++
++    fn apply_cursor(&self) {
+         let cursor = if self.state.cursor_visible.load(Ordering::Relaxed) {
+             self.state.current_cursor.get()
+         } else {
+@@ -1455,7 +1456,6 @@ impl WindowsWindowInner {
+         unsafe {
+             SetCursor(cursor);
+         };
+-        Some(0)
+     }
+ 
+     fn handle_system_settings_changed(
+@@ -1581,7 +1581,7 @@ impl WindowsWindowInner {
+             return None;
+         }
+         match message {
+-            WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(lparam),
++            WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(handle, lparam),
+             WM_GPUI_FORCE_UPDATE_WINDOW => self.draw_window(handle, true),
+             #[cfg(feature = "d3d11")]
+             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
+diff --git a/crates/gpui_platform_windows/src/fast/pointer_exit.rs b/crates/gpui_platform_windows/src/fast/pointer_exit.rs
+index bdd64aa1..0062571d 100644
+--- a/crates/gpui_platform_windows/src/fast/pointer_exit.rs
++++ b/crates/gpui_platform_windows/src/fast/pointer_exit.rs
+@@ -31,7 +31,7 @@ use windows::Win32::{
+             VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+         },
+         WindowsAndMessaging::{
+-            GetMessagePos, HTCLIENT, SendMessageW, WM_NCHITTEST, WindowFromPoint,
++            GetCursorPos, GetMessagePos, HTCLIENT, SendMessageW, WM_NCHITTEST, WindowFromPoint,
+         },
+     },
+ };
+@@ -143,6 +143,13 @@ fn area_under_pointer(hwnd: HWND, cursor: POINT) -> Option<Area> {
+     })
+ }
+ 
++/// Whether the current cursor position resolves to this window's client.
++pub(crate) fn pointer_in_client(hwnd: HWND) -> bool {
++    let mut cursor = POINT::default();
++    unsafe { GetCursorPos(&mut cursor) }.is_ok()
++        && area_under_pointer(hwnd, cursor) == Some(Area::Client)
++}
++
+ /// Where the pointer was when the message being handled was posted, on the screen.
+ pub(crate) fn message_point() -> POINT {
+     let at = unsafe { GetMessagePos() };

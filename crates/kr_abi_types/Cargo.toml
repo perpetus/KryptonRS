@@ -1,0 +1,9 @@
+[package]
+name = "kr_abi_types"
+description = "Generated bindings for the Krypton UI C ABI"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

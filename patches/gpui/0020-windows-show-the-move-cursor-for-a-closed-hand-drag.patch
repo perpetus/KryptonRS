@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 00:50:01 +0530
+Subject: [PATCH 20/20] windows: show the move cursor for a closed-hand drag
+
+Windows has no grabbing-hand system cursor, so CursorStyle::ClosedHand fell
+back to the arrow. Map it to IDC_SIZEALL, the cursor Windows shows while an
+item is being moved.
+---
+ crates/gpui_platform_windows/src/util.rs | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/crates/gpui_platform_windows/src/util.rs b/crates/gpui_platform_windows/src/util.rs
+index faf49af9..0a63484f 100644
+--- a/crates/gpui_platform_windows/src/util.rs
++++ b/crates/gpui_platform_windows/src/util.rs
+@@ -107,6 +107,7 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
+     static SIZENWSE: OnceLock<SafeCursor> = OnceLock::new();
+     static SIZENESW: OnceLock<SafeCursor> = OnceLock::new();
+     static NO: OnceLock<SafeCursor> = OnceLock::new();
++    static SIZEALL: OnceLock<SafeCursor> = OnceLock::new();
+     let (lock, name) = match style {
+         CursorStyle::IBeam | CursorStyle::IBeamCursorForVerticalLayout => (&IBEAM, IDC_IBEAM),
+         CursorStyle::Crosshair => (&CROSS, IDC_CROSS),
+@@ -122,6 +123,8 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
+         CursorStyle::ResizeUpLeftDownRight => (&SIZENWSE, IDC_SIZENWSE),
+         CursorStyle::ResizeUpRightDownLeft => (&SIZENESW, IDC_SIZENESW),
+         CursorStyle::OperationNotAllowed => (&NO, IDC_NO),
++        // Windows has no grabbing hand; its move cursor is what a held drag shows.
++        CursorStyle::ClosedHand => (&SIZEALL, IDC_SIZEALL),
+         _ => (&ARROW, IDC_ARROW),
+     };
+     Some(

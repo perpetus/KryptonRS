@@ -1,0 +1,9 @@
+[package]
+name = "kr_core"
+description = "Krypton's browser UI behaviour and state, with no UI toolkit"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 13:42:58 +0530
+Subject: [PATCH 03/20] windows: Allow opting a window into a topmost
+ DirectComposition target
+
+DirectComposition::new previously hardcoded topmost = false when calling CreateTargetForHwnd, placing GPUI's swap chain behind any child HWND hosted inside the same window.
+
+Add an opt-in topmost_direct_composition flag on WindowOptions (defaulting to false to preserve upstream behaviour) and thread it through WindowParams and D3D11Session::create_renderer into RenderTargetKind::Window and CreateTargetForHwnd. Device-lost recovery preserves the flag automatically because it is stored on RenderTargetKind::Window.
+---
+ crates/gpui/src/platform.rs                         | 11 +++++++++++
+ crates/gpui/src/window.rs                           |  4 ++++
+ crates/gpui_platform_windows/src/graphics.rs        |  1 +
+ crates/gpui_platform_windows/src/window.rs          |  7 ++++++-
+ crates/gpui_renderer_d3d11/src/directx_renderer.rs  | 13 +++++++++----
+ .../gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs  |  2 ++
+ 6 files changed, 33 insertions(+), 5 deletions(-)
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 129d58e6..d4233a8c 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -2848,6 +2848,13 @@ pub struct WindowOptions {
+ 
+     /// Whether to render the window using the Display P3 color space on macOS.
+     pub use_display_p3: bool,
++
++    /// Whether to attach the DirectComposition target above child windows (`topmost = true`) on Windows.
++    ///
++    /// Defaults to `false` (composited beneath child HWNDs). Set to `true` when this window hosts
++    /// child HWNDs (such as a system-backdrop bridge or embedded native view) that GPUI's transparent
++    /// swap chain must draw over.
++    pub topmost_direct_composition: bool,
+ }
+ 
+ /// The variables that can be configured when creating a new window
+@@ -2918,6 +2925,9 @@ pub struct WindowParams {
+ 
+     #[cfg(target_os = "macos")]
+     pub use_display_p3: bool,
++
++    #[cfg(target_os = "windows")]
++    pub topmost_direct_composition: bool,
+ }
+ 
+ /// Represents the status of how a window should be opened.
+@@ -2983,6 +2993,7 @@ impl Default for WindowOptions {
+             window_decorations: None,
+             tabbing_identifier: None,
+             use_display_p3: false,
++            topmost_direct_composition: false,
+         }
+     }
+ }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 4f84b560..ce4bb3cf 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -2015,6 +2015,8 @@ impl Window {
+             tabbing_identifier,
+             #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+             use_display_p3,
++            #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
++            topmost_direct_composition,
+         } = options;
+ 
+         let initial_window_title = titlebar
+@@ -2060,6 +2062,8 @@ impl Window {
+                 tabbing_identifier,
+                 #[cfg(target_os = "macos")]
+                 use_display_p3,
++                #[cfg(target_os = "windows")]
++                topmost_direct_composition,
+             },
+         )?;
+ 
+diff --git a/crates/gpui_platform_windows/src/graphics.rs b/crates/gpui_platform_windows/src/graphics.rs
+index de89a984..7b15e8de 100644
+--- a/crates/gpui_platform_windows/src/graphics.rs
++++ b/crates/gpui_platform_windows/src/graphics.rs
+@@ -37,6 +37,7 @@ mod unavailable {
+             &self,
+             _hwnd: HWND,
+             _font_params: &crate::direct_write::FontRenderingParams,
++            _topmost_direct_composition: bool,
+         ) -> Result<GraphicsRenderer> {
+             match *self {}
+         }
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 1a10770d..2755093c 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -130,6 +130,7 @@ impl WindowsWindowState {
+     fn new(
+         hwnd: HWND,
+         graphics: &GraphicsSession,
++        topmost_direct_composition: bool,
+         client_bounds: Bounds<DevicePixels>,
+         restore_bounds: Bounds<DevicePixels>,
+         fullscreen: Option<StyleAndBounds>,
+@@ -163,7 +164,8 @@ impl WindowsWindowState {
+         let font_params = system_font_rendering_params();
+         #[cfg(feature = "d3d11")]
+         let font_params = font_params.into();
+-        let mut renderer = graphics.create_renderer(hwnd, font_params)?;
++        let mut renderer =
++            graphics.create_renderer(hwnd, font_params, topmost_direct_composition)?;
+         renderer.resize(client_bounds.size);
+         let callbacks = Callbacks::default();
+         let input_handler = None;
+@@ -302,6 +304,7 @@ impl WindowsWindowInner {
+         let state = WindowsWindowState::new(
+             hwnd,
+             &context.graphics,
++            context.topmost_direct_composition,
+             context.client_bounds,
+             context.restore_bounds,
+             context.fullscreen,
+@@ -534,6 +537,7 @@ struct WindowCreateContext {
+     appearance: WindowAppearance,
+     windows_build_number: u32,
+     graphics: GraphicsSession,
++    topmost_direct_composition: bool,
+     draw_coordinator: Rc<DrawCoordinator>,
+     parent_hwnd: Option<HWND>,
+     anchored_popup: Option<anchored_popup::AnchoredPopupState>,
+@@ -780,6 +784,7 @@ impl WindowsWindow {
+             appearance,
+             windows_build_number,
+             graphics,
++            topmost_direct_composition: params.topmost_direct_composition,
+             draw_coordinator,
+             parent_hwnd,
+             anchored_popup,
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index 82a048d7..96e5ed1a 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -76,6 +76,7 @@ enum RenderTargetKind {
+     Window {
+         hwnd: HWND,
+         disable_direct_composition: bool,
++        topmost_direct_composition: bool,
+     },
+     /// A texture that is read back or discarded, never presented.
+     #[cfg(any(test, feature = "headless-renderer"))]
+@@ -222,6 +223,7 @@ impl D3D11Renderer {
+         hwnd: HWND,
+         directx_devices: &DirectXDevices,
+         disable_direct_composition: bool,
++        topmost_direct_composition: bool,
+         font_rendering_params: FontRenderingParams,
+         invalidate_devices: Arc<AtomicBool>,
+     ) -> Result<Self> {
+@@ -232,6 +234,7 @@ impl D3D11Renderer {
+             RenderTargetKind::Window {
+                 hwnd,
+                 disable_direct_composition,
++                topmost_direct_composition,
+             },
+             directx_devices,
+             font_rendering_params,
+@@ -1053,6 +1056,7 @@ impl DirectXResources {
+             RenderTargetKind::Window {
+                 hwnd,
+                 disable_direct_composition: true,
++                ..
+             } => Some(create_swap_chain(
+                 &devices.dxgi_factory,
+                 &devices.device,
+@@ -1186,9 +1190,9 @@ impl DirectXRenderPipelines {
+ }
+ 
+ impl DirectComposition {
+-    fn new(dxgi_device: &IDXGIDevice, hwnd: HWND) -> Result<Self> {
++    fn new(dxgi_device: &IDXGIDevice, hwnd: HWND, topmost: bool) -> Result<Self> {
+         let comp_device = get_comp_device(dxgi_device)?;
+-        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }?;
++        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, topmost) }?;
+         let comp_visual = unsafe { comp_device.CreateVisual() }?;
+ 
+         Ok(Self {
+@@ -1498,6 +1502,7 @@ fn create_direct_composition(
+     let RenderTargetKind::Window {
+         hwnd,
+         disable_direct_composition: false,
++        topmost_direct_composition,
+     } = target
+     else {
+         return Ok(None);
+@@ -1510,8 +1515,8 @@ fn create_direct_composition(
+         .swap_chain
+         .as_ref()
+         .context("DirectComposition needs a swap chain")?;
+-    let composition =
+-        DirectComposition::new(dxgi_device, hwnd).context("Creating DirectComposition")?;
++    let composition = DirectComposition::new(dxgi_device, hwnd, topmost_direct_composition)
++        .context("Creating DirectComposition")?;
+     composition
+         .set_swap_chain(swap_chain)
+         .context("Setting swap chain for DirectComposition")?;
+diff --git a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+index 1fdf7cb1..ca62887a 100644
+--- a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
++++ b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+@@ -58,11 +58,13 @@ impl D3D11Session {
+         &self,
+         hwnd: HWND,
+         font_params: FontRenderingParams,
++        topmost_direct_composition: bool,
+     ) -> Result<D3D11Renderer> {
+         D3D11Renderer::new(
+             hwnd,
+             &self.devices,
+             self.disable_direct_composition,
++            topmost_direct_composition,
+             font_params,
+             self.invalidate_devices.clone(),
+         )

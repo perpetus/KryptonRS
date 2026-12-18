@@ -1,0 +1,22 @@
+# GPUI patches, applied in this order to the pinned third_party/gpui.
+# Written by `cargo xtask gpui export`; change them through `edit`.
+0001-windows-Pace-demand-frames-by-the-display-refresh-in.patch
+0002-windows-Implement-WindowKind-AnchoredPopup-as-owned-.patch
+0003-windows-Allow-opting-a-window-into-a-topmost-DirectC.patch
+0004-gpui-Backport-raw-BGRA-frames-from-upstream-b550ed5d.patch
+0005-gpui-Gate-the-idle-frame-query-counter-import-to-its.patch
+0006-windows-attach-GPUI-to-a-host-owned-STA-message-loop.patch
+0007-windows-support-hosted-child-surfaces.patch
+0008-gpui-Add-per-window-frame-presented-callback.patch
+0009-gpui-add-non-panicking-ApplicationHandle-try_update.patch
+0010-windows-support-hiding-and-re-showing-retained-Ancho.patch
+0011-windows-let-anchored-popup-margins-pass-pointer-inpu.patch
+0012-windows-attach-retained-GPUI-layers-to-a-system-comp.patch
+0013-windows-pretranslate-attached-window-key-downs.patch
+0014-windows-apply-changed-cursor-handles-over-client-are.patch
+0015-windows-animate-a-retained-glyph-masked-text-highlig.patch
+0016-windows-animate-retained-shimmer-along-a-popup-edge.patch
+0017-windows-support-explicit-cancellable-file-drags.patch
+0018-windows-compose-external-text-and-URL-drop-fallback-.patch
+0019-windows-play-keyframe-motion-on-retained-compositor-.patch
+0020-windows-show-the-move-cursor-for-a-closed-hand-drag.patch

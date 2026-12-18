@@ -1,0 +1,31 @@
+//! Design values used by shared rules and layout.
+
+pub mod appearance_controls;
+pub mod boost;
+pub mod compact;
+pub mod downloads;
+pub mod favorites;
+pub mod folder;
+pub mod horizontal_tabs;
+pub mod library;
+pub mod live_folder;
+pub mod loading_progress;
+pub mod multi_page;
+pub mod onboarding;
+pub mod popup;
+pub mod quick_window;
+pub mod seamless_toolbar;
+pub mod search_box;
+pub mod settings;
+pub mod sidebar;
+pub mod tab_preview;
+pub mod tab_switcher;
+pub mod tabs;
+pub mod theme;
+pub mod theme_editor;
+pub mod theme_presets;
+pub mod toolbar;
+pub mod typography;
+pub mod window;
+pub mod workspace_swipe;
+pub mod workspace_theme;

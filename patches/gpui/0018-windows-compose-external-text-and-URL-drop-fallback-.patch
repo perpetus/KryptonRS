@@ -1,0 +1,510 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 23:55:40 +0530
+Subject: [PATCH 18/20] windows: compose external text and URL drop fallback
+ with IDropTarget
+
+Allow windows to register a fallback handler for external text and URL drags sharing the existing RegisterDragDrop registration instead of colliding with DRAGDROP_E_ALREADYREGISTERED. Keep CF_HDROP handling unchanged and report DROPEFFECT_NONE on DragOver when no drag format is active.
+---
+ crates/gpui/src/platform.rs                |  22 ++
+ crates/gpui/src/window.rs                  |  12 +
+ crates/gpui_platform_windows/src/window.rs | 320 +++++++++++++++++----
+ 3 files changed, 302 insertions(+), 52 deletions(-)
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 0aeeadaa..41781e81 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1215,6 +1215,21 @@ pub enum TextInputStateChange {
+ }
+ 
+ #[expect(missing_docs)]
++/// External text or URL drag event delivered by the platform drop target
++/// when a drag does not carry files.
++#[derive(Debug)]
++pub enum ExternalTextDropEvent<'a> {
++    /// A supported text or URL drag entered the window at screen pixels `(x, y)`.
++    Entered { x: i32, y: i32 },
++    /// The active text or URL drag moved to screen pixels `(x, y)`.
++    Over { x: i32, y: i32 },
++    /// The active text or URL drag left the window without dropping.
++    Left,
++    /// The active text or URL drag was released with decoded text candidates
++    /// in preference order.
++    Dropped { candidates: &'a [String] },
++}
++
+ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn bounds(&self) -> Bounds<Pixels>;
+     fn is_maximized(&self) -> bool;
+@@ -1470,6 +1485,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     ) -> bool {
+         false
+     }
++    /// Registers a fallback handler for external text and URL drags sharing
++    /// the platform drop target.
++    fn set_external_text_drop_handler(
++        &self,
++        _handler: Option<Box<dyn FnMut(ExternalTextDropEvent<'_>) -> bool>>,
++    ) {
++    }
+     fn start_window_resize(&self, _edge: ResizeEdge) {}
+     fn set_exclusive_zone(&self, _zone: Pixels) {}
+     #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index e9445e1b..6f56bf41 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -3101,6 +3101,18 @@ impl Window {
+         *self.frame_presented_callback.borrow_mut() = callback;
+     }
+ 
++    /// Sets a fallback handler for external text and URL drags sharing the
++    /// platform's existing drop target registration.
++    ///
++    /// Return `true` from `Entered`, `Over`, or `Dropped` to advertise a copy
++    /// effect; return `false` to decline.
++    pub fn set_external_text_drop_handler(
++        &self,
++        handler: Option<Box<dyn FnMut(crate::ExternalTextDropEvent<'_>) -> bool>>,
++    ) {
++        self.platform_window.set_external_text_drop_handler(handler);
++    }
++
+     /// Replaces the root entity of the window with a new one.
+     pub fn replace_root<E>(
+         &mut self,
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 63a069d8..861d705f 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -8,7 +8,7 @@ use std::{
+     path::PathBuf,
+     rc::{Rc, Weak},
+     str::FromStr,
+-    sync::{Arc, Once, atomic::AtomicBool},
++    sync::{Arc, Once, OnceLock, atomic::AtomicBool},
+     time::{Duration, Instant},
+ };
+ 
+@@ -23,7 +23,12 @@ use windows::{
+         Graphics::Dwm::*,
+         Graphics::Gdi::*,
+         System::{
+-            Com::*, Diagnostics::Debug::MessageBeep, LibraryLoader::*, Memory::*, Ole::*,
++            Com::*,
++            DataExchange::RegisterClipboardFormatW,
++            Diagnostics::Debug::MessageBeep,
++            LibraryLoader::*,
++            Memory::*,
++            Ole::*,
+             SystemServices::*,
+         },
+         UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+@@ -104,6 +109,8 @@ pub(crate) struct WindowsWindowState {
+     /// `WM_GPUI_START_EXTERNAL_DRAG` to start the OS drag outside of GPUI's update.
+     pub(crate) pending_external_drag: RefCell<Option<Owned<HGLOBAL>>>,
+     pub(crate) explicit_file_drag: crate::fast::external_file_drag::FileDragState,
++    pub(crate) external_text_drop_handler:
++        RefCell<Option<Box<dyn FnMut(ExternalTextDropEvent<'_>) -> bool>>>,
+ }
+ 
+ pub(crate) struct WindowsWindowInner {
+@@ -225,6 +232,7 @@ impl WindowsWindowState {
+             mouse_position: Cell::new(Point::default()),
+             pending_external_drag: RefCell::new(None),
+             explicit_file_drag: Default::default(),
++            external_text_drop_handler: RefCell::new(None),
+         })
+     }
+ 
+@@ -1566,6 +1574,13 @@ impl PlatformWindow for WindowsWindow {
+         self.inner.post_file_drag(paths, lifecycle)
+     }
+ 
++    fn set_external_text_drop_handler(
++        &self,
++        handler: Option<Box<dyn FnMut(ExternalTextDropEvent<'_>) -> bool>>,
++    ) {
++        *self.inner.state.external_text_drop_handler.borrow_mut() = handler;
++    }
++
+     fn play_system_bell(&self) {
+         // MB_OK: The sound specified as the Windows Default Beep sound.
+         let _ = unsafe { MessageBeep(MB_OK) };
+@@ -1636,15 +1651,139 @@ impl accesskit::ActionHandler for A11yActionHandler {
+ }
+ 
+ #[implement(IDropTarget)]
+-struct WindowsDragDropHandler(Rc<WindowsWindowInner>);
++struct WindowsDragDropHandler {
++    window: Rc<WindowsWindowInner>,
++    file_drop_active: Cell<bool>,
++    text_drop_active: Cell<bool>,
++}
+ 
+ impl WindowsDragDropHandler {
+     fn handle_drag_drop(&self, input: PlatformInput) {
+-        if let Some(mut func) = self.0.state.callbacks.input.take() {
++        if let Some(mut func) = self.window.state.callbacks.input.take() {
+             func(input);
+-            self.0.state.callbacks.input.set(Some(func));
++            self.window.state.callbacks.input.set(Some(func));
++        }
++    }
++
++    fn has_text_drop_handler(&self) -> bool {
++        self.window
++            .state
++            .external_text_drop_handler
++            .try_borrow()
++            .is_ok_and(|slot| slot.is_some())
++    }
++
++    fn dispatch_text_drop(&self, event: ExternalTextDropEvent<'_>) -> bool {
++        let Ok(mut slot) = self
++            .window
++            .state
++            .external_text_drop_handler
++            .try_borrow_mut()
++        else {
++            return false;
++        };
++        slot.as_deref_mut().is_some_and(|handler| handler(event))
++    }
++}
++
++fn url_clipboard_format() -> u16 {
++    static FORMAT: OnceLock<u16> = OnceLock::new();
++    *FORMAT.get_or_init(|| {
++        let id = unsafe { RegisterClipboardFormatW(w!("UniformResourceLocatorW")) };
++        u16::try_from(id).unwrap_or(0)
++    })
++}
++
++fn text_format_etc(cf: u16) -> FORMATETC {
++    FORMATETC {
++        cfFormat: cf,
++        ptd: std::ptr::null_mut(),
++        dwAspect: DVASPECT_CONTENT.0,
++        lindex: -1,
++        tymed: TYMED_HGLOBAL.0 as _,
++    }
++}
++
++fn supports_text_drop(data: &IDataObject) -> bool {
++    let url_cf = url_clipboard_format();
++    for cf in [url_cf, CF_UNICODETEXT.0, CF_TEXT.0] {
++        if cf == 0 {
++            continue;
++        }
++        let fmt = text_format_etc(cf);
++        if unsafe { data.QueryGetData(&fmt) } == S_OK {
++            return true;
+         }
+     }
++    false
++}
++
++fn read_text_drop_candidates(data: &IDataObject) -> Vec<String> {
++    let mut candidates = Vec::new();
++    let url_cf = url_clipboard_format();
++    for cf in [url_cf, CF_UNICODETEXT.0, CF_TEXT.0] {
++        if cf == 0 {
++            continue;
++        }
++        let fmt = text_format_etc(cf);
++        let Ok(mut medium) = (unsafe { data.GetData(&fmt) }) else {
++            continue;
++        };
++        let text = if cf == CF_TEXT.0 {
++            read_hglobal_ansi(&medium)
++        } else {
++            read_hglobal_utf16(&medium)
++        };
++        unsafe {
++            ReleaseStgMedium(&mut medium);
++        }
++        if let Some(value) = text
++            && !value.is_empty()
++        {
++            candidates.push(value);
++        }
++    }
++    candidates
++}
++
++fn read_hglobal_utf16(medium: &STGMEDIUM) -> Option<String> {
++    let handle = unsafe { medium.u.hGlobal };
++    if handle.is_invalid() {
++        return None;
++    }
++    let size_bytes = unsafe { GlobalSize(handle) };
++    if !(2..=16_384).contains(&size_bytes) {
++        return None;
++    }
++    let ptr = unsafe { GlobalLock(handle) }.cast::<u16>();
++    if ptr.is_null() {
++        return None;
++    }
++    let units = unsafe { std::slice::from_raw_parts(ptr, size_bytes / 2) };
++    let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
++    let text = String::from_utf16_lossy(units.get(..end).unwrap_or(&[]));
++    let _unlocked = unsafe { GlobalUnlock(handle) };
++    Some(text)
++}
++
++fn read_hglobal_ansi(medium: &STGMEDIUM) -> Option<String> {
++    let handle = unsafe { medium.u.hGlobal };
++    if handle.is_invalid() {
++        return None;
++    }
++    let size_bytes = unsafe { GlobalSize(handle) };
++    if size_bytes == 0 || size_bytes > 8_192 {
++        return None;
++    }
++    let ptr = unsafe { GlobalLock(handle) }.cast::<u8>();
++    if ptr.is_null() {
++        return None;
++    }
++    let bytes = unsafe { std::slice::from_raw_parts(ptr, size_bytes) };
++    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
++    let text = String::from_utf8_lossy(bytes.get(..end).unwrap_or(&[])).into_owned();
++    let _unlocked = unsafe { GlobalUnlock(handle) };
++    Some(text)
+ }
+ 
+ #[allow(non_snake_case)]
+@@ -1656,6 +1795,8 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+         pt: &POINTL,
+         pdweffect: *mut DROPEFFECT,
+     ) -> windows::core::Result<()> {
++        self.file_drop_active.set(false);
++        self.text_drop_active.set(false);
+         unsafe {
+             let idata_obj = pdataobj.ok()?;
+             let config = FORMATETC {
+@@ -1667,6 +1808,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+             };
+             let cursor_position = POINT { x: pt.x, y: pt.y };
+             if idata_obj.QueryGetData(&config as _) == S_OK {
++                self.file_drop_active.set(true);
+                 *pdweffect = DROPEFFECT_COPY;
+                 let Some(mut idata) = idata_obj.GetData(&config as _).log_err() else {
+                     return Ok(());
+@@ -1683,10 +1825,10 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+                 });
+                 ReleaseStgMedium(&mut idata);
+                 let mut cursor_position = cursor_position;
+-                ScreenToClient(self.0.hwnd, &mut cursor_position)
++                ScreenToClient(self.window.hwnd, &mut cursor_position)
+                     .ok()
+                     .log_err();
+-                let scale_factor = self.0.state.scale_factor.get();
++                let scale_factor = self.window.state.scale_factor.get();
+                 let input = PlatformInput::FileDrop(FileDropEvent::Entered {
+                     position: logical_point(
+                         cursor_position.x as f32,
+@@ -1696,12 +1838,21 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+                     paths: ExternalPaths(paths),
+                 });
+                 self.handle_drag_drop(input);
++            } else if self.has_text_drop_handler() && supports_text_drop(idata_obj) {
++                let accepted =
++                    self.dispatch_text_drop(ExternalTextDropEvent::Entered { x: pt.x, y: pt.y });
++                self.text_drop_active.set(accepted);
++                *pdweffect = if accepted {
++                    DROPEFFECT_COPY
++                } else {
++                    DROPEFFECT_NONE
++                };
+             } else {
+                 *pdweffect = DROPEFFECT_NONE;
+             }
+             crate::fast::drop_target_helper::drag_enter(
+-                &self.0.drop_target_helper,
+-                self.0.hwnd,
++                &self.window.drop_target_helper,
++                self.window.hwnd,
+                 idata_obj,
+                 &cursor_position,
+                 *pdweffect,
+@@ -1717,34 +1868,65 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+         pdweffect: *mut DROPEFFECT,
+     ) -> windows::core::Result<()> {
+         let mut cursor_position = POINT { x: pt.x, y: pt.y };
+-        unsafe {
+-            *pdweffect = DROPEFFECT_COPY;
+-            crate::fast::drop_target_helper::drag_over(
+-                &self.0.drop_target_helper,
+-                &cursor_position,
+-                *pdweffect,
+-            );
+-            ScreenToClient(self.0.hwnd, &mut cursor_position)
+-                .ok()
+-                .log_err();
++        if self.file_drop_active.get() {
++            unsafe {
++                *pdweffect = DROPEFFECT_COPY;
++                crate::fast::drop_target_helper::drag_over(
++                    &self.window.drop_target_helper,
++                    &cursor_position,
++                    *pdweffect,
++                );
++                ScreenToClient(self.window.hwnd, &mut cursor_position)
++                    .ok()
++                    .log_err();
++            }
++            let scale_factor = self.window.state.scale_factor.get();
++            let input = PlatformInput::FileDrop(FileDropEvent::Pending {
++                position: logical_point(
++                    cursor_position.x as f32,
++                    cursor_position.y as f32,
++                    scale_factor,
++                ),
++            });
++            self.handle_drag_drop(input);
++        } else if self.text_drop_active.get() {
++            let accepted =
++                self.dispatch_text_drop(ExternalTextDropEvent::Over { x: pt.x, y: pt.y });
++            unsafe {
++                *pdweffect = if accepted {
++                    DROPEFFECT_COPY
++                } else {
++                    DROPEFFECT_NONE
++                };
++                crate::fast::drop_target_helper::drag_over(
++                    &self.window.drop_target_helper,
++                    &cursor_position,
++                    *pdweffect,
++                );
++            }
++        } else {
++            unsafe {
++                *pdweffect = DROPEFFECT_NONE;
++                crate::fast::drop_target_helper::drag_over(
++                    &self.window.drop_target_helper,
++                    &cursor_position,
++                    *pdweffect,
++                );
++            }
+         }
+-        let scale_factor = self.0.state.scale_factor.get();
+-        let input = PlatformInput::FileDrop(FileDropEvent::Pending {
+-            position: logical_point(
+-                cursor_position.x as f32,
+-                cursor_position.y as f32,
+-                scale_factor,
+-            ),
+-        });
+-        self.handle_drag_drop(input);
+ 
+         Ok(())
+     }
+ 
+     fn DragLeave(&self) -> windows::core::Result<()> {
+-        crate::fast::drop_target_helper::drag_leave(&self.0.drop_target_helper);
+-        let input = PlatformInput::FileDrop(FileDropEvent::Exited);
+-        self.handle_drag_drop(input);
++        crate::fast::drop_target_helper::drag_leave(&self.window.drop_target_helper);
++        if self.file_drop_active.replace(false) {
++            let input = PlatformInput::FileDrop(FileDropEvent::Exited);
++            self.handle_drag_drop(input);
++        }
++        if self.text_drop_active.replace(false) {
++            let _ignored = self.dispatch_text_drop(ExternalTextDropEvent::Left);
++        }
+ 
+         Ok(())
+     }
+@@ -1758,27 +1940,57 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+     ) -> windows::core::Result<()> {
+         let idata_obj = pdataobj.ok()?;
+         let mut cursor_position = POINT { x: pt.x, y: pt.y };
+-        unsafe {
+-            *pdweffect = DROPEFFECT_COPY;
+-            crate::fast::drop_target_helper::drop(
+-                &self.0.drop_target_helper,
+-                idata_obj,
+-                &cursor_position,
+-                *pdweffect,
+-            );
+-            ScreenToClient(self.0.hwnd, &mut cursor_position)
+-                .ok()
+-                .log_err();
++        if self.file_drop_active.replace(false) {
++            unsafe {
++                *pdweffect = DROPEFFECT_COPY;
++                crate::fast::drop_target_helper::drop(
++                    &self.window.drop_target_helper,
++                    idata_obj,
++                    &cursor_position,
++                    *pdweffect,
++                );
++                ScreenToClient(self.window.hwnd, &mut cursor_position)
++                    .ok()
++                    .log_err();
++            }
++            let scale_factor = self.window.state.scale_factor.get();
++            let input = PlatformInput::FileDrop(FileDropEvent::Submit {
++                position: logical_point(
++                    cursor_position.x as f32,
++                    cursor_position.y as f32,
++                    scale_factor,
++                ),
++            });
++            self.handle_drag_drop(input);
++        } else if self.text_drop_active.replace(false) {
++            let candidates = read_text_drop_candidates(idata_obj);
++            let accepted = self.dispatch_text_drop(ExternalTextDropEvent::Dropped {
++                candidates: &candidates,
++            });
++            unsafe {
++                *pdweffect = if accepted {
++                    DROPEFFECT_COPY
++                } else {
++                    DROPEFFECT_NONE
++                };
++                crate::fast::drop_target_helper::drop(
++                    &self.window.drop_target_helper,
++                    idata_obj,
++                    &cursor_position,
++                    *pdweffect,
++                );
++            }
++        } else {
++            unsafe {
++                *pdweffect = DROPEFFECT_NONE;
++                crate::fast::drop_target_helper::drop(
++                    &self.window.drop_target_helper,
++                    idata_obj,
++                    &cursor_position,
++                    *pdweffect,
++                );
++            }
+         }
+-        let scale_factor = self.0.state.scale_factor.get();
+-        let input = PlatformInput::FileDrop(FileDropEvent::Submit {
+-            position: logical_point(
+-                cursor_position.x as f32,
+-                cursor_position.y as f32,
+-                scale_factor,
+-            ),
+-        });
+-        self.handle_drag_drop(input);
+ 
+         Ok(())
+     }
+@@ -2194,7 +2406,11 @@ fn get_module_handle() -> HMODULE {
+ 
+ fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
+     let window_handle = window.hwnd;
+-    let handler = WindowsDragDropHandler(window.clone());
++    let handler = WindowsDragDropHandler {
++        window: window.clone(),
++        file_drop_active: Cell::new(false),
++        text_drop_active: Cell::new(false),
++    };
+     // The lifetime of `IDropTarget` is handled by Windows, it won't release until
+     // we call `RevokeDragDrop`.
+     // So, it's safe to drop it here.

@@ -1,0 +1,302 @@
+//! Motion timings, cubic-bezier curves, springs, and motion-policy scaling
+//! from `design/tokens.json` and `design/tokens/appearance-controls.json`.
+
+use std::time::Duration;
+
+/// Core motion durations from `motion` in `design/tokens.json`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionTokens {
+    pub enabled: bool,
+    pub fast_ms: f32,
+    pub normal_ms: f32,
+    pub slow_ms: f32,
+    pub compact_ms: f32,
+    pub seamless_toolbar_ms: f32,
+}
+
+impl MotionTokens {
+    /// Default Krypton motion durations.
+    pub const KRYPTON: Self = Self {
+        enabled: true,
+        fast_ms: 100.0,
+        normal_ms: 200.0,
+        slow_ms: 320.0,
+        compact_ms: 150.0,
+        seamless_toolbar_ms: 180.0,
+    };
+}
+
+/// User-selected animation speed multiplier (`appearance-controls.json`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MotionSpeed {
+    /// `slowMotionScale` (1.5x).
+    Slow,
+    /// `1.0x`.
+    #[default]
+    Standard,
+    /// `quickMotionScale` (0.67x).
+    Quick,
+}
+
+impl MotionSpeed {
+    /// Returns the duration multiplier matching `ResolveMotionScale`.
+    #[must_use]
+    pub const fn scale(self) -> f32 {
+        match self {
+            Self::Slow => 1.5,
+            Self::Standard => 1.0,
+            Self::Quick => 0.67,
+        }
+    }
+}
+
+/// User-selected reduced-motion policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReduceMotion {
+    /// Follow the OS reduced-motion setting.
+    #[default]
+    System,
+    /// Always disable non-essential motion.
+    Always,
+    /// Always allow motion (except under high contrast).
+    Never,
+}
+
+/// A CSS-style cubic-bezier easing curve `(x1, y1, x2, y2)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CubicBezier {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+}
+
+impl CubicBezier {
+    /// Constructs a cubic-bezier curve from four control-point coordinates.
+    #[must_use]
+    pub const fn new(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
+        Self { x1, y1, x2, y2 }
+    }
+
+    /// Evaluates the curve at normalized time `t` (`0.0..=1.0`).
+    ///
+    /// Uses Newton-Raphson refinement with a bisection fallback so curves with
+    /// steep slopes or overshoot (`y` outside `0..=1`, such as
+    /// `onboarding.cardBezier`) converge accurately.
+    #[must_use]
+    pub fn evaluate(self, t: f32) -> f32 {
+        if t <= 0.0 {
+            return 0.0;
+        }
+        if t >= 1.0 {
+            return 1.0;
+        }
+
+        let sample_x = |u: f32| {
+            let inv = 1.0 - u;
+            3.0 * inv * inv * u * self.x1 + 3.0 * inv * u * u * self.x2 + u * u * u
+        };
+        let sample_dx = |u: f32| {
+            let inv = 1.0 - u;
+            3.0 * inv * inv * self.x1
+                + 6.0 * inv * u * (self.x2 - self.x1)
+                + 3.0 * u * u * (1.0 - self.x2)
+        };
+        let sample_y = |u: f32| {
+            let inv = 1.0 - u;
+            3.0 * inv * inv * u * self.y1 + 3.0 * inv * u * u * self.y2 + u * u * u
+        };
+
+        let mut u = t;
+        for _ in 0..6 {
+            let err = sample_x(u) - t;
+            if err.abs() < 1e-5 {
+                return sample_y(u);
+            }
+            let slope = sample_dx(u);
+            if slope.abs() < 1e-5 {
+                break;
+            }
+            u = (u - err / slope).clamp(0.0, 1.0);
+        }
+
+        let mut low = 0.0_f32;
+        let mut high = 1.0_f32;
+        u = t;
+        for _ in 0..12 {
+            let x = sample_x(u);
+            if (x - t).abs() < 1e-5 {
+                break;
+            }
+            if x < t {
+                low = u;
+            } else {
+                high = u;
+            }
+            u = low.midpoint(high);
+        }
+        sample_y(u)
+    }
+
+    /// Converts this curve into an easing closure accepted by GPUI's
+    /// `Animation::with_easing`.
+    pub fn easing(self) -> impl Fn(f32) -> f32 + 'static {
+        move |t| self.evaluate(t)
+    }
+}
+
+/// Damping ratio and undamped period (milliseconds) for KryptonUI springs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpringParams {
+    pub damping_ratio: f32,
+    pub period_ms: f32,
+}
+
+/// One sampled keyframe on the compact sidebar spring curve (`compact.sidebarSpring`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpringSample {
+    pub time: f32,
+    pub progress: f32,
+}
+
+/// Evaluates a piecewise-linear sampled spring curve at normalized `t`.
+#[must_use]
+pub fn evaluate_samples(samples: &[SpringSample], t: f32) -> f32 {
+    if t <= 0.0 || samples.is_empty() {
+        return 0.0;
+    }
+    let mut prev_t = 0.0_f32;
+    let mut prev_p = 0.0_f32;
+    for sample in samples {
+        if t <= sample.time {
+            let span = (sample.time - prev_t).max(1e-6);
+            let frac = (t - prev_t) / span;
+            return prev_p + (sample.progress - prev_p) * frac;
+        }
+        prev_t = sample.time;
+        prev_p = sample.progress;
+    }
+    prev_p
+}
+
+/// Converts a scaled millisecond token into a [`Duration`].
+#[must_use]
+pub fn scaled_duration(ms: f32, speed: MotionSpeed) -> Duration {
+    let scaled = (ms * speed.scale()).max(0.0);
+    Duration::from_secs_f32(scaled / 1000.0)
+}
+
+/// Named easing curves from `design/tokens.json` and `design/tokens/*.json`.
+pub mod curves {
+    use super::{CubicBezier, SpringParams, SpringSample};
+
+    pub const ICON_PACK_SWAP: CubicBezier = CubicBezier::new(0.1, 0.9, 0.2, 1.0);
+    pub const ESSENTIALS_REFLOW: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
+    pub const TAB_DRAG_SHIFT: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
+    pub const COMPACT_EASING: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
+    pub const COMPACT_TOP_SLIDE: CubicBezier = CubicBezier::new(0.2, 0.0, 0.0, 1.0);
+    pub const COMPACT_TOOLBAR: CubicBezier = CubicBezier::new(0.42, 0.0, 0.58, 1.0);
+    pub const FOLDER_MOTION: CubicBezier = CubicBezier::new(0.42, 0.0, 0.0, 1.0);
+    pub const MEDIA_NOTE_FADE: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
+    pub const DOWNLOAD_ARRIVAL: CubicBezier = CubicBezier::new(0.37, 0.0, 0.63, 1.0);
+    pub const QUICK_WINDOW_LOADING: CubicBezier = CubicBezier::new(0.42, 0.0, 0.58, 1.0);
+    pub const LIBRARY_SPACES_DRAG: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
+    pub const SHIMMER_EASE_IN: CubicBezier = CubicBezier::new(0.32, 0.0, 0.67, 0.0);
+    pub const SHIMMER_EASE_OUT: CubicBezier = CubicBezier::new(0.33, 1.0, 0.68, 1.0);
+    pub const LOADING_PROGRESS: CubicBezier =
+        CubicBezier::new(1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 1.0);
+    pub const LOADING_FADE: CubicBezier = CubicBezier::new(0.65, 0.0, 0.35, 1.0);
+    pub const LOADING_STREAK_PULSE: CubicBezier = CubicBezier::new(0.455, 0.03, 0.515, 0.955);
+    pub const LOADING_STREAK_EXIT: CubicBezier =
+        CubicBezier::new(1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 1.0);
+    pub const ONBOARDING_EASE_IN: CubicBezier = CubicBezier::new(0.42, 0.0, 1.0, 1.0);
+    pub const ONBOARDING_EASE_OUT: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
+    pub const ONBOARDING_FINISH: CubicBezier = CubicBezier::new(0.25, 0.1, 0.35, 1.0);
+    pub const ONBOARDING_CARD: CubicBezier = CubicBezier::new(0.34, 1.56, 0.64, 1.0);
+    pub const VOICE_FADE: CubicBezier = CubicBezier::new(0.45, 0.0, 0.55, 1.0);
+    pub const VOICE_BREATHE: CubicBezier = CubicBezier::new(0.37, 0.0, 0.63, 1.0);
+    pub const VOICE_ATTACK: CubicBezier = CubicBezier::new(0.25, 0.75, 0.45, 1.0);
+    pub const VOICE_RELEASE: CubicBezier = CubicBezier::new(0.2, 0.65, 0.4, 1.0);
+    pub const VOICE_SURGE: CubicBezier = CubicBezier::new(0.33, 0.5, 0.5, 1.0);
+
+    pub const LIBRARY_SPRING: SpringParams = SpringParams {
+        damping_ratio: 0.7995,
+        period_ms: 256.5,
+    };
+    pub const SPACE_CREATION_ENTER: SpringParams = SpringParams {
+        damping_ratio: 1.0,
+        period_ms: 300.0,
+    };
+    pub const ONBOARDING_RISE_SPRING: SpringParams = SpringParams {
+        damping_ratio: 0.6,
+        period_ms: 360.0,
+    };
+    pub const ONBOARDING_WORD_SPRING: SpringParams = SpringParams {
+        damping_ratio: 0.7,
+        period_ms: 540.0,
+    };
+    pub const ONBOARDING_ACTION_SPRING: SpringParams = SpringParams {
+        damping_ratio: 0.43,
+        period_ms: 486.7,
+    };
+    pub const ONBOARDING_LAND_SPRING: SpringParams = SpringParams {
+        damping_ratio: 0.65,
+        period_ms: 420.0,
+    };
+    pub const ONBOARDING_MORPH_SPRING: SpringParams = SpringParams {
+        damping_ratio: 1.0,
+        period_ms: 170.0,
+    };
+    pub const ONBOARDING_POINT_SPRING: SpringParams = SpringParams {
+        damping_ratio: 0.7,
+        period_ms: 255.0,
+    };
+
+    /// Sampled compact sidebar spring (`compact.sidebarSpring`).
+    pub const COMPACT_SIDEBAR_SPRING: [SpringSample; 11] = [
+        SpringSample {
+            time: 0.05,
+            progress: 0.058_151,
+        },
+        SpringSample {
+            time: 0.10,
+            progress: 0.188_662,
+        },
+        SpringSample {
+            time: 0.15,
+            progress: 0.344_288,
+        },
+        SpringSample {
+            time: 0.20,
+            progress: 0.497,
+        },
+        SpringSample {
+            time: 0.30,
+            progress: 0.743_381,
+        },
+        SpringSample {
+            time: 0.40,
+            progress: 0.894_782,
+        },
+        SpringSample {
+            time: 0.50,
+            progress: 0.971_397,
+        },
+        SpringSample {
+            time: 0.59,
+            progress: 1.000_679,
+        },
+        SpringSample {
+            time: 0.73,
+            progress: 1.010_904,
+        },
+        SpringSample {
+            time: 0.90,
+            progress: 1.006_372,
+        },
+        SpringSample {
+            time: 1.00,
+            progress: 1.003_4,
+        },
+    ];
+}

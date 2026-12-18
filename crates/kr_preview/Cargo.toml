@@ -1,0 +1,26 @@
+[package]
+name = "kr_preview"
+description = "A standalone KryptonRS window fed by a fake browser"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+backdrop-spike = ["kr_platform_win/backdrop-spike"]
+
+[dependencies]
+env_logger.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+kr_core.workspace = true
+kr_i18n.workspace = true
+kr_platform_win.workspace = true
+kr_shell.workspace = true
+kr_ui.workspace = true
+log.workspace = true
+
+[build-dependencies]
+kr_gpui_patches.workspace = true
+
+[lints]
+workspace = true

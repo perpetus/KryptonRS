@@ -1,0 +1,524 @@
+//! Command bar / address popup controller (`command_bar.cpp:1-828`).
+//!
+//! Coordinates [`CommandBarView`] popup lifetime via [`ShellHost::with_popup_anchor`],
+//! `WindowKind::AnchoredPopup`, [`CommandBarGeometry`], and `Store` signal updates.
+
+mod geometry;
+mod suggestion_list;
+mod view;
+
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Subscription, WeakEntity,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, point,
+    popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
+    px, size,
+};
+use kr_core::presentation::address::{CommandBarPlacement, present_command_bar};
+use kr_ui::ActiveTheme as _;
+
+use crate::{
+    Browser, DirtySignal, ShellHost, ShellSession, TextInputSurface,
+    address::effects::dispatch_address_effects,
+};
+
+use self::{geometry::CommandBarGeometry, view::CommandBarView};
+
+/// Coordinates opening, repositioning, syncing, and closing the active command bar
+/// popup for one [`ShellSession`].
+pub(crate) struct CommandBarHost {
+    session: WeakEntity<ShellSession>,
+    browser: Rc<dyn Browser>,
+    host: Rc<dyn ShellHost>,
+    popup: Option<WindowHandle<CommandBarView>>,
+    visible: bool,
+    active_serial: u32,
+    active_geometry: Option<CommandBarGeometry>,
+    pending_request_serial: u64,
+    pending_open_serial: Option<u32>,
+    popup_programmatic_close: Rc<Cell<bool>>,
+    allow_close: Rc<Cell<bool>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl CommandBarHost {
+    pub(crate) fn new(
+        session: WeakEntity<ShellSession>,
+        browser: Rc<dyn Browser>,
+        host: Rc<dyn ShellHost>,
+        signal: &gpui::Entity<DirtySignal>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut subscriptions = Vec::with_capacity(1);
+        subscriptions.push(cx.observe(signal, |this, _, cx| {
+            this.sync(cx);
+        }));
+
+        Self {
+            session,
+            browser,
+            host,
+            popup: None,
+            visible: false,
+            active_serial: 0,
+            active_geometry: None,
+            pending_request_serial: 0,
+            pending_open_serial: None,
+            popup_programmatic_close: Rc::new(Cell::new(false)),
+            allow_close: Rc::new(Cell::new(false)),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub(crate) fn hide(&mut self, cx: &mut App) {
+        self.pending_open_serial = None;
+        self.pending_request_serial = self.pending_request_serial.wrapping_add(1);
+        self.active_geometry = None;
+        self.active_serial = 0;
+
+        let Some(popup) = self.popup else {
+            self.visible = false;
+            return;
+        };
+        if !self.visible {
+            return;
+        }
+        self.visible = false;
+        self.popup_programmatic_close.set(true);
+        let host = Rc::clone(&self.host);
+        let updated = popup.update(cx, |view, window, cx| {
+            view.prepare_hidden(window, cx);
+            window.hide_anchored_popup();
+            host.popup_visibility_changed(window, false);
+        });
+        if updated.is_err() {
+            self.popup = None;
+        }
+    }
+
+    pub(crate) fn destroy(&mut self, cx: &mut App) {
+        self.pending_open_serial = None;
+        self.pending_request_serial = self.pending_request_serial.wrapping_add(1);
+        self.active_geometry = None;
+        self.active_serial = 0;
+        self.visible = false;
+
+        let Some(popup) = self.popup.take() else {
+            return;
+        };
+        self.popup_programmatic_close.set(true);
+        self.allow_close.set(true);
+        drop(popup.update(cx, |view, window, cx| {
+            view.prepare_hidden(window, cx);
+            window.hide_anchored_popup();
+            window.remove_window();
+        }));
+    }
+
+    pub(crate) fn sync(&mut self, cx: &mut Context<Self>) {
+        let Some(session_entity) = self.session.upgrade() else {
+            self.destroy(cx);
+            return;
+        };
+
+        let snapshot = {
+            let guard = session_entity.read(cx);
+            if guard.presented() {
+                let store = guard.store();
+                let bar = present_command_bar(
+                    store.command_bar(),
+                    store.navigation(),
+                    &guard.layout(),
+                    store.settings().appearance(),
+                    store.actions(),
+                );
+                let client = guard.window_state().client;
+                let stale_auto = bar
+                    .automatic_focus
+                    .is_some_and(|expected| expected != guard.input_generation());
+                let waiting_for_anchor = !bar.address_only
+                    && bar.placement == CommandBarPlacement::Attached
+                    && guard.address_anchor().is_none();
+                let scale = guard.window_state().scale_factor;
+                let geometry = CommandBarGeometry::compute(
+                    &bar,
+                    client,
+                    guard.address_anchor(),
+                    scale,
+                    cx.theme(),
+                );
+                Some((
+                    bar.open,
+                    bar.open_serial,
+                    bar.automatic_focus,
+                    stale_auto,
+                    waiting_for_anchor,
+                    geometry,
+                ))
+            } else {
+                None
+            }
+        };
+
+        let Some((open, open_serial, automatic_focus, stale_auto, waiting_for_anchor, geometry)) =
+            snapshot
+        else {
+            self.hide(cx);
+            return;
+        };
+
+        if !open {
+            self.hide(cx);
+            return;
+        }
+
+        if stale_auto {
+            self.hide(cx);
+            let session_ref = session_entity;
+            cx.defer(move |cx| {
+                session_ref.update(cx, |session, cx| {
+                    let effects = session.store_mut().dismiss_address();
+                    session.apply_address_changes(effects.changes, cx);
+                    dispatch_address_effects(session, effects, cx);
+                });
+            });
+            return;
+        }
+
+        if waiting_for_anchor {
+            return;
+        }
+
+        let Some(geometry) = geometry else {
+            self.hide(cx);
+            return;
+        };
+
+        // Already open and visible for the same `open_serial`: update geometry/store
+        // in place unless the card origin shifted across anchors.
+        if self.visible
+            && let Some(popup) = self.popup
+            && self.active_serial == open_serial
+        {
+            let origin_moved = self.active_geometry.is_some_and(|prev| {
+                (prev.window_bounds.x - geometry.window_bounds.x).abs() > 0.5
+                    || (prev.window_bounds.y - geometry.window_bounds.y).abs() > 0.5
+            });
+            if !origin_moved {
+                self.active_geometry = Some(geometry);
+                let updated = popup.update(cx, |view, window, cx| {
+                    view.update_geometry(geometry, window, cx);
+                    view.sync_from_store(window, cx);
+                });
+                if updated.is_ok() {
+                    session_entity.update(cx, |session, _| {
+                        session.store_mut().record_presented_command_bar();
+                    });
+                    return;
+                }
+                self.popup = None;
+                self.visible = false;
+            }
+        }
+
+        if self.pending_open_serial == Some(open_serial) {
+            return;
+        }
+
+        self.pending_open_serial = Some(open_serial);
+        self.pending_request_serial = self.pending_request_serial.wrapping_add(1);
+        let request_serial = self.pending_request_serial;
+        let weak_host = cx.weak_entity();
+        let expected_auto_focus = automatic_focus;
+
+        self.host.with_popup_anchor(
+            Box::new(move |parent, cx| {
+                drop(weak_host.update(cx, |this, cx| {
+                    this.complete_popup_open(
+                        parent,
+                        request_serial,
+                        open_serial,
+                        expected_auto_focus,
+                        cx,
+                    );
+                }));
+            }),
+            cx,
+        );
+    }
+
+    fn complete_popup_open(
+        &mut self,
+        parent: AnyWindowHandle,
+        request_serial: u64,
+        expected_open_serial: u32,
+        expected_auto_focus: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending_request_serial != request_serial
+            || self.pending_open_serial != Some(expected_open_serial)
+        {
+            return;
+        }
+        self.pending_open_serial = None;
+
+        let Some(session_entity) = self.session.upgrade() else {
+            return;
+        };
+
+        let open_data = {
+            let guard = session_entity.read(cx);
+            if !guard.presented() {
+                return;
+            }
+            let store = guard.store();
+            let bar = present_command_bar(
+                store.command_bar(),
+                store.navigation(),
+                &guard.layout(),
+                store.settings().appearance(),
+                store.actions(),
+            );
+            if !bar.open || bar.open_serial != expected_open_serial {
+                return;
+            }
+            if bar.automatic_focus != expected_auto_focus
+                || bar
+                    .automatic_focus
+                    .is_some_and(|expected| expected != guard.input_generation())
+            {
+                return;
+            }
+            if !bar.address_only
+                && bar.placement == CommandBarPlacement::Attached
+                && guard.address_anchor().is_none()
+            {
+                return;
+            }
+
+            let client = guard.window_state().client;
+            let scale = guard.window_state().scale_factor;
+            let geometry = CommandBarGeometry::compute(
+                &bar,
+                client,
+                guard.address_anchor(),
+                scale,
+                cx.theme(),
+            );
+            let parent_offset =
+                guard.parent_offset_in_frame(parent.window_id(), &guard.layout(), client);
+            geometry.map(|g| (g, parent_offset))
+        };
+
+        let Some((geometry, (dx, dy))) = open_data else {
+            return;
+        };
+
+        let anchor_rect = Bounds::new(
+            point(
+                px(geometry.window_bounds.x - dx),
+                px(geometry.window_bounds.y - dy),
+            ),
+            size(px(0.0), px(0.0)),
+        );
+        let window_size = size(
+            px(geometry.window_bounds.width),
+            px(geometry.window_bounds.height),
+        );
+        let popup_options = PopupOptions {
+            parent,
+            anchor_rect,
+            anchor: PopupAnchor::TopLeft,
+            gravity: PopupGravity::BottomRight,
+            offset: point(px(0.0), px(0.0)),
+            constraint_adjustment: PopupConstraintAdjustment::empty(),
+            grab: true,
+        };
+
+        if let Some(popup) = self.popup {
+            self.popup_programmatic_close.set(false);
+            let host = Rc::clone(&self.host);
+            let shown = popup.update(cx, |view, window, cx| {
+                view.prepare_show(geometry, expected_open_serial, window, cx);
+                window.show_anchored_popup(&popup_options, window_size, true);
+                host.popup_visibility_changed(window, true);
+            });
+            if shown.is_ok() {
+                self.visible = true;
+                self.active_serial = expected_open_serial;
+                self.active_geometry = Some(geometry);
+                session_entity.update(cx, |session, _| {
+                    session.store_mut().record_presented_command_bar();
+                });
+                return;
+            }
+            self.popup = None;
+            self.visible = false;
+        }
+
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(0.0), px(0.0)),
+                window_size,
+            ))),
+            titlebar: None,
+            focus: true,
+            show: true,
+            kind: WindowKind::AnchoredPopup(popup_options),
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            window_background: WindowBackgroundAppearance::Transparent,
+            topmost_direct_composition: true,
+            ..Default::default()
+        };
+
+        let session_weak = self.session.clone();
+        let browser = Rc::clone(&self.browser);
+        let programmatic_close = Rc::new(Cell::new(false));
+        self.popup_programmatic_close = Rc::clone(&programmatic_close);
+        let release_close = Rc::clone(&programmatic_close);
+        let allow_close = Rc::new(Cell::new(false));
+        self.allow_close = Rc::clone(&allow_close);
+        let release_allow = Rc::clone(&allow_close);
+        let weak_host_release = cx.weak_entity();
+
+        let host_open = Rc::clone(&self.host);
+        let open_task = cx.open_window(options, move |window, cx| {
+            host_open.popup_visibility_changed(window, true);
+            let allow_close_should = Rc::clone(&allow_close);
+            let session_should_close = session_weak.clone();
+            window.on_window_should_close(cx, move |_, cx| {
+                if allow_close_should.get() {
+                    return true;
+                }
+                let session_ref = session_should_close.clone();
+                cx.defer(move |cx| {
+                    drop(session_ref.update(cx, |session, cx| {
+                        session.release_text_input(TextInputSurface::Popup, cx);
+                        if session.store().command_bar().open {
+                            let effects = session.store_mut().dismiss_address();
+                            dispatch_address_effects(session, effects, cx);
+                        }
+                    }));
+                });
+                false
+            });
+            cx.new(|cx| {
+                let view = CommandBarView::new(
+                    session_weak.clone(),
+                    browser,
+                    geometry,
+                    expected_open_serial,
+                    programmatic_close,
+                    window,
+                    cx,
+                );
+                cx.on_release(move |_, cx| {
+                    let was_programmatic = release_close.get();
+                    let was_allowed = release_allow.get();
+                    drop(weak_host_release.update(cx, |host, _| {
+                        host.popup = None;
+                        host.visible = false;
+                        host.active_geometry = None;
+                    }));
+                    if !was_programmatic && !was_allowed {
+                        let session_ref = session_weak.clone();
+                        cx.defer(move |cx| {
+                            drop(session_ref.update(cx, |session, cx| {
+                                session.release_text_input(TextInputSurface::Popup, cx);
+                                if session.store().command_bar().open {
+                                    let effects = session.store_mut().dismiss_address();
+                                    dispatch_address_effects(session, effects, cx);
+                                }
+                            }));
+                        });
+                    }
+                })
+                .detach();
+                view
+            })
+        });
+
+        let open_request_serial = request_serial;
+        let close_gate = Rc::clone(&self.popup_programmatic_close);
+        let allow_gate = Rc::clone(&self.allow_close);
+        cx.spawn(async move |host, cx| {
+            let result = open_task.await;
+            drop(host.update(cx, |this, cx| {
+                this.finish_open(
+                    result,
+                    open_request_serial,
+                    expected_open_serial,
+                    geometry,
+                    &close_gate,
+                    &allow_gate,
+                    cx,
+                );
+            }));
+        })
+        .detach();
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "async window-open completion carries request metadata and close gates"
+    )]
+    fn finish_open(
+        &mut self,
+        result: gpui::Result<WindowHandle<CommandBarView>>,
+        request_serial: u64,
+        expected_open_serial: u32,
+        geometry: CommandBarGeometry,
+        close_gate: &Rc<Cell<bool>>,
+        allow_gate: &Rc<Cell<bool>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session_entity) = self.session.upgrade() else {
+            if let Ok(popup) = result {
+                close_gate.set(true);
+                allow_gate.set(true);
+                drop(popup.update(cx, |_, window, _| window.remove_window()));
+            }
+            return;
+        };
+
+        let still_valid = self.pending_request_serial == request_serial && {
+            let guard = session_entity.read(cx);
+            guard.presented()
+                && guard.store().command_bar().open
+                && guard.store().command_bar().open_serial == expected_open_serial
+        };
+
+        match result {
+            Ok(popup) if still_valid => {
+                self.popup = Some(popup);
+                self.visible = true;
+                self.active_serial = expected_open_serial;
+                self.active_geometry = Some(geometry);
+                session_entity.update(cx, |session, _| {
+                    session.store_mut().record_presented_command_bar();
+                });
+            }
+            Ok(popup) => {
+                close_gate.set(true);
+                allow_gate.set(true);
+                drop(popup.update(cx, |view, window, cx| {
+                    view.prepare_hidden(window, cx);
+                    window.remove_window();
+                }));
+            }
+            Err(error) => {
+                log::warn!("command_bar: failed to open popup window: {error:#}");
+                let session_ref = session_entity;
+                cx.defer(move |cx| {
+                    session_ref.update(cx, |session, cx| {
+                        let effects = session.store_mut().dismiss_address();
+                        dispatch_address_effects(session, effects, cx);
+                    });
+                });
+            }
+        }
+    }
+}

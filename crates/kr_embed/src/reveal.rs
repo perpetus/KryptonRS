@@ -1,0 +1,469 @@
+//! Embed compact-reveal hover driver and one-shot timer management
+//! (`shell_view.cpp:2987-3021, 3089-3164, 3388-3566`, `shell.cpp:854-924`).
+
+#![expect(
+    unsafe_code,
+    reason = "reads cursor coordinates and foreground/capture HWNDs on the UI thread"
+)]
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
+
+use gpui::{App, AsyncApp, Entity, Task};
+use kr_core::{
+    core::geometry::Point,
+    layout::reveal_hover::{
+        HorizontalLeave, RevealHoverInput, RevealHoverTracker, RevealRetractAction,
+        RevealRetractState, is_outside_nearby, native_caption_bands,
+    },
+    model::{
+        appearance_controls::ReduceMotion,
+        layout::{TabLayout, ToolbarLayout},
+    },
+};
+use kr_shell::ShellSession;
+use windows::Win32::{
+    Foundation::{HWND, POINT},
+    Graphics::Gdi::ScreenToClient,
+    UI::{
+        Input::KeyboardAndMouse::GetCapture,
+        WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, IsZoomed, WindowFromPoint},
+    },
+};
+
+use crate::{
+    native_input::InputState,
+    reentrancy,
+    registry::ShellId,
+    snapshot::ShellSnapshot,
+    spike::{SHELLS, Shell},
+};
+
+/// Owns the per-shell hover-evaluation state, delayed-retract serials, and
+/// replacement one-shot GPUI timers for compact sidebar and toolbar reveals.
+#[derive(Default)]
+pub(super) struct RevealController {
+    tracker: RefCell<RevealHoverTracker>,
+    retract: RefCell<RevealRetractState>,
+    last_interaction: Cell<u64>,
+    outside_timer: RefCell<Option<Task<()>>>,
+    caption_timer: RefCell<Option<Task<()>>>,
+    horizontal_timer: RefCell<Option<Task<()>>>,
+    sidebar_retract_timer: RefCell<Option<Task<()>>>,
+    toolbar_retract_timer: RefCell<Option<Task<()>>>,
+    last_trace: Cell<Option<(u16, bool, bool)>>,
+}
+
+impl RevealController {
+    /// Cancels all outstanding reveal timers and resets pending hover state.
+    pub(super) fn cancel_all(&self) {
+        self.tracker.borrow_mut().reset();
+        self.retract.borrow_mut().reset();
+        *self.outside_timer.borrow_mut() = None;
+        *self.caption_timer.borrow_mut() = None;
+        *self.horizontal_timer.borrow_mut() = None;
+        *self.sidebar_retract_timer.borrow_mut() = None;
+        *self.toolbar_retract_timer.borrow_mut() = None;
+    }
+
+    /// Drops pending caption and horizontal leave work when a native move,
+    /// size or system-menu loop starts or ends (`shell_view.cpp:354-381`).
+    pub(super) fn cancel_for_frame_loop(&self) {
+        if let Ok(mut tracker) = self.tracker.try_borrow_mut() {
+            tracker.cancel_for_frame_loop();
+        }
+    }
+
+    /// Invalidates any pending sidebar retract timer after a layout update.
+    pub(super) fn bump_sidebar_serial(&self) {
+        self.retract.borrow_mut().bump_sidebar_serial();
+        *self.sidebar_retract_timer.borrow_mut() = None;
+    }
+
+    /// Evaluates pointer position and keep-open state inside `App` outside any
+    /// entity lease, then schedules one-shot timers or applies reveal targets.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors RefreshReveals' three timer-elapsed flags and shell handles"
+    )]
+    pub(super) fn refresh(
+        &self,
+        id: ShellId,
+        frame: HWND,
+        input: &InputState,
+        session: &Entity<ShellSession>,
+        snapshot: &RefCell<ShellSnapshot>,
+        native_caption_visible: bool,
+        caption_delay_elapsed: bool,
+        outside_deadline_elapsed: bool,
+        horizontal_elapsed: HorizontalLeave,
+        cx: &mut App,
+    ) {
+        if !snapshot.borrow().presented {
+            self.cancel_all();
+            return;
+        }
+        self.sync_interaction(input);
+
+        let mut cursor = POINT::default();
+        // SAFETY: Cursor position query on the UI thread with writable output slot.
+        if unsafe { GetCursorPos(&raw mut cursor) }.is_err() {
+            return;
+        }
+        // SAFETY: `cursor` holds current screen coordinates from `GetCursorPos`.
+        let pointer_hwnd = unsafe { WindowFromPoint(cursor) };
+        let owns_pointer = input.owns_window(pointer_hwnd);
+        // SAFETY: `frame` is live on this UI thread while the shell is live.
+        if !unsafe { ScreenToClient(frame, &raw mut cursor) }.as_bool() {
+            return;
+        }
+        // SAFETY: Read-only foreground query on the UI thread.
+        let foreground = unsafe { GetForegroundWindow() };
+        let foreground_owned = input.owns_window(foreground);
+        // SAFETY: Read-only zoomed-state query on the live frame HWND.
+        let zoomed = unsafe { IsZoomed(frame) }.as_bool();
+        // SAFETY: Read-only capture query on the current UI thread.
+        let capture = unsafe { GetCapture() };
+        let capture_owned = !capture.is_invalid() && input.owns_window(capture);
+
+        let keep_open_mask: u16;
+        let (
+            hover_input,
+            cur_sidebar,
+            cur_toolbar,
+            sidebar_visibility_overridden,
+            single_frameless,
+            vertical_tabs,
+        ) = {
+            let snap = snapshot.borrow();
+            let guard = session.read(cx);
+            let store = guard.store();
+            let scale = if snap.window.scale_factor.is_finite() && snap.window.scale_factor > 0.0 {
+                snap.window.scale_factor
+            } else {
+                1.0
+            };
+            let url_drag = snap.url_drag_active;
+            let point = if url_drag {
+                snap.url_drag_point
+            } else {
+                Point {
+                    x: cursor.x as f32 / scale,
+                    y: cursor.y as f32 / scale,
+                }
+            };
+            let owns_pointer = owns_pointer || url_drag;
+            let layout = guard.layout();
+            let outside_nearby = is_outside_nearby(snap.window.client, point, foreground_owned);
+            let animations_enabled = !store.window().theme.high_contrast
+                && match store.settings().appearance().customization.reduce_motion {
+                    ReduceMotion::Never => true,
+                    ReduceMotion::Always => false,
+                    ReduceMotion::System => !cx.reduce_motion(),
+                };
+            // One bit per term, so a debug trace can name what holds a reveal.
+            let keep_open_terms = [
+                input.in_size_move(),
+                input.in_sdk_move_size(),
+                input.in_menu_loop(),
+                store.menu().is_some(),
+                store.command_bar().open,
+                store.tab_switcher().open,
+                store.permissions().prompt().is_some(),
+                input.has_grabbing_popup(),
+                input.pointer_down(),
+                input.composing(),
+                capture_owned,
+            ]
+            .into_iter()
+            .enumerate()
+            .fold(0u16, |mask, (bit, on)| mask | (u16::from(on) << bit));
+            keep_open_mask = keep_open_terms;
+            let keep_open = keep_open_terms != 0;
+            let space_creation_owns_input = store.workspace_editor().sidebar_creation.is_some();
+            let cur_sidebar = store.window().sidebar_revealed;
+            let cur_toolbar = store.window().toolbar_revealed;
+            let hover_input = RevealHoverInput {
+                point,
+                owns_pointer,
+                outside_nearby,
+                foreground_owned,
+                zoomed,
+                animations_enabled,
+                horizontal_deactivated: false,
+                keep_open,
+                space_creation_owns_input,
+                native_caption_visible,
+                single: layout.toolbar_layout == ToolbarLayout::Single,
+                sidebar_on_right: layout.sidebar_on_right,
+                sidebar_visibility_overridden: layout.sidebar_visibility_overridden,
+                vertical_top_toolbar: layout.vertical_top_toolbar(),
+                horizontal_compact: layout.horizontal_compact(),
+                sidebar_overlays: layout.sidebar_overlays,
+                toolbar_overlays: layout.toolbar_overlays,
+                sidebar_visible: layout.sidebar_visible,
+                toolbar_visible: layout.toolbar_visible,
+                caption_visible: layout.caption_visible,
+                caption_overlay: layout.caption_overlay,
+                client: snap.window.client,
+                sidebar: layout.sidebar,
+                toolbar: layout.toolbar,
+                caption_reveal: layout.caption_reveal,
+                toolbar_hover: layout.toolbar_hover,
+                sidebar_hover: layout.sidebar_hover,
+                toolbar_island: layout.toolbar_island,
+                caption_bands: native_caption_bands(snap.window.client, layout.native_titlebar),
+                caption_delay_elapsed,
+                outside_deadline_elapsed,
+                horizontal_elapsed,
+            };
+            (
+                hover_input,
+                cur_sidebar,
+                cur_toolbar,
+                layout.sidebar_visibility_overridden,
+                layout.single_frameless,
+                matches!(layout.tabs, TabLayout::Vertical),
+            )
+        };
+
+        let (decision, saved_interaction) = {
+            let mut tracker = self.tracker.borrow_mut();
+            let decision = tracker.evaluate(&hover_input);
+            (decision, tracker.interaction())
+        };
+
+        if let Some(timer) = decision.schedule_outside {
+            let task = spawn_reveal_timer(id, timer.delay_ms, cx, move |live, cx| {
+                live.on_outside_reveal_timer(timer.serial, cx);
+            });
+            *self.outside_timer.borrow_mut() = Some(task);
+        }
+        if let Some(timer) = decision.schedule_caption {
+            let task = spawn_reveal_timer(id, timer.delay_ms, cx, move |live, cx| {
+                live.on_caption_reveal_timer(timer.serial, cx);
+            });
+            *self.caption_timer.borrow_mut() = Some(task);
+        }
+        if let Some(timer) = decision.schedule_horizontal {
+            let task = spawn_reveal_timer(id, timer.delay_ms, cx, move |live, cx| {
+                live.on_horizontal_reveal_timer(timer.serial, saved_interaction, timer.leave, cx);
+            });
+            *self.horizontal_timer.borrow_mut() = Some(task);
+        }
+
+        if decision.hold_outside_early_return {
+            return;
+        }
+
+        let mut next_sidebar = cur_sidebar;
+        let mut next_toolbar = cur_toolbar;
+
+        if let Some(reveal) = decision.sidebar_reveal {
+            let locked = sidebar_visibility_overridden || hover_input.space_creation_owns_input;
+            let action =
+                self.retract
+                    .borrow_mut()
+                    .on_sidebar_reveal_changed(locked, cur_sidebar, reveal);
+            match action {
+                RevealRetractAction::None => {
+                    *self.sidebar_retract_timer.borrow_mut() = None;
+                }
+                RevealRetractAction::ApplyNow(value) => {
+                    *self.sidebar_retract_timer.borrow_mut() = None;
+                    next_sidebar = value;
+                }
+                RevealRetractAction::ScheduleDelay { serial, delay_ms } => {
+                    let task = spawn_reveal_timer(id, delay_ms, cx, move |live, cx| {
+                        live.on_sidebar_retract_timer(serial, cx);
+                    });
+                    *self.sidebar_retract_timer.borrow_mut() = Some(task);
+                }
+                RevealRetractAction::DeferZero { .. } => {}
+            }
+        }
+
+        if let Some(reveal) = decision.toolbar_reveal {
+            let immediate_hide = single_frameless || !vertical_tabs;
+            let action = self.retract.borrow_mut().on_toolbar_reveal_changed(
+                immediate_hide,
+                cur_toolbar,
+                reveal,
+            );
+            match action {
+                RevealRetractAction::None => {
+                    *self.toolbar_retract_timer.borrow_mut() = None;
+                }
+                RevealRetractAction::ApplyNow(value) => {
+                    *self.toolbar_retract_timer.borrow_mut() = None;
+                    next_toolbar = value;
+                }
+                RevealRetractAction::DeferZero { serial } => {
+                    let task = spawn_zero_defer(id, cx, move |live, cx| {
+                        live.on_toolbar_retract_timer(serial, cx);
+                    });
+                    *self.toolbar_retract_timer.borrow_mut() = Some(task);
+                }
+                RevealRetractAction::ScheduleDelay { .. } => {}
+            }
+        }
+
+        self.trace(&hover_input, keep_open_mask, cur_toolbar, next_toolbar);
+
+        if (next_sidebar, next_toolbar) != (cur_sidebar, cur_toolbar) {
+            session.update(cx, |s, cx| {
+                s.set_reveal_targets(next_sidebar, next_toolbar, cx);
+            });
+        }
+    }
+
+    /// With `KR_UI_LOG=debug`, records what holds the toolbar reveal whenever
+    /// the keep-open terms or the toolbar target change, never per move.
+    /// Bits: size/move, SDK move, menu loop, menu, command bar, tab switcher,
+    /// permission prompt, popup, chrome press, IME, capture.
+    fn trace(&self, input: &RevealHoverInput, keep_open: u16, current: bool, next: bool) {
+        if !log::log_enabled!(log::Level::Debug) {
+            return;
+        }
+        let state = (keep_open, current, next);
+        if self.last_trace.replace(Some(state)) == Some(state) {
+            return;
+        }
+        log::debug!(
+            "reveal: keep_open={keep_open:#06x} toolbar {current}->{next} caption_visible={} \
+             native_caption={} owns_pointer={} point=({:.0},{:.0})",
+            input.caption_visible,
+            input.native_caption_visible,
+            input.owns_pointer,
+            input.point.x,
+            input.point.y,
+        );
+    }
+
+    pub(super) fn finish_outside_timer(&self, serial: u64, input: &InputState) -> bool {
+        self.sync_interaction(input);
+        self.tracker.borrow_mut().finish_outside_timer(serial)
+    }
+
+    pub(super) fn finish_caption_timer(&self, serial: u64, input: &InputState) -> bool {
+        self.sync_interaction(input);
+        self.tracker.borrow_mut().finish_caption_timer(serial)
+    }
+
+    pub(super) fn finish_horizontal_timer(
+        &self,
+        serial: u64,
+        saved_interaction: u64,
+        leave: HorizontalLeave,
+        input: &InputState,
+    ) -> Option<HorizontalLeave> {
+        self.sync_interaction(input);
+        self.tracker
+            .borrow_mut()
+            .finish_horizontal_timer(serial, saved_interaction, leave)
+    }
+
+    pub(super) fn complete_sidebar_retract(
+        &self,
+        serial: u64,
+        session: &Entity<ShellSession>,
+        snapshot: &RefCell<ShellSnapshot>,
+        cx: &mut App,
+    ) {
+        if !snapshot.borrow().presented {
+            return;
+        }
+        let (cur_sidebar, cur_toolbar) = {
+            let store = session.read(cx).store();
+            (
+                store.window().sidebar_revealed,
+                store.window().toolbar_revealed,
+            )
+        };
+        if self
+            .retract
+            .borrow()
+            .complete_sidebar_hide(serial, cur_sidebar)
+        {
+            session.update(cx, |s, cx| s.set_reveal_targets(false, cur_toolbar, cx));
+        }
+    }
+
+    pub(super) fn complete_toolbar_retract(
+        &self,
+        serial: u64,
+        session: &Entity<ShellSession>,
+        snapshot: &RefCell<ShellSnapshot>,
+        cx: &mut App,
+    ) {
+        if !snapshot.borrow().presented {
+            return;
+        }
+        let (cur_sidebar, cur_toolbar) = {
+            let store = session.read(cx).store();
+            (
+                store.window().sidebar_revealed,
+                store.window().toolbar_revealed,
+            )
+        };
+        if self
+            .retract
+            .borrow()
+            .complete_toolbar_hide(serial, cur_toolbar)
+        {
+            session.update(cx, |s, cx| s.set_reveal_targets(cur_sidebar, false, cx));
+        }
+    }
+
+    fn sync_interaction(&self, input: &InputState) {
+        let current = input.interaction();
+        if self.last_interaction.replace(current) != current {
+            self.tracker.borrow_mut().note_interaction();
+        }
+    }
+}
+
+fn spawn_reveal_timer(
+    id: ShellId,
+    delay_ms: u64,
+    cx: &App,
+    on_fire: impl FnOnce(&Shell, &mut App) + 'static,
+) -> Task<()> {
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        cx.background_executor()
+            .timer(Duration::from_millis(delay_ms))
+            .await;
+        let Some(app) =
+            SHELLS.with_borrow(|shells| shells.get(id).map(|shell| Rc::clone(&shell.app)))
+        else {
+            return;
+        };
+        reentrancy::defer_or_run(&app, Some(id), move |cx| {
+            if let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) {
+                on_fire(&shell, cx);
+            }
+        });
+    })
+}
+
+fn spawn_zero_defer(
+    id: ShellId,
+    cx: &App,
+    on_fire: impl FnOnce(&Shell, &mut App) + 'static,
+) -> Task<()> {
+    cx.spawn(async move |_: &mut AsyncApp| {
+        let Some(app) =
+            SHELLS.with_borrow(|shells| shells.get(id).map(|shell| Rc::clone(&shell.app)))
+        else {
+            return;
+        };
+        reentrancy::defer_or_run(&app, Some(id), move |cx| {
+            if let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) {
+                on_fire(&shell, cx);
+            }
+        });
+    })
+}

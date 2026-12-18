@@ -1,0 +1,479 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 01:14:56 +0530
+Subject: [PATCH 10/20] windows: support hiding and re-showing retained
+ AnchoredPopups
+
+---
+ crates/gpui/src/platform.rs                   |   8 +
+ crates/gpui/src/window.rs                     |  16 ++
+ crates/gpui_platform_windows/src/events.rs    |  14 +-
+ crates/gpui_platform_windows/src/window.rs    | 251 +++++++++++++-----
+ .../src/window/anchored_popup.rs              |  15 +-
+ 5 files changed, 237 insertions(+), 67 deletions(-)
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index a905b0ad..728ed76d 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1352,6 +1352,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn popup_host(&self) -> Option<&dyn crate::fast::beyond_window::PlatformPopupHost> {
+         None
+     }
++    fn hide_anchored_popup(&self) {}
++    fn show_anchored_popup(
++        &self,
++        _options: &popup::PopupOptions,
++        _size: Size<Pixels>,
++        _focus: bool,
++    ) {
++    }
+     fn schedule_frame(&self) {}
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+     fn is_subpixel_rendering_supported(&self) -> bool;
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index ab3a4636..07746559 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -3686,6 +3686,22 @@ impl Window {
+         self.platform_window.resize(size);
+     }
+ 
++    /// Hide an [`WindowKind::AnchoredPopup`] window without destroying it.
++    pub fn hide_anchored_popup(&self) {
++        self.platform_window.hide_anchored_popup();
++    }
++
++    /// Reposition, resize, present, and show a retained [`WindowKind::AnchoredPopup`].
++    pub fn show_anchored_popup(
++        &mut self,
++        options: &crate::popup::PopupOptions,
++        size: Size<Pixels>,
++        focus: bool,
++    ) {
++        self.platform_window
++            .show_anchored_popup(options, size, focus);
++    }
++
+     /// Returns whether or not the window is currently fullscreen
+     pub fn is_fullscreen(&self) -> bool {
+         self.platform_window.is_fullscreen()
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index 9963d3bd..58b31b1e 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -111,7 +111,7 @@ impl WindowsWindowInner {
+                     || self
+                         .anchored_popup
+                         .as_ref()
+-                        .is_some_and(|popup| !popup.grab);
++                        .is_some_and(|popup| !popup.grab.get());
+                 Some(if passive { MA_NOACTIVATE } else { MA_ACTIVATE } as isize)
+             }
+             WM_NCACTIVATE => self.handle_ncactivate_msg(handle, wparam, lparam),
+@@ -898,7 +898,11 @@ impl WindowsWindowInner {
+         let focus = &platform.popup_focus;
+         if activated {
+             let generation = focus.bump_focus_generation();
+-            if let Some(popup) = self.anchored_popup.as_ref().filter(|popup| popup.grab) {
++            if let Some(popup) = self
++                .anchored_popup
++                .as_ref()
++                .filter(|popup| popup.grab.get())
++            {
+                 popup.activated_generation.set(Some(generation));
+                 popup.focus_returned.set(false);
+                 if let Some(owner) = focus.root_popup_owner(&platform, self.hwnd) {
+@@ -917,7 +921,11 @@ impl WindowsWindowInner {
+         if !self.is_anchored_popup() && focus.is_grabbing_popup_of(&platform, other, self.hwnd) {
+             return false;
+         }
+-        if let Some(popup) = self.anchored_popup.as_ref().filter(|popup| popup.grab) {
++        if let Some(popup) = self
++            .anchored_popup
++            .as_ref()
++            .filter(|popup| popup.grab.get())
++        {
+             if let Some(owner) = focus.root_popup_owner(&platform, self.hwnd)
+                 && other != owner
+                 && !focus.is_owned_popup_of(&platform, other, owner)
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 564348cf..624beef4 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -96,6 +96,7 @@ pub(crate) struct WindowsWindowState {
+     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
+     fullscreen: Cell<Option<StyleAndBounds>>,
+     pending_show: Cell<Option<SHOW_WINDOW_CMD>>,
++    pending_anchored_show: Cell<Option<PendingAnchoredShow>>,
+     hwnd: HWND,
+     pub(crate) a11y: RefCell<Option<A11yState>>,
+     pub(crate) mouse_position: Cell<Point<Pixels>>,
+@@ -215,6 +216,7 @@ impl WindowsWindowState {
+             display: Cell::new(display),
+             fullscreen: Cell::new(fullscreen),
+             pending_show: Cell::new(None),
++            pending_anchored_show: Cell::new(None),
+             hwnd,
+             draw_coordinator,
+             direct_manipulation,
+@@ -347,11 +349,15 @@ impl WindowsWindowInner {
+     }
+ 
+     pub(crate) fn is_grabbing_popup(&self) -> bool {
+-        self.anchored_popup.as_ref().is_some_and(|popup| popup.grab)
++        self.anchored_popup
++            .as_ref()
++            .is_some_and(|popup| popup.grab.get())
+     }
+ 
+     pub(crate) fn popup_owner(&self) -> Option<HWND> {
+-        self.anchored_popup.as_ref().map(|popup| popup.owner_hwnd)
++        self.anchored_popup
++            .as_ref()
++            .map(|popup| popup.owner_hwnd.get())
+     }
+ 
+     /// Hands focus back to the popup's owner at most once, only if no newer
+@@ -361,7 +367,7 @@ impl WindowsWindowInner {
+         let Some(popup) = self.anchored_popup.as_ref() else {
+             return;
+         };
+-        if !popup.grab || popup.focus_returned.replace(true) {
++        if !popup.grab.get() || popup.focus_returned.replace(true) {
+             return;
+         }
+         let Some(generation) = popup.activated_generation.get() else {
+@@ -380,8 +386,9 @@ impl WindowsWindowInner {
+             return;
+         }
+ 
+-        let target = if self.is_focusable_owner(popup.owner_hwnd) {
+-            Some(popup.owner_hwnd)
++        let owner_hwnd = popup.owner_hwnd.get();
++        let target = if self.is_focusable_owner(owner_hwnd) {
++            Some(owner_hwnd)
+         } else {
+             platform
+                 .popup_focus
+@@ -475,6 +482,42 @@ impl WindowsWindowInner {
+         let Some(show) = self.state.pending_show.take() else {
+             return;
+         };
++        self.present_pending_show(show);
++    }
++
++    fn apply_pending_anchored_show(&self) {
++        let Some(pending) = self.state.pending_anchored_show.take() else {
++            return;
++        };
++        if self.destroyed.get() {
++            return;
++        }
++        if let Some(owner) = pending.owner {
++            unsafe {
++                crate::util::set_window_long(self.hwnd, GWLP_HWNDPARENT, owner.0 as isize);
++            }
++        }
++        // Position, resize, and raise to `HWND_TOP` before presenting without
++        // activating yet (`SWP_NOACTIVATE`). Synchronous `WM_SIZE` resizes the
++        // renderer and notifies GPUI bounds observers so the frame drawn and
++        // presented below already matches the final size before `ShowWindow`.
++        let width = (pending.rect.right - pending.rect.left).max(1);
++        let height = (pending.rect.bottom - pending.rect.top).max(1);
++        unsafe {
++            let _ = SetWindowPos(
++                self.hwnd,
++                Some(HWND_TOP),
++                pending.rect.left,
++                pending.rect.top,
++                width,
++                height,
++                SWP_NOACTIVATE,
++            );
++        }
++        self.present_pending_show(pending.show);
++    }
++
++    fn present_pending_show(&self, show: SHOW_WINDOW_CMD) {
+         if let Some(mut request_frame) = self.state.callbacks.request_frame.take() {
+             request_frame(RequestFrameOptions {
+                 require_presentation: true,
+@@ -695,68 +738,29 @@ impl WindowsWindow {
+                 None,
+             )
+         } else if let Some(options) = popup_options {
+-            let parent = platform
+-                .upgrade()
+-                .and_then(|platform| platform.window_by_handle(options.parent))
+-                .context("anchored popup parent window is no longer open")?;
+-            let owner = if parent.hosted_child {
+-                // A Windows owned window needs a top-level owner. Keep the
+-                // anchor relative to the child, but activate and return to
+-                // the native frame that owns the page's keyboard focus.
+-                unsafe { GetAncestor(parent.hwnd, GA_ROOT) }
+-            } else {
+-                parent.hwnd
+-            };
+-            let mut client_origin = POINT::default();
+-            // The parent is a live tracked window on this thread.
+-            let _ = unsafe { ClientToScreen(parent.hwnd, &mut client_origin) };
+-            let anchor = anchored_popup::anchor_rect_to_screen(
+-                client_origin,
+-                options.anchor_rect,
+-                parent.state.scale_factor.get(),
+-            );
+-            let center = POINT {
+-                x: anchor.left + (anchor.right - anchor.left) / 2,
+-                y: anchor.top + (anchor.bottom - anchor.top) / 2,
+-            };
+-            let monitor = unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) };
+-            let display = WindowsDisplay::new(WindowsDisplay::display_id_for_monitor(monitor))
+-                .or_else(WindowsDisplay::primary_monitor)
+-                .context("failed to find monitor for anchored popup")?;
+-            let work_area = crate::display::get_monitor_info(display.handle)?
+-                .monitorInfo
+-                .rcWork;
+-            let popup_size = params
+-                .window_bounds
+-                .get_bounds()
+-                .size
+-                .to_device_pixels(display.scale_factor());
+-            let rect = anchored_popup::resolve_popup_rect(
+-                anchor,
+-                popup_size,
+-                work_area,
++            let placement = resolve_anchored_popup_placement(
++                &platform,
+                 options,
+-                display.scale_factor(),
+-            );
++                params.window_bounds.get_bounds().size,
++            )?;
+             let created = StyleAndBounds {
+                 style: dwstyle,
+-                x: rect.left,
+-                y: rect.top,
+-                cx: rect.right - rect.left,
+-                cy: rect.bottom - rect.top,
++                x: placement.rect.left,
++                y: placement.rect.top,
++                cx: placement.rect.right - placement.rect.left,
++                cy: placement.rect.bottom - placement.rect.top,
+             };
+-            let bounds = bounds(
+-                point(created.x.into(), created.y.into()),
+-                size(created.cx.into(), created.cy.into()),
+-            );
+             (
+-                display,
++                placement.display,
+                 WindowBorderOffset::default(),
+-                bounds,
+-                bounds,
++                placement.bounds,
++                placement.bounds,
+                 None,
+                 created,
+-                Some(anchored_popup::AnchoredPopupState::new(owner, options.grab)),
++                Some(anchored_popup::AnchoredPopupState::new(
++                    placement.owner,
++                    options.grab,
++                )),
+             )
+         } else {
+             let display = if let Some(display_id) = params.display_id {
+@@ -810,7 +814,7 @@ impl WindowsWindow {
+         };
+         let owner_hwnd = anchored_popup
+             .as_ref()
+-            .map(|popup| popup.owner_hwnd)
++            .map(|popup| popup.owner_hwnd.get())
+             .or(parent_hwnd)
+             .or(child_parent);
+         let is_fullscreen = fullscreen.is_some();
+@@ -1149,6 +1153,7 @@ impl PlatformWindow for WindowsWindow {
+             .executor
+             .spawn(async move {
+                 this.show_initially();
++                this.apply_pending_anchored_show();
+ 
+                 unsafe {
+                     // If the window is minimized, restore it.
+@@ -1387,6 +1392,59 @@ impl PlatformWindow for WindowsWindow {
+         crate::fast::popup_host::host(self)
+     }
+ 
++    fn hide_anchored_popup(&self) {
++        if self.inner.anchored_popup.is_none() || self.inner.destroyed.get() {
++            return;
++        }
++        self.state.pending_show.take();
++        self.state.pending_anchored_show.take();
++        // Hand focus back before `SW_HIDE` so hiding an active popup never
++        // lets Windows activate an unrelated window in z-order.
++        self.inner.return_popup_focus_once();
++        unsafe {
++            if IsWindowVisible(self.inner.hwnd).as_bool() {
++                let _ = ShowWindow(self.inner.hwnd, SW_HIDE);
++            }
++        }
++    }
++
++    fn show_anchored_popup(&self, options: &popup::PopupOptions, size: Size<Pixels>, focus: bool) {
++        let Some(popup) = self.inner.anchored_popup.as_ref() else {
++            return;
++        };
++        if self.inner.destroyed.get() {
++            return;
++        }
++        let Some(placement) =
++            resolve_anchored_popup_placement(&self.inner.platform, options, size).log_err()
++        else {
++            return;
++        };
++        let previous_owner = popup.owner_hwnd.get();
++        popup.update(placement.owner, options.grab);
++        let show = if options.grab && focus {
++            SW_SHOW
++        } else {
++            SW_SHOWNA
++        };
++        self.state.pending_show.take();
++        let needs_spawn = self.state.pending_anchored_show.get().is_none();
++        self.state
++            .pending_anchored_show
++            .set(Some(PendingAnchoredShow {
++                owner: (placement.owner != previous_owner).then_some(placement.owner),
++                rect: placement.rect,
++                show,
++            }));
++        if needs_spawn {
++            let window = self.inner.clone();
++            self.inner
++                .executor
++                .spawn(async move { window.apply_pending_anchored_show() })
++                .detach();
++        }
++    }
++
+     #[cfg(feature = "test-support")]
+     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
+         self.state
+@@ -1826,6 +1884,79 @@ const FRAME_STYLE: WINDOW_STYLE = WINDOW_STYLE(
+ /// Saved when a window becomes fullscreen and put back when it leaves.
+ const WINDOWED_STYLE: WINDOW_STYLE = WINDOW_STYLE(FRAME_STYLE.0 | WS_POPUP.0);
+ 
++#[derive(Copy, Clone)]
++struct PendingAnchoredShow {
++    owner: Option<HWND>,
++    rect: RECT,
++    show: SHOW_WINDOW_CMD,
++}
++
++struct AnchoredPopupPlacement {
++    owner: HWND,
++    display: WindowsDisplay,
++    rect: RECT,
++    bounds: Bounds<DevicePixels>,
++}
++
++fn resolve_anchored_popup_placement(
++    platform: &Weak<WindowsPlatformInner>,
++    options: &popup::PopupOptions,
++    logical_size: Size<Pixels>,
++) -> Result<AnchoredPopupPlacement> {
++    let parent = platform
++        .upgrade()
++        .and_then(|platform| platform.window_by_handle(options.parent))
++        .context("anchored popup parent window is no longer open")?;
++    let owner = if parent.hosted_child {
++        // A Windows owned window needs a top-level owner. Keep the
++        // anchor relative to the child, but activate and return to
++        // the native frame that owns the page's keyboard focus.
++        unsafe { GetAncestor(parent.hwnd, GA_ROOT) }
++    } else {
++        parent.hwnd
++    };
++    let mut client_origin = POINT::default();
++    // The parent is a live tracked window on this thread.
++    let _ = unsafe { ClientToScreen(parent.hwnd, &mut client_origin) };
++    let anchor = anchored_popup::anchor_rect_to_screen(
++        client_origin,
++        options.anchor_rect,
++        parent.state.scale_factor.get(),
++    );
++    let center = POINT {
++        x: anchor.left + (anchor.right - anchor.left) / 2,
++        y: anchor.top + (anchor.bottom - anchor.top) / 2,
++    };
++    let monitor = unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) };
++    let display = WindowsDisplay::new(WindowsDisplay::display_id_for_monitor(monitor))
++        .or_else(WindowsDisplay::primary_monitor)
++        .context("failed to find monitor for anchored popup")?;
++    let work_area = crate::display::get_monitor_info(display.handle)?
++        .monitorInfo
++        .rcWork;
++    let popup_size = logical_size.to_device_pixels(display.scale_factor());
++    let rect = anchored_popup::resolve_popup_rect(
++        anchor,
++        popup_size,
++        work_area,
++        options,
++        display.scale_factor(),
++    );
++    let bounds = bounds(
++        point(rect.left.into(), rect.top.into()),
++        size(
++            (rect.right - rect.left).into(),
++            (rect.bottom - rect.top).into(),
++        ),
++    );
++    Ok(AnchoredPopupPlacement {
++        owner,
++        display,
++        rect,
++        bounds,
++    })
++}
++
+ #[derive(Copy, Clone)]
+ struct StyleAndBounds {
+     style: WINDOW_STYLE,
+diff --git a/crates/gpui_platform_windows/src/window/anchored_popup.rs b/crates/gpui_platform_windows/src/window/anchored_popup.rs
+index dd539a71..8fd294a1 100644
+--- a/crates/gpui_platform_windows/src/window/anchored_popup.rs
++++ b/crates/gpui_platform_windows/src/window/anchored_popup.rs
+@@ -124,8 +124,8 @@ impl PopupFocusTracker {
+ 
+ /// Per-window metadata for an owned `WindowKind::AnchoredPopup` window.
+ pub(crate) struct AnchoredPopupState {
+-    pub(crate) owner_hwnd: HWND,
+-    pub(crate) grab: bool,
++    pub(crate) owner_hwnd: Cell<HWND>,
++    pub(crate) grab: Cell<bool>,
+     /// Registry focus generation captured when this grabbing popup became active.
+     pub(crate) activated_generation: Cell<Option<u64>>,
+     /// Ensures focus is handed back to the owner at most once.
+@@ -135,12 +135,19 @@ pub(crate) struct AnchoredPopupState {
+ impl AnchoredPopupState {
+     pub(crate) fn new(owner_hwnd: HWND, grab: bool) -> Self {
+         Self {
+-            owner_hwnd,
+-            grab,
++            owner_hwnd: Cell::new(owner_hwnd),
++            grab: Cell::new(grab),
+             activated_generation: Cell::new(None),
+             focus_returned: Cell::new(false),
+         }
+     }
++
++    pub(crate) fn update(&self, owner_hwnd: HWND, grab: bool) {
++        self.owner_hwnd.set(owner_hwnd);
++        self.grab.set(grab);
++        self.activated_generation.set(None);
++        self.focus_returned.set(false);
++    }
+ }
+ 
+ /// Converts a logical anchor rectangle in the owner's client coordinates into

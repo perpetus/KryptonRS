@@ -1,0 +1,449 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 17:57:30 +0530
+Subject: [PATCH 01/20] windows: Pace demand frames by the display refresh
+ interval
+
+Use the existing parked worker and keep its device and deferred visibility wakeups. Skip the vblank wait when a parked worker resumes after one display refresh interval.
+---
+ .../src/fast/cloak_wake.rs                    |  89 ++++++++++++
+ .../src/fast/frame_schedule.rs                | 131 ++++++------------
+ crates/gpui_platform_windows/src/fast/mod.rs  |   1 +
+ crates/gpui_platform_windows/src/platform.rs  |  36 ++++-
+ crates/gpui_platform_windows/src/vsync.rs     |   5 +
+ 5 files changed, 173 insertions(+), 89 deletions(-)
+ create mode 100644 crates/gpui_platform_windows/src/fast/cloak_wake.rs
+
+diff --git a/crates/gpui_platform_windows/src/fast/cloak_wake.rs b/crates/gpui_platform_windows/src/fast/cloak_wake.rs
+new file mode 100644
+index 00000000..76b4812c
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/cloak_wake.rs
+@@ -0,0 +1,89 @@
++//! Drive deferred frames from DWM visibility events on the platform UI thread.
++
++use std::{
++    cell::RefCell,
++    rc::{Rc, Weak},
++};
++
++use anyhow::Result;
++use windows::Win32::{
++    Foundation::HWND,
++    System::Threading::{GetCurrentProcessId, GetCurrentThreadId},
++    UI::{
++        Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
++        WindowsAndMessaging::{
++            CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, OBJID_WINDOW,
++            WINEVENT_OUTOFCONTEXT,
++        },
++    },
++};
++
++use crate::platform::WindowsPlatformInner;
++
++thread_local! {
++    static HOOKS: RefCell<Vec<(HWINEVENTHOOK, Weak<WindowsPlatformInner>)>> =
++        const { RefCell::new(Vec::new()) };
++}
++
++/// One event subscription for the lifetime of a windowed platform on its UI thread.
++pub(crate) struct CloakHook(HWINEVENTHOOK);
++
++impl CloakHook {
++    pub(crate) fn install(platform: &Rc<WindowsPlatformInner>) -> Result<Self> {
++        // OUTOFCONTEXT dispatches the callback on this message-pump thread.
++        let handle = unsafe {
++            SetWinEventHook(
++                EVENT_OBJECT_CLOAKED,
++                EVENT_OBJECT_UNCLOAKED,
++                None,
++                Some(cloak_changed),
++                GetCurrentProcessId(),
++                GetCurrentThreadId(),
++                WINEVENT_OUTOFCONTEXT,
++            )
++        };
++        anyhow::ensure!(
++            !handle.is_invalid(),
++            "failed to subscribe to DWM cloak events"
++        );
++        HOOKS.with_borrow_mut(|hooks| hooks.push((handle, Rc::downgrade(platform))));
++        Ok(Self(handle))
++    }
++}
++
++impl Drop for CloakHook {
++    fn drop(&mut self) {
++        let _ = HOOKS.try_with(|hooks| hooks.borrow_mut().retain(|(handle, _)| *handle != self.0));
++        // Registration and teardown run on the same UI thread.
++        if !unsafe { UnhookWinEvent(self.0) }.as_bool() {
++            log::warn!("failed to unhook DWM cloak events");
++        }
++    }
++}
++
++unsafe extern "system" fn cloak_changed(
++    handle: HWINEVENTHOOK,
++    event: u32,
++    hwnd: HWND,
++    object: i32,
++    child: i32,
++    _: u32,
++    _: u32,
++) {
++    if object != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || hwnd.is_invalid() {
++        return;
++    }
++    let platform = HOOKS
++        .try_with(|hooks| {
++            hooks
++                .borrow()
++                .iter()
++                .find(|(registered, _)| *registered == handle)
++                .and_then(|(_, platform)| platform.upgrade())
++        })
++        .ok()
++        .flatten();
++    if let Some(platform) = platform {
++        platform.cloak_changed(hwnd, event == EVENT_OBJECT_UNCLOAKED);
++    }
++}
+diff --git a/crates/gpui_platform_windows/src/fast/frame_schedule.rs b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
+index d71d5887..edd38991 100644
+--- a/crates/gpui_platform_windows/src/fast/frame_schedule.rs
++++ b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
+@@ -19,21 +19,14 @@ use windows::Win32::{
+     Graphics::{
+         Direct3D11::ID3D11Device,
+         DirectManipulation::{DIRECTMANIPULATION_INERTIA, DIRECTMANIPULATION_RUNNING},
+-        Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+         Gdi::ValidateRect,
+     },
+-    UI::WindowsAndMessaging::{IsIconic, IsWindow, IsWindowVisible},
++    UI::WindowsAndMessaging::IsWindow,
+ };
+ 
+ /// How long a touchpad contact keeps Direct Manipulation updating before its gesture starts.
+ const CONTACT_POLL: Duration = Duration::from_secs(1);
+ 
+-/// Bounded wakeup interval used only while at least one live, visible, non-minimized
+-/// window is cloaked by DWM (e.g. on another virtual desktop) and holds a deferred
+-/// frame, since Windows sends no window message on uncloak. Hidden, minimized, and
+-/// idle windows wake on window messages or new requests with 0 wakeups/sec.
+-const DEFERRED_POLL: Duration = Duration::from_millis(250);
+-
+ /// Fallback poll interval when Windows cannot register a device-removal notification.
+ const NO_DEVICE_NOTIFICATION_POLL: Duration = Duration::from_secs(1);
+ 
+@@ -55,6 +48,7 @@ impl FrameWake {
+         self.wait_inner(stopped, device_notifications, false)
+     }
+ 
++    #[cfg(test)]
+     fn wait_inner(
+         &self,
+         stopped: &AtomicBool,
+@@ -62,16 +56,22 @@ impl FrameWake {
+         poll_deferred: bool,
+     ) -> bool {
+         let timeout = if poll_deferred {
+-            Some(DEFERRED_POLL)
++            Some(Duration::from_millis(250))
+         } else if !device_notifications {
+-            // Keep recovery available if Windows cannot register a device notification.
+             Some(NO_DEVICE_NOTIFICATION_POLL)
+         } else {
+             None
+         };
++        self.wait_for_work(stopped, timeout).is_some()
++    }
++
++    /// Returns whether the worker had to park, or `None` when it should stop.
++    fn wait_for_work(&self, stopped: &AtomicBool, timeout: Option<Duration>) -> Option<bool> {
+         let deadline = timeout.map(|limit| Instant::now() + limit);
+         let mut pending = self.pending.lock();
++        let mut parked = false;
+         while !*pending && !stopped.load(Ordering::Acquire) {
++            parked = true;
+             match deadline {
+                 Some(deadline) => {
+                     if self.changed.wait_until(&mut pending, deadline).timed_out() {
+@@ -82,10 +82,10 @@ impl FrameWake {
+             }
+         }
+         if stopped.load(Ordering::Acquire) {
+-            return false;
++            return None;
+         }
+         *pending = false;
+-        true
++        Some(parked)
+     }
+ }
+ 
+@@ -155,6 +155,7 @@ impl FrameRequest {
+         }
+     }
+ 
++    #[cfg(test)]
+     pub(crate) fn has_deferred(&self) -> bool {
+         self.state.load(Ordering::Acquire) & DEFERRED != 0
+     }
+@@ -191,32 +192,6 @@ impl FrameRequest {
+         self.hwnd
+             .is_some_and(|hwnd| crate::window::is_window_presentable(hwnd.as_raw()))
+     }
+-
+-    /// Whether this window is live, visible, not minimized, and currently cloaked
+-    /// by DWM. Only cloaked windows need the bounded poll because Windows sends
+-    /// no message on uncloak; hidden and minimized windows wake on `WM_SHOWWINDOW`
+-    /// / `WM_SIZE` via `on_visibility_change` and `minimize_restore::on_restored`.
+-    fn is_cloaked_visible(&self) -> bool {
+-        self.hwnd.is_some_and(|hwnd| {
+-            let hwnd = hwnd.as_raw();
+-            unsafe {
+-                if !IsWindow(Some(hwnd)).as_bool()
+-                    || !IsWindowVisible(hwnd).as_bool()
+-                    || IsIconic(hwnd).as_bool()
+-                {
+-                    return false;
+-                }
+-                let mut cloaked = 0u32;
+-                DwmGetWindowAttribute(
+-                    hwnd,
+-                    DWMWA_CLOAKED,
+-                    (&raw mut cloaked).cast(),
+-                    std::mem::size_of::<u32>() as u32,
+-                )
+-                .is_ok_and(|()| cloaked != 0)
+-            }
+-        })
+-    }
+ }
+ 
+ /// The VSync worker's side of the schedule: its wake, and the device-removal registration
+@@ -224,18 +199,42 @@ impl FrameRequest {
+ pub(crate) struct Worker {
+     wake: Arc<FrameWake>,
+     device_wake: Option<DeviceWake>,
++    last_signal: Instant,
+ }
+ 
+ impl Worker {
+     pub(crate) fn new(wake: Arc<FrameWake>, device: &ID3D11Device) -> Self {
+         let device_wake = DeviceWake::start(device, &wake);
+-        Self { wake, device_wake }
++        Self {
++            wake,
++            device_wake,
++            last_signal: Instant::now(),
++        }
++    }
++
++    pub(crate) fn wait(&self, stopped: &AtomicBool) -> Option<bool> {
++        // Keep device recovery available if Windows cannot register device notification.
++        let timeout = self
++            .device_wake
++            .is_none()
++            .then_some(NO_DEVICE_NOTIFICATION_POLL);
++        self.wake.wait_for_work(stopped, timeout)
+     }
+ 
+-    pub(crate) fn wait(&self, stopped: &AtomicBool) -> bool {
+-        let poll_deferred = HAS_DEFERRED.replace(false);
+-        self.wake
+-            .wait_inner(stopped, self.device_wake.is_some(), poll_deferred)
++    /// Present immediately after a refresh interval spent idle. Keep bursts
++    /// of frames paced to vblank, including continuous animations.
++    pub(crate) fn next(
++        &mut self,
++        vsync: &crate::vsync::VSyncProvider,
++        parked: bool,
++    ) -> gpui::FrameRequestSource {
++        let source = if parked && self.last_signal.elapsed() >= vsync.interval() {
++            gpui::FrameRequestSource::LocalSchedule
++        } else {
++            vsync.wait_for_vsync()
++        };
++        self.last_signal = Instant::now();
++        source
+     }
+ 
+     /// Registers for removal of the device that replaced a lost one.
+@@ -283,21 +282,11 @@ pub(crate) fn frame_wake(coordinator: &DrawCoordinator) -> Arc<FrameWake> {
+ /// Drops a pending request for a non-presentable window so `FrameRequest::request`
+ /// never stalls on a stale `PENDING` bit after the worker goes back to sleep.
+ ///
+-/// Re-checks presentability after clearing `PENDING`: if the window became
+-/// presentable between the worker's initial check and `discard()` (for example,
+-/// `ShowWindow` followed immediately by `request()`), re-arms the worker so that
+-/// transition cannot miss a wakeup. Otherwise, if the window is cloaked by DWM
+-/// while still holding a deferred frame, marks `HAS_DEFERRED` so the next worker
+-/// sleep uses a bounded timeout to catch silent uncloaking; hidden and minimized
+-/// windows do not poll and instead wake via visibility/restore notifications.
++/// Re-check after the atomic transition to close the race with an uncloak
++/// or restore notification delivered before the request became deferred.
+ pub(crate) fn discard_request(request: &FrameRequest) {
+-    let discarded = request.discard();
+-    if request.has_deferred() {
+-        if discarded && request.is_presentable() {
+-            request.resume_deferred();
+-        } else if request.is_cloaked_visible() {
+-            HAS_DEFERRED.set(true);
+-        }
++    if request.discard() && request.is_presentable() {
++        request.resume_deferred();
+     }
+ }
+ 
+@@ -310,34 +299,6 @@ pub(crate) fn take_request(hwnd: HWND, request: &FrameRequest) -> bool {
+     request.take() && unsafe { IsWindow(Some(hwnd)) }.as_bool()
+ }
+ 
+-/// A gap longer than this between frames means the worker woke from idle.
+-const IDLE_GAP: std::time::Duration = std::time::Duration::from_millis(40);
+-
+-thread_local! {
+-    static LAST_FRAME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+-    /// Set by `discard_request` during a worker sweep whenever at least one live
+-    /// DWM-cloaked window still holds a `DEFERRED` frame; consumed and reset
+-    /// by `Worker::wait` before sleeping.
+-    static HAS_DEFERRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+-}
+-
+-/// Waits for the VSync that paces the next frame on the VSync worker thread.
+-///
+-/// A worker woken from idle draws at once: DWM has nothing queued for the window, so the
+-/// Present lands at the next composition anyway, while `DwmFlush` after an idle period tends
+-/// to return early and fall back to sleeping a full interval. Frames that follow closely stay
+-/// on VSync, so continuous animation cannot spin.
+-pub(crate) fn next(vsync: &crate::vsync::VSyncProvider) -> gpui::FrameRequestSource {
+-    let idle = LAST_FRAME.get().is_none_or(|at| at.elapsed() > IDLE_GAP);
+-    let source = if idle {
+-        gpui::FrameRequestSource::LocalSchedule
+-    } else {
+-        vsync.wait_for_vsync()
+-    };
+-    LAST_FRAME.set(Some(Instant::now()));
+-    source
+-}
+-
+ pub(crate) fn stop_vsync(stop: Arc<AtomicBool>, coordinator: &DrawCoordinator) {
+     // Joining here would deadlock a worker sending a synchronous window message.
+     stop.store(true, Ordering::Release);
+diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
+index 19659937..0719a0dc 100644
+--- a/crates/gpui_platform_windows/src/fast/mod.rs
++++ b/crates/gpui_platform_windows/src/fast/mod.rs
+@@ -11,6 +11,7 @@ pub(crate) mod app_borrow;
+ pub(crate) mod backdrop;
+ pub(crate) mod caption_buttons;
+ pub(crate) mod class_names;
++pub(crate) mod cloak_wake;
+ pub(crate) mod composition;
+ pub(crate) mod device_recovery;
+ pub(crate) mod device_wake;
+diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
+index 832e494e..8d2f7dfc 100644
+--- a/crates/gpui_platform_windows/src/platform.rs
++++ b/crates/gpui_platform_windows/src/platform.rs
+@@ -61,6 +61,7 @@ pub struct WindowsPlatform {
+     initial_windowing: RefCell<Option<WindowingRequest>>,
+     /// Set to stop the current `VSyncProvider` thread, which runs while windowed.
+     vsync_stop: RefCell<Option<Arc<AtomicBool>>>,
++    cloak_hook: Option<crate::fast::cloak_wake::CloakHook>,
+     // The below members will never change throughout the entire lifecycle of the app.
+     /// Created with `headless()`: never windowed, and without a real text system.
+     headless: bool,
+@@ -263,12 +264,13 @@ impl WindowsPlatform {
+             HICON::default()
+         };
+ 
+-        Ok(Self {
++        let mut platform = Self {
+             inner,
+             handle,
+             raw_window_handles,
+             initial_windowing: RefCell::new(None),
+             vsync_stop: RefCell::new(None),
++            cloak_hook: None,
+             headless,
+             icon,
+             foreground_executor,
+@@ -281,7 +283,13 @@ impl WindowsPlatform {
+             drop_target_helper,
+             app_identity: RefCell::new(None),
+             system_notifications: RefCell::new(system_notifications),
+-        })
++        };
++        if !headless {
++            platform.cloak_hook = Some(crate::fast::cloak_wake::CloakHook::install(
++                &platform.inner,
++            )?);
++        }
++        Ok(platform)
+     }
+ 
+     pub(crate) fn window_from_hwnd(&self, hwnd: HWND) -> Option<Rc<WindowsWindowInner>> {
+@@ -487,8 +495,8 @@ impl WindowsPlatform {
+                     fast_frame_wake,
+                     &crate::fast::frame_schedule::WatchedDevice::device(&fast_device),
+                 );
+-                while crate::fast::frame_schedule::Worker::wait(&fast_worker, &stop) {
+-                    let signal_source = crate::fast::frame_schedule::next(&vsync_provider);
++                while let Some(parked) = fast_worker.wait(&stop) {
++                    let signal_source = fast_worker.next(&vsync_provider, parked);
+                     let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
+                     if stop.load(Ordering::Acquire) {
+                         break;
+@@ -1340,6 +1348,25 @@ impl WindowsPlatformInner {
+         Some(0)
+     }
+ 
++    pub(crate) fn cloak_changed(&self, hwnd: HWND, uncloaked: bool) {
++        let Some(window) = self.window_from_hwnd(hwnd) else {
++            return;
++        };
++        if uncloaked {
++            window.state.fast_frame_request.resume_deferred();
++        }
++        // The existing handler re-reads visibility, so stale native events can coalesce.
++        unsafe {
++            PostMessageW(
++                Some(hwnd),
++                WM_GPUI_PRESENTABILITY_CHANGED,
++                WPARAM(self.validation_number),
++                LPARAM(0),
++            )
++        }
++        .log_err();
++    }
++
+     pub(crate) fn unregister_window(&self, hwnd: HWND) {
+         if let Some(windows) = self.raw_window_handles.upgrade() {
+             windows.write().retain(|window| window.as_raw() != hwnd);
+@@ -1532,6 +1559,7 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
+ 
+ impl Drop for WindowsPlatform {
+     fn drop(&mut self) {
++        self.cloak_hook.take();
+         if let Some(stop) = self.vsync_stop.borrow_mut().take() {
+             crate::fast::frame_schedule::stop_vsync(stop, &self.inner.state.draw_coordinator);
+         }
+diff --git a/crates/gpui_platform_windows/src/vsync.rs b/crates/gpui_platform_windows/src/vsync.rs
+index 5121c41b..d5211735 100644
+--- a/crates/gpui_platform_windows/src/vsync.rs
++++ b/crates/gpui_platform_windows/src/vsync.rs
+@@ -38,6 +38,11 @@ impl VSyncProvider {
+         Self { interval, f }
+     }
+ 
++    /// The display's refresh interval.
++    pub(crate) fn interval(&self) -> Duration {
++        self.interval
++    }
++
+     pub(crate) fn wait_for_vsync(&self) -> FrameRequestSource {
+         let vsync_start = Instant::now();
+         let wait_succeeded = (self.f)();

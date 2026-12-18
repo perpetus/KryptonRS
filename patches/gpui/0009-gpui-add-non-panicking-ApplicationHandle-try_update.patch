@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:56:19 +0530
+Subject: [PATCH 09/20] gpui: add non-panicking ApplicationHandle::try_update
+
+---
+ crates/gpui/src/app.rs | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
+index aa30ce17..fbd60bc6 100644
+--- a/crates/gpui/src/app.rs
++++ b/crates/gpui/src/app.rs
+@@ -233,6 +233,13 @@ impl ApplicationHandle {
+         f(cx)
+     }
+ 
++    /// Invoke `f` with the app context if it is not currently borrowed, returning
++    /// `None` when another borrow is already active on this thread.
++    pub fn try_update<R>(&self, f: impl FnOnce(&mut App) -> R) -> Option<R> {
++        let cx = &mut *self.app.try_borrow_mut().ok()?;
++        Some(f(cx))
++    }
++
+     /// An [`AsyncApp`] for use across await points. It holds the app weakly; keeping the
+     /// app alive remains this handle's job.
+     pub fn to_async(&self) -> AsyncApp {

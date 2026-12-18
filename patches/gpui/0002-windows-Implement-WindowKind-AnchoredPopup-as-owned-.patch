@@ -1,0 +1,1109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 13:21:04 +0530
+Subject: [PATCH 02/20] windows: Implement WindowKind::AnchoredPopup as owned
+ WS_POPUP windows
+
+Previously WindowResources::open rejected WindowKind::AnchoredPopup with PopupNotSupportedError, forcing Windows callers to fall back to in-window popovers clipped to the host window's bounds.
+
+Create anchored popups as owned borderless WS_POPUP | WS_CLIPSIBLINGS windows (WS_EX_TOOLWINDOW, plus WS_EX_NOACTIVATE for passive non-grabbing popups) positioned in physical screen coordinates from the owner's client origin and DPI, resolving PopupAnchor, PopupGravity, offset, and PopupConstraintAdjustment (flip, slide, resize) against the destination monitor's work area so popups can extend outside their owner.
+
+For grabbing popups (PopupOptions::grab):
+- Keep the owner's non-client caption painted active via WM_NCACTIVATE and keep the owner reporting active to GPUI (tracking last_reported_active so transitions to/from the popup do not emit spurious inactive/active churn, while real deactivation to another app or another top-level window reports inactive once).
+- Auto-dismiss only when activation moves to another process (comparing GetWindowThreadProcessId against std::process::id()), so in-process embedder frames or native surfaces are treated as within-app.
+- Hand focus back to the owner at most once on the app-initiated Drop path before SW_HIDE when the focus generation has not advanced, never from WM_DESTROY during owner teardown.
+
+Passive popups answer MA_NOACTIVATE on mouse activation and never alter focus.
+---
+ crates/gpui_platform_windows/src/display.rs   |   2 +-
+ crates/gpui_platform_windows/src/events.rs    | 127 +++++-
+ crates/gpui_platform_windows/src/platform.rs  |  18 +-
+ crates/gpui_platform_windows/src/window.rs    | 318 ++++++++++++---
+ .../src/window/anchored_popup.rs              | 368 ++++++++++++++++++
+ 5 files changed, 760 insertions(+), 73 deletions(-)
+ create mode 100644 crates/gpui_platform_windows/src/window/anchored_popup.rs
+
+diff --git a/crates/gpui_platform_windows/src/display.rs b/crates/gpui_platform_windows/src/display.rs
+index aec41870..ad806542 100644
+--- a/crates/gpui_platform_windows/src/display.rs
++++ b/crates/gpui_platform_windows/src/display.rs
+@@ -215,7 +215,7 @@ unsafe extern "system" fn monitor_enum_proc(
+     BOOL(1)
+ }
+ 
+-fn get_monitor_info(hmonitor: HMONITOR) -> anyhow::Result<MONITORINFOEXW> {
++pub(crate) fn get_monitor_info(hmonitor: HMONITOR) -> anyhow::Result<MONITORINFOEXW> {
+     let mut monitor_info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+     monitor_info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+     let status = unsafe {
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index 70f6ec5e..6c4d99a2 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -81,6 +81,16 @@ impl Drop for DrawWindowGuard<'_> {
+     }
+ }
+ 
++fn is_hwnd_in_current_process(hwnd: HWND) -> bool {
++    if hwnd.0.is_null() {
++        return false;
++    }
++    let mut process_id = 0;
++    // A valid HWND yields the process that owns it.
++    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process_id)) };
++    process_id != 0 && process_id == std::process::id()
++}
++
+ impl WindowsWindowInner {
+     pub(crate) fn handle_msg(
+         self: &Rc<Self>,
+@@ -96,8 +106,15 @@ impl WindowsWindowInner {
+             // whichever window was active before the click. If that handler consumes the
+             // press, `DefWindowProc` never sees it, so the window is never activated at all.
+             // So, let's eagerly activate the window.
+-            WM_MOUSEACTIVATE => Some(MA_ACTIVATE as isize),
+-            WM_ACTIVATE => self.handle_activate_msg(wparam),
++            WM_MOUSEACTIVATE => {
++                let passive = self
++                    .anchored_popup
++                    .as_ref()
++                    .is_some_and(|popup| !popup.grab);
++                Some(if passive { MA_NOACTIVATE } else { MA_ACTIVATE } as isize)
++            }
++            WM_NCACTIVATE => self.handle_ncactivate_msg(handle, wparam, lparam),
++            WM_ACTIVATE => self.handle_activate_msg(wparam, lparam),
+             WM_CREATE => self.handle_create_msg(handle),
+             WM_MOVE => self.handle_move_msg(handle, lparam),
+             WM_SIZE => self.handle_size_msg(wparam, lparam),
+@@ -813,6 +830,9 @@ impl WindowsWindowInner {
+         wparam: WPARAM,
+         lparam: LPARAM,
+     ) -> Option<isize> {
++        if self.is_anchored_popup() {
++            return Some(0);
++        }
+         if !self.hide_title_bar || self.state.is_fullscreen() {
+             return None;
+         }
+@@ -835,7 +855,91 @@ impl WindowsWindowInner {
+         }
+     }
+ 
+-    fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
++    fn handle_ncactivate_msg(&self, handle: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
++        let platform = self.platform.upgrade()?;
++        if wparam.0 == 0
++            && !self.is_anchored_popup()
++            && !platform.popup_focus.suppress_caption_override()
++            && platform
++                .popup_focus
++                .has_active_grabbing_popup(&platform, handle)
++        {
++            // Paint the owner as active while its grabbing popup holds focus.
++            let result = unsafe { DefWindowProcW(handle, WM_NCACTIVATE, WPARAM(1), lparam) };
++            return Some(result.0);
++        }
++        None
++    }
++
++    fn report_active_status(self: &Rc<Self>, active: bool) {
++        let this = self.clone();
++        self.executor
++            .spawn(async move {
++                if this.destroyed.get() || this.state.last_reported_active.get() == Some(active) {
++                    return;
++                }
++                this.state.last_reported_active.set(Some(active));
++                if let Some(mut callback) = this.state.callbacks.active_status_change.take() {
++                    callback(active);
++                    this.state
++                        .callbacks
++                        .active_status_change
++                        .set(Some(callback));
++                }
++            })
++            .detach();
++    }
++
++    fn report_anchored_popup_activation(self: &Rc<Self>, activated: bool, other: HWND) -> bool {
++        let Some(platform) = self.platform.upgrade() else {
++            return true;
++        };
++        let focus = &platform.popup_focus;
++        if activated {
++            let generation = focus.bump_focus_generation();
++            if let Some(popup) = self.anchored_popup.as_ref().filter(|popup| popup.grab) {
++                popup.activated_generation.set(Some(generation));
++                popup.focus_returned.set(false);
++                if let Some(owner) = focus.root_popup_owner(&platform, self.hwnd) {
++                    // A registered owner remains active while the popup takes focus.
++                    unsafe {
++                        SendMessageW(owner, WM_NCACTIVATE, Some(WPARAM(1)), Some(LPARAM(-1)))
++                    };
++                    if let Some(owner) = platform.window_from_hwnd(owner) {
++                        owner.report_active_status(true);
++                    }
++                }
++            }
++            return true;
++        }
++
++        if !self.is_anchored_popup() && focus.is_grabbing_popup_of(&platform, other, self.hwnd) {
++            return false;
++        }
++        if let Some(popup) = self.anchored_popup.as_ref().filter(|popup| popup.grab) {
++            if let Some(owner) = focus.root_popup_owner(&platform, self.hwnd)
++                && other != owner
++                && !focus.is_owned_popup_of(&platform, other, owner)
++            {
++                focus.set_suppress_caption_override(true);
++                unsafe { SendMessageW(owner, WM_NCACTIVATE, Some(WPARAM(0)), Some(LPARAM(-1))) };
++                focus.set_suppress_caption_override(false);
++                if let Some(owner) = platform.window_from_hwnd(owner) {
++                    owner.report_active_status(false);
++                }
++            }
++            // Clicks in another application dismiss the popup. In-process
++            // clicks still reach their target and the view controls dismissal.
++            if !is_hwnd_in_current_process(other) {
++                focus.bump_focus_generation();
++                popup.focus_returned.set(true);
++                unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.log_err();
++            }
++        }
++        true
++    }
++
++    fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+         let activated = wparam.loword() > 0;
+         crate::fast::popup_host::activated(self, activated);
+ 
+@@ -855,6 +959,9 @@ impl WindowsWindowInner {
+             this.state.cursor_visible.store(true, Ordering::Relaxed);
+         }
+ 
++        let report_self_active = self
++            .report_anchored_popup_activation(activated, HWND(lparam.0 as *mut std::ffi::c_void));
++
+         // When the window is activated (gains focus), reset the modifier tracking state.
+         // This fixes the issue where Alt-Tab away and back leaves stale modifier state
+         // (especially the Alt key) because Windows doesn't always send key-up events to
+@@ -873,14 +980,9 @@ impl WindowsWindowInner {
+             }
+         }
+ 
+-        self.executor
+-            .spawn(async move {
+-                if let Some(mut func) = this.state.callbacks.active_status_change.take() {
+-                    func(activated);
+-                    this.state.callbacks.active_status_change.set(Some(func));
+-                }
+-            })
+-            .detach();
++        if report_self_active {
++            this.report_active_status(activated);
++        }
+ 
+         None
+     }
+@@ -1031,6 +1133,9 @@ impl WindowsWindowInner {
+     }
+ 
+     fn handle_hit_test_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
++        if self.is_anchored_popup() {
++            return Some(HTCLIENT as isize);
++        }
+         if self.state.is_fullscreen() {
+             return None;
+         }
+diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
+index 8d2f7dfc..8fc11371 100644
+--- a/crates/gpui_platform_windows/src/platform.rs
++++ b/crates/gpui_platform_windows/src/platform.rs
+@@ -80,6 +80,7 @@ pub struct WindowsPlatform {
+ }
+ 
+ pub(crate) struct WindowsPlatformInner {
++    pub(crate) popup_focus: crate::window::anchored_popup::PopupFocusTracker,
+     state: WindowsPlatformState,
+     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+     // The below members will never change throughout the entire lifecycle of the app.
+@@ -1220,6 +1221,7 @@ impl WindowsPlatformInner {
+         let state = WindowsPlatformState::new();
+         Ok(Rc::new(Self {
+             state,
++            popup_focus: Default::default(),
+             raw_window_handles: context.raw_window_handles.clone(),
+             foreground_executor: ForegroundExecutor::new(dispatcher.clone()),
+             dispatcher,
+@@ -1231,7 +1233,7 @@ impl WindowsPlatformInner {
+         }))
+     }
+ 
+-    fn window_from_hwnd(&self, hwnd: HWND) -> Option<Rc<WindowsWindowInner>> {
++    pub(crate) fn window_from_hwnd(&self, hwnd: HWND) -> Option<Rc<WindowsWindowInner>> {
+         self.raw_window_handles
+             .upgrade()?
+             .read()
+@@ -1240,6 +1242,20 @@ impl WindowsPlatformInner {
+             .and_then(|window| window_from_hwnd(window.as_raw()))
+     }
+ 
++    pub(crate) fn window_by_handle(
++        &self,
++        target: AnyWindowHandle,
++    ) -> Option<Rc<WindowsWindowInner>> {
++        self.raw_window_handles
++            .upgrade()?
++            .read()
++            .iter()
++            .find_map(|tracked| {
++                let window = window_from_hwnd(tracked.as_raw())?;
++                (window.handle == target && !window.destroyed.get()).then_some(window)
++            })
++    }
++
+     fn translate_accelerator(&self, msg: &MSG) -> bool {
+         if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
+             return false;
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index d113f748..1a10770d 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1,5 +1,7 @@
+ #![deny(unsafe_op_in_unsafe_fn)]
+ 
++pub(crate) mod anchored_popup;
++
+ use std::{
+     cell::{Cell, RefCell},
+     num::NonZeroIsize,
+@@ -66,6 +68,7 @@ pub(crate) struct WindowsWindowState {
+     pub(crate) pending_surrogate: Cell<Option<u16>>,
+     pub(crate) last_reported_modifiers: Cell<Option<Modifiers>>,
+     pub(crate) last_reported_capslock: Cell<Option<Capslock>>,
++    pub(crate) last_reported_active: Cell<Option<bool>>,
+     pub(crate) hovered: Cell<bool>,
+     pub(crate) mouse_tracking: Cell<bool>,
+     pub(crate) last_visibility: Cell<Option<WindowVisibility>>,
+@@ -103,7 +106,7 @@ pub(crate) struct WindowsWindowState {
+ 
+ pub(crate) struct WindowsWindowInner {
+     pub(crate) hwnd: HWND,
+-    platform: Weak<WindowsPlatformInner>,
++    pub(crate) platform: Weak<WindowsPlatformInner>,
+     pub(crate) destroyed: Cell<bool>,
+     pub(crate) dialog_owner: Rc<crate::dialog::DialogOwner>,
+     drop_target_helper: crate::fast::drop_target_helper::LazyDropTargetHelper,
+@@ -119,6 +122,7 @@ pub(crate) struct WindowsWindowInner {
+     pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,
+     pub(crate) platform_window_handle: HWND,
+     pub(crate) parent_hwnd: Option<HWND>,
++    pub(crate) anchored_popup: Option<anchored_popup::AnchoredPopupState>,
+     windows_build_number: u32,
+ }
+ 
+@@ -194,6 +198,7 @@ impl WindowsWindowState {
+             pending_surrogate: Cell::new(pending_surrogate),
+             last_reported_modifiers: Cell::new(last_reported_modifiers),
+             last_reported_capslock: Cell::new(last_reported_capslock),
++            last_reported_active: Cell::new(None),
+             hovered: Cell::new(hovered),
+             mouse_tracking: Cell::new(false),
+             last_visibility: Cell::new(None),
+@@ -327,10 +332,83 @@ impl WindowsWindowInner {
+             platform_window_handle: context.platform_window_handle,
+             system_settings: WindowsSystemSettings::new(),
+             parent_hwnd: context.parent_hwnd,
++            anchored_popup: context.anchored_popup.take(),
+             windows_build_number: context.windows_build_number,
+         }))
+     }
+ 
++    pub(crate) fn is_anchored_popup(&self) -> bool {
++        self.anchored_popup.is_some()
++    }
++
++    pub(crate) fn is_grabbing_popup(&self) -> bool {
++        self.anchored_popup.as_ref().is_some_and(|popup| popup.grab)
++    }
++
++    pub(crate) fn popup_owner(&self) -> Option<HWND> {
++        self.anchored_popup.as_ref().map(|popup| popup.owner_hwnd)
++    }
++
++    /// Hands focus back to the popup's owner at most once, only if no newer
++    /// focus transition has advanced the registry's focus generation and this
++    /// popup still owns active/foreground focus.
++    pub(crate) fn return_popup_focus_once(&self) {
++        let Some(popup) = self.anchored_popup.as_ref() else {
++            return;
++        };
++        if !popup.grab || popup.focus_returned.replace(true) {
++            return;
++        }
++        let Some(generation) = popup.activated_generation.get() else {
++            return;
++        };
++        let Some(platform) = self.platform.upgrade() else {
++            return;
++        };
++        if platform.popup_focus.focus_generation() != generation {
++            return;
++        }
++        // SAFETY: Querying thread active and foreground HWNDs takes no pointers.
++        let holds_focus =
++            unsafe { GetActiveWindow() == self.hwnd || GetForegroundWindow() == self.hwnd };
++        if !holds_focus {
++            return;
++        }
++
++        let target = if self.is_focusable_owner(popup.owner_hwnd) {
++            Some(popup.owner_hwnd)
++        } else {
++            platform
++                .popup_focus
++                .root_popup_owner(&platform, self.hwnd)
++                .filter(|&owner| self.is_focusable_owner(owner))
++        };
++        let Some(owner) = target else {
++            return;
++        };
++        // SAFETY: `owner` is a live, visible, enabled window verified above.
++        unsafe {
++            let _ = SetActiveWindow(owner);
++            let _ = SetForegroundWindow(owner);
++        }
++    }
++
++    fn is_focusable_owner(&self, hwnd: HWND) -> bool {
++        if hwnd.0.is_null() {
++            return false;
++        }
++        if self
++            .platform
++            .upgrade()
++            .and_then(|platform| platform.window_from_hwnd(hwnd))
++            .is_some_and(|window| window.destroyed.get())
++        {
++            return false;
++        }
++        // SAFETY: `IsWindow` and `IsWindowVisible` validate the HWND safely.
++        unsafe { IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() }
++    }
++
+     fn toggle_fullscreen(self: &Rc<Self>) {
+         let fast_task = {
+             let this = self.clone();
+@@ -399,9 +477,20 @@ impl WindowsWindowInner {
+             });
+             self.state.callbacks.request_frame.set(Some(request_frame));
+         }
++        let popup_platform = if self.is_grabbing_popup() && show == SW_SHOW {
++            self.platform.upgrade()
++        } else {
++            None
++        };
++        if let Some(platform) = &popup_platform {
++            platform.popup_focus.set_activating_popup(Some(self.hwnd));
++        }
+         unsafe {
+             let _ = ShowWindow(self.hwnd, show);
+         }
++        if let Some(platform) = popup_platform {
++            platform.popup_focus.set_activating_popup(None);
++        }
+     }
+ 
+     pub(crate) fn system_settings(&self) -> &WindowsSystemSettings {
+@@ -447,6 +536,7 @@ struct WindowCreateContext {
+     graphics: GraphicsSession,
+     draw_coordinator: Rc<DrawCoordinator>,
+     parent_hwnd: Option<HWND>,
++    anchored_popup: Option<anchored_popup::AnchoredPopupState>,
+     border_offset: WindowBorderOffset,
+     client_bounds: Bounds<DevicePixels>,
+     restore_bounds: Bounds<DevicePixels>,
+@@ -459,11 +549,11 @@ impl WindowsWindow {
+         params: WindowParams,
+         creation_info: WindowCreationInfo,
+     ) -> Result<Self> {
+-        // Native popups are not implemented on Windows yet. Rejecting lets callers fall back to
+-        // gpui's in-window popovers.
+-        if let WindowKind::AnchoredPopup(_) = params.kind {
+-            return Err(popup::PopupNotSupportedError.into());
+-        }
++        let popup_options = match &params.kind {
++            WindowKind::AnchoredPopup(options) => Some(options),
++            _ => None,
++        };
++        let is_anchored_popup = popup_options.is_some();
+ 
+         let WindowCreationInfo {
+             icon,
+@@ -494,11 +584,12 @@ impl WindowsWindow {
+         } else {
+             None
+         };
+-        let hide_title_bar = params
+-            .titlebar
+-            .as_ref()
+-            .map(|titlebar| titlebar.appears_transparent)
+-            .unwrap_or(true);
++        let hide_title_bar = is_anchored_popup
++            || params
++                .titlebar
++                .as_ref()
++                .map(|titlebar| titlebar.appears_transparent)
++                .unwrap_or(true);
+         let window_name = HSTRING::from(
+             params
+                 .titlebar
+@@ -508,7 +599,13 @@ impl WindowsWindow {
+                 .unwrap_or(""),
+         );
+ 
+-        let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp {
++        let (mut dwexstyle, dwstyle) = if let Some(options) = popup_options {
++            let mut style = WS_EX_TOOLWINDOW;
++            if !options.grab {
++                style |= WS_EX_NOACTIVATE;
++            }
++            (style, WS_POPUP | WS_CLIPSIBLINGS)
++        } else if params.kind == WindowKind::PopUp {
+             (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
+         } else {
+             let mut dwstyle = WS_SYSMENU;
+@@ -529,61 +626,148 @@ impl WindowsWindow {
+ 
+             (dwexstyle, dwstyle)
+         };
+-        let dwstyle = dwstyle | WS_CAPTION | WS_CLIPSIBLINGS;
+-        dwexstyle |= WS_EX_WINDOWEDGE;
++        let dwstyle = if is_anchored_popup {
++            dwstyle
++        } else {
++            dwexstyle |= WS_EX_WINDOWEDGE;
++            dwstyle | WS_CAPTION | WS_CLIPSIBLINGS
++        };
+         if graphics.uses_direct_composition() {
+             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
+         }
+ 
+         let hinstance = get_module_handle();
+-        let display = if let Some(display_id) = params.display_id {
+-            WindowsDisplay::new(display_id)
+-        } else {
+-            None
+-        }
+-        .or_else(WindowsDisplay::primary_monitor)
+-        .context("failed to find any monitor")?;
+         let appearance = system_appearance().unwrap_or_default();
+-        let restore_bounds = restore_bounds(display, params.window_bounds.get_bounds());
+-        let border_offset =
+-            WindowBorderOffset::new(dwstyle, dwexstyle, display.dpi(), hide_title_bar)?;
+-        let window_rect = calculate_window_rect(restore_bounds, &border_offset);
+-        let fullscreen = matches!(params.window_bounds, WindowBounds::Fullscreen(_));
+-        let monitor = display.physical_bounds();
+-        // What leaving fullscreen restores.
+-        let windowed = StyleAndBounds {
+-            style: dwstyle & WINDOWED_STYLE,
+-            x: window_rect.left,
+-            y: window_rect.top,
+-            cx: window_rect.right - window_rect.left,
+-            cy: window_rect.bottom - window_rect.top,
+-        };
+-        let created = match params.window_bounds {
+-            WindowBounds::Windowed(_) => StyleAndBounds {
++        let (
++            display,
++            border_offset,
++            client_bounds,
++            restore_bounds,
++            fullscreen,
++            created,
++            anchored_popup,
++        ) = if let Some(options) = popup_options {
++            let parent = platform
++                .upgrade()
++                .and_then(|platform| platform.window_by_handle(options.parent))
++                .context("anchored popup parent window is no longer open")?;
++            let mut client_origin = POINT::default();
++            // The parent is a live tracked window on this thread.
++            let _ = unsafe { ClientToScreen(parent.hwnd, &mut client_origin) };
++            let anchor = anchored_popup::anchor_rect_to_screen(
++                client_origin,
++                options.anchor_rect,
++                parent.state.scale_factor.get(),
++            );
++            let center = POINT {
++                x: anchor.left + (anchor.right - anchor.left) / 2,
++                y: anchor.top + (anchor.bottom - anchor.top) / 2,
++            };
++            let monitor = unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) };
++            let display = WindowsDisplay::new(WindowsDisplay::display_id_for_monitor(monitor))
++                .or_else(WindowsDisplay::primary_monitor)
++                .context("failed to find monitor for anchored popup")?;
++            let work_area = crate::display::get_monitor_info(display.handle)?
++                .monitorInfo
++                .rcWork;
++            let popup_size = params
++                .window_bounds
++                .get_bounds()
++                .size
++                .to_device_pixels(display.scale_factor());
++            let rect = anchored_popup::resolve_popup_rect(
++                anchor,
++                popup_size,
++                work_area,
++                options,
++                display.scale_factor(),
++            );
++            let created = StyleAndBounds {
+                 style: dwstyle,
+-                ..windowed
+-            },
+-            WindowBounds::Maximized(_) => StyleAndBounds {
+-                style: dwstyle | WS_MAXIMIZE,
+-                ..windowed
+-            },
+-            // `WS_POPUP` keeps Windows from adding `WS_CAPTION`.
+-            WindowBounds::Fullscreen(_) => StyleAndBounds {
+-                style: (dwstyle & !FRAME_STYLE) | WS_POPUP,
+-                x: monitor.left().0,
+-                y: monitor.top().0,
+-                cx: monitor.size.width.0,
+-                cy: monitor.size.height.0,
+-            },
++                x: rect.left,
++                y: rect.top,
++                cx: rect.right - rect.left,
++                cy: rect.bottom - rect.top,
++            };
++            let bounds = bounds(
++                point(created.x.into(), created.y.into()),
++                size(created.cx.into(), created.cy.into()),
++            );
++            (
++                display,
++                WindowBorderOffset::default(),
++                bounds,
++                bounds,
++                None,
++                created,
++                Some(anchored_popup::AnchoredPopupState::new(
++                    parent.hwnd,
++                    options.grab,
++                )),
++            )
++        } else {
++            let display = if let Some(display_id) = params.display_id {
++                WindowsDisplay::new(display_id)
++            } else {
++                None
++            }
++            .or_else(WindowsDisplay::primary_monitor)
++            .context("failed to find any monitor")?;
++            let restore_bounds = restore_bounds(display, params.window_bounds.get_bounds());
++            let border_offset =
++                WindowBorderOffset::new(dwstyle, dwexstyle, display.dpi(), hide_title_bar)?;
++            let window_rect = calculate_window_rect(restore_bounds, &border_offset);
++            let fullscreen = matches!(params.window_bounds, WindowBounds::Fullscreen(_));
++            let monitor = display.physical_bounds();
++            // What leaving fullscreen restores.
++            let windowed = StyleAndBounds {
++                style: dwstyle & WINDOWED_STYLE,
++                x: window_rect.left,
++                y: window_rect.top,
++                cx: window_rect.right - window_rect.left,
++                cy: window_rect.bottom - window_rect.top,
++            };
++            let created = match params.window_bounds {
++                WindowBounds::Windowed(_) => StyleAndBounds {
++                    style: dwstyle,
++                    ..windowed
++                },
++                WindowBounds::Maximized(_) => StyleAndBounds {
++                    style: dwstyle | WS_MAXIMIZE,
++                    ..windowed
++                },
++                // `WS_POPUP` keeps Windows from adding `WS_CAPTION`.
++                WindowBounds::Fullscreen(_) => StyleAndBounds {
++                    style: (dwstyle & !FRAME_STYLE) | WS_POPUP,
++                    x: monitor.left().0,
++                    y: monitor.top().0,
++                    cx: monitor.size.width.0,
++                    cy: monitor.size.height.0,
++                },
++            };
++            (
++                display,
++                border_offset,
++                if fullscreen { monitor } else { restore_bounds },
++                restore_bounds,
++                fullscreen.then_some(windowed),
++                created,
++                None,
++            )
+         };
++        let owner_hwnd = anchored_popup
++            .as_ref()
++            .map(|popup| popup.owner_hwnd)
++            .or(parent_hwnd);
++        let is_fullscreen = fullscreen.is_some();
+         let mut context = WindowCreateContext {
+             inner: None,
+             handle,
+             hide_title_bar,
+             display,
+-            is_movable: params.is_movable,
+-            is_resizable: params.is_resizable,
+-            is_minimizable: params.is_minimizable,
++            is_movable: !is_anchored_popup && params.is_movable,
++            is_resizable: !is_anchored_popup && params.is_resizable,
++            is_minimizable: !is_anchored_popup && params.is_minimizable,
+             min_size: params.window_min_size,
+             executor,
+             current_cursor,
+@@ -598,10 +782,11 @@ impl WindowsWindow {
+             graphics,
+             draw_coordinator,
+             parent_hwnd,
++            anchored_popup,
+             border_offset,
+-            client_bounds: if fullscreen { monitor } else { restore_bounds },
++            client_bounds,
+             restore_bounds,
+-            fullscreen: fullscreen.then_some(windowed),
++            fullscreen,
+         };
+         let creation_result = unsafe {
+             CreateWindowExW(
+@@ -613,7 +798,7 @@ impl WindowsWindow {
+                 created.y,
+                 created.cx,
+                 created.cy,
+-                parent_hwnd,
++                owner_hwnd,
+                 None,
+                 Some(hinstance.into()),
+                 Some(&context as *const _ as *const _),
+@@ -627,14 +812,20 @@ impl WindowsWindow {
+         let this = this.unwrap();
+ 
+         register_drag_drop(&this)?;
+-        set_non_rude_hwnd(hwnd, !fullscreen);
++        set_non_rude_hwnd(hwnd, !is_fullscreen);
+         configure_dwm_dark_mode(hwnd, appearance);
+-        if params.kind == WindowKind::PopUp {
++        if params.kind == WindowKind::PopUp || is_anchored_popup {
+             hide_dwm_border(hwnd, windows_build_number);
+         }
+         // Both show the window in the state it was created in, while
+         // `SW_SHOWNOACTIVATE` would restore a maximized window.
+-        let show = if params.show && !params.focus {
++        let show = if let Some(options) = popup_options {
++            if params.show && options.grab && params.focus {
++                SW_SHOW
++            } else {
++                SW_SHOWNA
++            }
++        } else if params.show && !params.focus {
+             SW_SHOWNA
+         } else {
+             SW_SHOW
+@@ -675,6 +866,7 @@ impl Drop for WindowsWindow {
+         if self.inner.destroyed.get() {
+             return;
+         }
++        self.inner.return_popup_focus_once();
+         self.inner.unregister();
+         // Hiding the HWND can report deactivation and visibility changes after
+         // the GPUI window is gone.
+@@ -932,6 +1124,12 @@ impl PlatformWindow for WindowsWindow {
+ 
+     fn is_active(&self) -> bool {
+         self.inner.hwnd == unsafe { GetActiveWindow() }
++            || (!self.inner.is_anchored_popup()
++                && self.inner.platform.upgrade().is_some_and(|platform| {
++                    platform
++                        .popup_focus
++                        .has_active_grabbing_popup(&platform, self.inner.hwnd)
++                }))
+     }
+ 
+     fn visibility(&self) -> WindowVisibility {
+diff --git a/crates/gpui_platform_windows/src/window/anchored_popup.rs b/crates/gpui_platform_windows/src/window/anchored_popup.rs
+new file mode 100644
+index 00000000..708e7357
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/window/anchored_popup.rs
+@@ -0,0 +1,368 @@
++use std::cell::Cell;
++
++use gpui::{
++    DevicePixels, Pixels, Size,
++    popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
++};
++use windows::Win32::{
++    Foundation::{HWND, POINT, RECT},
++    UI::{Input::KeyboardAndMouse::GetActiveWindow, WindowsAndMessaging::GetForegroundWindow},
++};
++
++use crate::platform::WindowsPlatformInner;
++
++/// Tracks focus generations and active grabbing popups across windows of one
++/// platform instance.
++#[derive(Default)]
++pub(crate) struct PopupFocusTracker {
++    focus_generation: Cell<u64>,
++    activating_popup: Cell<Option<HWND>>,
++    suppress_caption_override: Cell<bool>,
++}
++
++impl PopupFocusTracker {
++    pub(crate) fn focus_generation(&self) -> u64 {
++        self.focus_generation.get()
++    }
++
++    pub(crate) fn bump_focus_generation(&self) -> u64 {
++        let next = self.focus_generation.get().wrapping_add(1);
++        self.focus_generation.set(next);
++        next
++    }
++
++    pub(crate) fn set_activating_popup(&self, hwnd: Option<HWND>) {
++        self.activating_popup.set(hwnd);
++    }
++
++    pub(crate) fn set_suppress_caption_override(&self, suppress: bool) {
++        self.suppress_caption_override.set(suppress);
++    }
++
++    pub(crate) fn suppress_caption_override(&self) -> bool {
++        self.suppress_caption_override.get()
++    }
++
++    /// Returns whether `candidate` is an anchored popup owned (directly or
++    /// through nested submenus) by `owner`.
++    pub(crate) fn is_owned_popup_of(
++        &self,
++        platform: &WindowsPlatformInner,
++        candidate: HWND,
++        owner: HWND,
++    ) -> bool {
++        let mut current = candidate;
++        for _ in 0..16 {
++            let Some(window) = platform.window_from_hwnd(current) else {
++                return false;
++            };
++            let Some(popup_owner) = window.popup_owner() else {
++                return false;
++            };
++            if popup_owner == owner {
++                return true;
++            }
++            current = popup_owner;
++        }
++        false
++    }
++
++    /// Walks the popup owner chain to the top-level non-popup owner window.
++    pub(crate) fn root_popup_owner(
++        &self,
++        platform: &WindowsPlatformInner,
++        popup: HWND,
++    ) -> Option<HWND> {
++        let mut current = popup;
++        let mut last_owner = None;
++        for _ in 0..16 {
++            let window = platform.window_from_hwnd(current)?;
++            let Some(owner) = window.popup_owner() else {
++                return last_owner;
++            };
++            last_owner = Some(owner);
++            current = owner;
++        }
++        last_owner
++    }
++
++    /// Returns whether `owner` currently owns a grabbing anchored popup that is
++    /// being activated or holds active/foreground status.
++    pub(crate) fn has_active_grabbing_popup(
++        &self,
++        platform: &WindowsPlatformInner,
++        owner: HWND,
++    ) -> bool {
++        if let Some(activating) = self.activating_popup.get()
++            && self.is_grabbing_popup_of(platform, activating, owner)
++        {
++            return true;
++        }
++        // SAFETY: `GetActiveWindow` and `GetForegroundWindow` take no pointers.
++        let (active, foreground) = unsafe { (GetActiveWindow(), GetForegroundWindow()) };
++        (!active.0.is_null() && self.is_grabbing_popup_of(platform, active, owner))
++            || (!foreground.0.is_null() && self.is_grabbing_popup_of(platform, foreground, owner))
++    }
++
++    pub(crate) fn is_grabbing_popup_of(
++        &self,
++        platform: &WindowsPlatformInner,
++        candidate: HWND,
++        owner: HWND,
++    ) -> bool {
++        let Some(window) = platform.window_from_hwnd(candidate) else {
++            return false;
++        };
++        !window.destroyed.get()
++            && window.is_grabbing_popup()
++            && self.is_owned_popup_of(platform, candidate, owner)
++    }
++}
++
++/// Per-window metadata for an owned `WindowKind::AnchoredPopup` window.
++pub(crate) struct AnchoredPopupState {
++    pub(crate) owner_hwnd: HWND,
++    pub(crate) grab: bool,
++    /// Registry focus generation captured when this grabbing popup became active.
++    pub(crate) activated_generation: Cell<Option<u64>>,
++    /// Ensures focus is handed back to the owner at most once.
++    pub(crate) focus_returned: Cell<bool>,
++}
++
++impl AnchoredPopupState {
++    pub(crate) fn new(owner_hwnd: HWND, grab: bool) -> Self {
++        Self {
++            owner_hwnd,
++            grab,
++            activated_generation: Cell::new(None),
++            focus_returned: Cell::new(false),
++        }
++    }
++}
++
++/// Converts a logical anchor rectangle in the owner's client coordinates into
++/// physical screen coordinates.
++pub(crate) fn anchor_rect_to_screen(
++    client_origin: POINT,
++    anchor_rect: gpui::Bounds<Pixels>,
++    scale_factor: f32,
++) -> RECT {
++    let left = client_origin.x + (anchor_rect.origin.x.as_f32() * scale_factor).round() as i32;
++    let top = client_origin.y + (anchor_rect.origin.y.as_f32() * scale_factor).round() as i32;
++    let width = (anchor_rect.size.width.as_f32() * scale_factor)
++        .round()
++        .max(0.0) as i32;
++    let height = (anchor_rect.size.height.as_f32() * scale_factor)
++        .round()
++        .max(0.0) as i32;
++    RECT {
++        left,
++        top,
++        right: left + width,
++        bottom: top + height,
++    }
++}
++
++/// Resolves the screen rectangle of an anchored popup against `work_area`,
++/// following `xdg_positioner` flip â†’ slide â†’ resize semantics.
++pub(crate) fn resolve_popup_rect(
++    anchor_rect: RECT,
++    popup_size: Size<DevicePixels>,
++    work_area: RECT,
++    options: &PopupOptions,
++    scale_factor: f32,
++) -> RECT {
++    let width = popup_size.width.0.max(1);
++    let height = popup_size.height.0.max(1);
++    let offset_x = (options.offset.x.as_f32() * scale_factor).round() as i32;
++    let offset_y = (options.offset.y.as_f32() * scale_factor).round() as i32;
++
++    let (mut x, mut y) = place_origin(
++        anchor_rect,
++        width,
++        height,
++        options.anchor,
++        options.gravity,
++        offset_x,
++        offset_y,
++    );
++    let mut final_width = width;
++    let mut final_height = height;
++
++    let adj = options.constraint_adjustment;
++
++    if adj.contains(PopupConstraintAdjustment::FLIP_X)
++        && overflows_axis(x, final_width, work_area.left, work_area.right)
++    {
++        let (flipped_x, _) = place_origin(
++            anchor_rect,
++            final_width,
++            final_height,
++            flip_anchor_x(options.anchor),
++            flip_gravity_x(options.gravity),
++            -offset_x,
++            offset_y,
++        );
++        if axis_overflow(flipped_x, final_width, work_area.left, work_area.right)
++            < axis_overflow(x, final_width, work_area.left, work_area.right)
++        {
++            x = flipped_x;
++        }
++    }
++
++    if adj.contains(PopupConstraintAdjustment::FLIP_Y)
++        && overflows_axis(y, final_height, work_area.top, work_area.bottom)
++    {
++        let (_, flipped_y) = place_origin(
++            anchor_rect,
++            final_width,
++            final_height,
++            flip_anchor_y(options.anchor),
++            flip_gravity_y(options.gravity),
++            offset_x,
++            -offset_y,
++        );
++        if axis_overflow(flipped_y, final_height, work_area.top, work_area.bottom)
++            < axis_overflow(y, final_height, work_area.top, work_area.bottom)
++        {
++            y = flipped_y;
++        }
++    }
++
++    if adj.contains(PopupConstraintAdjustment::SLIDE_X)
++        && overflows_axis(x, final_width, work_area.left, work_area.right)
++    {
++        let max_x = (work_area.right - final_width).max(work_area.left);
++        x = x.clamp(work_area.left, max_x);
++    }
++
++    if adj.contains(PopupConstraintAdjustment::SLIDE_Y)
++        && overflows_axis(y, final_height, work_area.top, work_area.bottom)
++    {
++        let max_y = (work_area.bottom - final_height).max(work_area.top);
++        y = y.clamp(work_area.top, max_y);
++    }
++
++    if adj.contains(PopupConstraintAdjustment::RESIZE_X)
++        && overflows_axis(x, final_width, work_area.left, work_area.right)
++    {
++        let left = x.max(work_area.left);
++        let right = (x + final_width).min(work_area.right);
++        x = left;
++        final_width = (right - left).max(1);
++    }
++
++    if adj.contains(PopupConstraintAdjustment::RESIZE_Y)
++        && overflows_axis(y, final_height, work_area.top, work_area.bottom)
++    {
++        let top = y.max(work_area.top);
++        let bottom = (y + final_height).min(work_area.bottom);
++        y = top;
++        final_height = (bottom - top).max(1);
++    }
++
++    RECT {
++        left: x,
++        top: y,
++        right: x + final_width,
++        bottom: y + final_height,
++    }
++}
++
++fn place_origin(
++    anchor_rect: RECT,
++    width: i32,
++    height: i32,
++    anchor: PopupAnchor,
++    gravity: PopupGravity,
++    offset_x: i32,
++    offset_y: i32,
++) -> (i32, i32) {
++    let ax = match anchor {
++        PopupAnchor::Left | PopupAnchor::TopLeft | PopupAnchor::BottomLeft => anchor_rect.left,
++        PopupAnchor::Right | PopupAnchor::TopRight | PopupAnchor::BottomRight => anchor_rect.right,
++        PopupAnchor::Center | PopupAnchor::Top | PopupAnchor::Bottom => {
++            anchor_rect.left + (anchor_rect.right - anchor_rect.left) / 2
++        }
++    } + offset_x;
++
++    let ay = match anchor {
++        PopupAnchor::Top | PopupAnchor::TopLeft | PopupAnchor::TopRight => anchor_rect.top,
++        PopupAnchor::Bottom | PopupAnchor::BottomLeft | PopupAnchor::BottomRight => {
++            anchor_rect.bottom
++        }
++        PopupAnchor::Center | PopupAnchor::Left | PopupAnchor::Right => {
++            anchor_rect.top + (anchor_rect.bottom - anchor_rect.top) / 2
++        }
++    } + offset_y;
++
++    let x = match gravity {
++        PopupGravity::Right | PopupGravity::TopRight | PopupGravity::BottomRight => ax,
++        PopupGravity::Left | PopupGravity::TopLeft | PopupGravity::BottomLeft => ax - width,
++        PopupGravity::Center | PopupGravity::Top | PopupGravity::Bottom => ax - width / 2,
++    };
++
++    let y = match gravity {
++        PopupGravity::Bottom | PopupGravity::BottomLeft | PopupGravity::BottomRight => ay,
++        PopupGravity::Top | PopupGravity::TopLeft | PopupGravity::TopRight => ay - height,
++        PopupGravity::Center | PopupGravity::Left | PopupGravity::Right => ay - height / 2,
++    };
++
++    (x, y)
++}
++
++fn overflows_axis(start: i32, size: i32, min: i32, max: i32) -> bool {
++    start < min || start + size > max
++}
++
++fn axis_overflow(start: i32, size: i32, min: i32, max: i32) -> i32 {
++    (min - start).max(0) + (start + size - max).max(0)
++}
++
++fn flip_anchor_x(anchor: PopupAnchor) -> PopupAnchor {
++    match anchor {
++        PopupAnchor::Left => PopupAnchor::Right,
++        PopupAnchor::Right => PopupAnchor::Left,
++        PopupAnchor::TopLeft => PopupAnchor::TopRight,
++        PopupAnchor::TopRight => PopupAnchor::TopLeft,
++        PopupAnchor::BottomLeft => PopupAnchor::BottomRight,
++        PopupAnchor::BottomRight => PopupAnchor::BottomLeft,
++        other => other,
++    }
++}
++
++fn flip_anchor_y(anchor: PopupAnchor) -> PopupAnchor {
++    match anchor {
++        PopupAnchor::Top => PopupAnchor::Bottom,
++        PopupAnchor::Bottom => PopupAnchor::Top,
++        PopupAnchor::TopLeft => PopupAnchor::BottomLeft,
++        PopupAnchor::BottomLeft => PopupAnchor::TopLeft,
++        PopupAnchor::TopRight => PopupAnchor::BottomRight,
++        PopupAnchor::BottomRight => PopupAnchor::TopRight,
++        other => other,
++    }
++}
++
++fn flip_gravity_x(gravity: PopupGravity) -> PopupGravity {
++    match gravity {
++        PopupGravity::Left => PopupGravity::Right,
++        PopupGravity::Right => PopupGravity::Left,
++        PopupGravity::TopLeft => PopupGravity::TopRight,
++        PopupGravity::TopRight => PopupGravity::TopLeft,
++        PopupGravity::BottomLeft => PopupGravity::BottomRight,
++        PopupGravity::BottomRight => PopupGravity::BottomLeft,
++        other => other,
++    }
++}
++
++fn flip_gravity_y(gravity: PopupGravity) -> PopupGravity {
++    match gravity {
++        PopupGravity::Top => PopupGravity::Bottom,
++        PopupGravity::Bottom => PopupGravity::Top,
++        PopupGravity::TopLeft => PopupGravity::BottomLeft,
++        PopupGravity::BottomLeft => PopupGravity::TopLeft,
++        PopupGravity::TopRight => PopupGravity::BottomRight,
++        PopupGravity::BottomRight => PopupGravity::TopRight,
++        other => other,
++    }
++}

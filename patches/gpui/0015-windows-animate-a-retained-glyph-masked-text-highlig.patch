@@ -1,0 +1,686 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:26:08 +0530
+Subject: [PATCH 15/20] windows: animate a retained glyph-masked text highlight
+
+Capture the glyph layer for the mask and run gradient motion on the compositor. Signal the last pass once without requesting animation frames from GPUI.
+---
+ crates/gpui/src/fast/composition.rs           |  55 +++-
+ crates/gpui/src/fast/mod.rs                   |   1 +
+ crates/gpui/src/fast/text_shine.rs            |  61 ++++
+ crates/gpui/src/gpui.rs                       |   1 +
+ crates/gpui/src/platform.rs                   |   7 +
+ .../src/fast/composition.rs                   |  15 +
+ crates/gpui_platform_windows/src/window.rs    |   8 +
+ .../src/fast/composition.rs                   |  18 ++
+ crates/gpui_renderer_d3d11/src/fast/mod.rs    |   1 +
+ .../src/fast/system_composition.rs            |  57 ++++
+ .../src/fast/text_shine.rs                    | 306 ++++++++++++++++++
+ 11 files changed, 529 insertions(+), 1 deletion(-)
+ create mode 100644 crates/gpui/src/fast/text_shine.rs
+ create mode 100644 crates/gpui_renderer_d3d11/src/fast/text_shine.rs
+
+diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
+index dc375887..f857372e 100644
+--- a/crates/gpui/src/fast/composition.rs
++++ b/crates/gpui/src/fast/composition.rs
+@@ -1378,9 +1378,62 @@ impl WindowComposition<'_> {
+     ) -> Result<()> {
+         self.platform_window
+             .update_system_visual(surface, &mut update)?;
++        self.record_system_visual_update();
++        Ok(())
++    }
++
++    /// Starts or refreshes a shine on a dedicated GPUI glyph surface.
++    ///
++    /// Call outside prepaint and paint. The glyph surface supplies the
++    /// muted text and alpha mask. A successful call needs no animation
++    /// frames from GPUI. The caller owns the static-text fallback.
++    pub fn play_text_shine(
++        &self,
++        surface: CompositionSurfaceId,
++        style: crate::CompositorTextShine,
++        restart: bool,
++    ) -> Result<()> {
++        self.apply_text_shine(surface, crate::PlatformTextShine::Play { style, restart })
++    }
++
++    /// Completes the current sweep at its current speed. The receiver resolves
++    /// once, or is canceled by a new sweep, stop, or window teardown.
++    ///
++    /// Restore normal text and stop the visual when the receiver resolves.
++    /// The caller should check that its original load session is still current.
++    pub fn finish_text_shine(
++        &self,
++        surface: CompositionSurfaceId,
++    ) -> Result<futures::channel::oneshot::Receiver<()>> {
++        let (complete, receiver) = futures::channel::oneshot::channel();
++        self.apply_text_shine(
++            surface,
++            crate::PlatformTextShine::Finish(Box::new(move || {
++                // The view may have closed before the final pass completed.
++                let _ = complete.send(());
++            })),
++        )?;
++        Ok(receiver)
++    }
++
++    /// Stops the sweep while keeping its compositor resources reusable.
++    pub fn stop_text_shine(&self, surface: CompositionSurfaceId) -> Result<()> {
++        self.apply_text_shine(surface, crate::PlatformTextShine::Stop)
++    }
++
++    fn apply_text_shine(
++        &self,
++        surface: CompositionSurfaceId,
++        command: crate::PlatformTextShine,
++    ) -> Result<()> {
++        self.platform_window.apply_text_shine(surface, command)?;
++        self.record_system_visual_update();
++        Ok(())
++    }
++
++    fn record_system_visual_update(&self) {
+         let mut state = self.state.borrow_mut();
+         state.system_visual_updates = state.system_visual_updates.wrapping_add(1);
+-        Ok(())
+     }
+ }
+ 
+diff --git a/crates/gpui/src/fast/mod.rs b/crates/gpui/src/fast/mod.rs
+index 7fa955f9..232b612d 100644
+--- a/crates/gpui/src/fast/mod.rs
++++ b/crates/gpui/src/fast/mod.rs
+@@ -52,6 +52,7 @@ pub(crate) mod scene;
+ pub(crate) mod splice;
+ pub(crate) mod stats;
+ pub(crate) mod text;
++pub(crate) mod text_shine;
+ pub(crate) mod text_style;
+ pub(crate) mod tracked_entities;
+ pub(crate) mod truncation;
+diff --git a/crates/gpui/src/fast/text_shine.rs b/crates/gpui/src/fast/text_shine.rs
+new file mode 100644
+index 00000000..c50dadc1
+--- /dev/null
++++ b/crates/gpui/src/fast/text_shine.rs
+@@ -0,0 +1,61 @@
++//! Text shine parameters shared by GPUI's platform implementations.
++
++use std::time::Duration;
++
++use crate::{Bounds, Pixels, Rgba};
++
++/// One stop in the alpha falloff across a text highlight.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct CompositorTextShineStop {
++    /// Normalized position along the gradient.
++    pub position: f32,
++    /// Opacity of the highlight at this position.
++    pub opacity: f32,
++}
++
++/// Parameters of a moving highlight over a dedicated GPUI glyph surface.
++///
++/// Text and field bounds are in window-local logical pixels. Paint the
++/// muted glyphs into the surface, keeping the rest of that surface clear.
++/// The compositor uses the glyph coverage, including its alpha, for the mask.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct CompositorTextShine {
++    /// Clipped bounds of the glyph run.
++    pub text_bounds: Bounds<Pixels>,
++    /// Field bounds that define the highlight's travel and width.
++    pub field_bounds: Bounds<Pixels>,
++    /// Whether travel starts at the field's right edge.
++    pub rtl: bool,
++    /// Normal foreground RGB. The mask supplies alpha.
++    pub foreground: Rgba,
++    /// Overall opacity multiplier for the band.
++    pub band_opacity: f32,
++    /// CSS gradient angle. At 90 degrees the band is upright.
++    pub angle_degrees: f32,
++    /// Start of travel, expressed as a fraction of the field width.
++    pub wave_start: f32,
++    /// End of travel, expressed as a fraction of the field width.
++    pub wave_end: f32,
++    /// Width of the band as a fraction of field width.
++    pub wave_width: f32,
++    /// Full sweep duration, including the current motion scale.
++    pub period: Duration,
++    /// Gradient stops, in increasing positional order.
++    pub stops: &'static [CompositorTextShineStop],
++}
++
++/// One event-driven change to a retained compositor effect.
++#[doc(hidden)]
++pub enum PlatformTextShine {
++    /// Applies the geometry and style, and starts the periodic sweep.
++    Play {
++        /// Gradient and placement.
++        style: CompositorTextShine,
++        /// Start a fresh pass for a new load session.
++        restart: bool,
++    },
++    /// Completes the current pass and reports composition completion once.
++    Finish(Box<dyn FnOnce() + Send>),
++    /// Stops immediately, retaining resources for reuse.
++    Stop,
++}
+diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
+index 812d5ec1..7a4250bd 100644
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -139,6 +139,7 @@ pub use fast::layers::scene::{
+ };
+ #[cfg(any(test, feature = "test-support"))]
+ pub use fast::stats::LayoutStats;
++pub use fast::text_shine::{CompositorTextShine, CompositorTextShineStop, PlatformTextShine};
+ pub use geometry::*;
+ pub use gestures::*;
+ pub use global::*;
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 15b35be9..82ddf48c 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1362,6 +1362,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn swap_chain_presents(&self) -> Option<u64> {
+         None
+     }
++    fn apply_text_shine(
++        &self,
++        _surface: crate::CompositionSurfaceId,
++        _command: crate::PlatformTextShine,
++    ) -> Result<()> {
++        crate::fast::composition::unsupported("compositor text shine")
++    }
+     fn create_native_surface(
+         &self,
+     ) -> Result<Rc<dyn crate::fast::composition::PlatformSurfaceAttachment>> {
+diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
+index 2d5019cb..cb8b4363 100644
+--- a/crates/gpui_platform_windows/src/fast/composition.rs
++++ b/crates/gpui_platform_windows/src/fast/composition.rs
+@@ -77,6 +77,21 @@ pub(crate) fn update_system_visual(
+     update(&visual)
+ }
+ 
++pub(crate) fn apply_text_shine(
++    window: &WindowsWindow,
++    surface: gpui::CompositionSurfaceId,
++    command: gpui::PlatformTextShine,
++) -> Result<()> {
++    anyhow::ensure!(!window.state.fast_teardown.destroyed(), "window has closed");
++    let mut renderer = window.state.renderer.try_borrow_mut()?;
++    gpui_renderer_d3d11::fast::composition::apply_text_shine(
++        &mut renderer,
++        surface,
++        window.state.scale_factor.get(),
++        command,
++    )
++}
++
+ pub(crate) fn swap_chain_presents(window: &WindowsWindow) -> Option<u64> {
+     let renderer = window.state.renderer.try_borrow().ok()?;
+     Some(gpui_renderer_d3d11::fast::composition::swap_chain_presents(
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 224a8d09..8043f3b7 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1400,6 +1400,14 @@ impl PlatformWindow for WindowsWindow {
+         crate::fast::composition::swap_chain_presents(self)
+     }
+ 
++    fn apply_text_shine(
++        &self,
++        surface: gpui::CompositionSurfaceId,
++        command: gpui::PlatformTextShine,
++    ) -> anyhow::Result<()> {
++        crate::fast::composition::apply_text_shine(self, surface, command)
++    }
++
+     fn create_native_surface(&self) -> anyhow::Result<Rc<dyn PlatformSurfaceAttachment>> {
+         crate::fast::composition::create_native_surface(self)
+     }
+diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+index 2f834d60..b5b20558 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+@@ -135,6 +135,24 @@ pub fn swap_chain_presents(renderer: &DirectXRenderer) -> u64 {
+     renderer.swap_chain_presents
+ }
+ 
++/// Starts, completes, or stops a compositor-owned text highlight.
++pub fn apply_text_shine(
++    renderer: &mut DirectXRenderer,
++    surface: CompositionSurfaceId,
++    scale: f32,
++    command: gpui::PlatformTextShine,
++) -> Result<()> {
++    let composition = renderer
++        .system_composition
++        .as_mut()
++        .context("no system compositor")?;
++    let base = renderer
++        .fast_composition
++        .base
++        .context("no GPUI composition surface")?;
++    composition.apply_text_shine(surface, base, scale, command)
++}
++
+ /// Forwarded to by `WindowsWindow::create_native_surface`.
+ pub fn create_native_surface(
+     renderer: &mut DirectXRenderer,
+diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+index 1631defd..0ada54b4 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+@@ -20,6 +20,7 @@ pub(crate) mod partial;
+ pub mod popup_surface;
+ pub(crate) mod rounded_clip;
+ pub(crate) mod system_composition;
++pub(crate) mod text_shine;
+ 
+ /// The D3D11 device of a session, for the window side's device-removal wake
+ /// (`gpui_windows::fast::frame_schedule`).
+diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+index 561ef3f1..959bd21f 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+@@ -18,6 +18,8 @@ use windows::{
+ };
+ use windows_numerics::{Vector2, Vector3};
+ 
++use super::text_shine::TextShine;
++
+ /// The window owns this tree on its UI thread. An application never owns the
+ /// target or needs to keep WinRT animation objects alive beyond window close.
+ pub(crate) struct SystemComposition {
+@@ -34,6 +36,9 @@ struct Layer {
+     content: ContainerVisual,
+     nested: ContainerVisual,
+     brush: CompositionSurfaceBrush,
++    glyphs: SpriteVisual,
++    text_shine: Option<TextShine>,
++    text_shine_failed: bool,
+ }
+ 
+ impl SystemComposition {
+@@ -148,6 +153,55 @@ impl SystemComposition {
+                 .context("system compositor layer is missing")
+         }
+     }
++
++    pub(crate) fn apply_text_shine(
++        &mut self,
++        id: CompositionSurfaceId,
++        base: CompositionSurfaceId,
++        scale: f32,
++        command: gpui::PlatformTextShine,
++    ) -> Result<()> {
++        use gpui::PlatformTextShine::{Finish, Play, Stop};
++
++        // The base surface includes unrelated pixels that must not enter the mask.
++        anyhow::ensure!(id != base, "text shine needs a dedicated glyph surface");
++        let layer = self
++            .layers
++            .get_mut(&id)
++            .context("system compositor layer is missing")?;
++        anyhow::ensure!(
++            !layer.text_shine_failed,
++            "text shine is unavailable on this surface"
++        );
++        let result = (|| match command {
++            Play { style, restart } => {
++                let shine = match &mut layer.text_shine {
++                    Some(shine) => shine,
++                    None => layer.text_shine.insert(TextShine::new(
++                        &self.compositor,
++                        &layer.content,
++                        &layer.glyphs,
++                    )?),
++                };
++                shine.play(&self.compositor, style, scale, restart)
++            }
++            Finish(complete) => {
++                if let Some(shine) = layer.text_shine.as_mut() {
++                    shine.finish(&self.compositor, complete)
++                } else {
++                    complete();
++                    Ok(())
++                }
++            }
++            Stop => layer.text_shine.as_mut().map_or(Ok(()), TextShine::stop),
++        })();
++        if let Err(error) = &result {
++            layer.text_shine = None;
++            layer.text_shine_failed = true;
++            log::warn!("system text shine disabled on surface: {error:#}");
++        }
++        result
++    }
+ }
+ 
+ impl Drop for SystemComposition {
+@@ -179,6 +233,9 @@ impl Layer {
+             content,
+             nested,
+             brush,
++            glyphs: sprite,
++            text_shine: None,
++            text_shine_failed: false,
+         };
+         layer.set_swap_chain(compositor, swap_chain)?;
+         Ok(layer)
+diff --git a/crates/gpui_renderer_d3d11/src/fast/text_shine.rs b/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
+new file mode 100644
+index 00000000..fc8d5821
+--- /dev/null
++++ b/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
+@@ -0,0 +1,306 @@
++//! Retained, glyph-masked text highlight on the Windows compositor.
++
++use std::{
++    panic::{AssertUnwindSafe, catch_unwind},
++    sync::Mutex,
++    time::{Duration, Instant},
++};
++
++use anyhow::{Context as _, Result, ensure};
++use gpui::CompositorTextShine;
++use windows::{
++    Foundation::{TimeSpan, TypedEventHandler},
++    UI::{
++        Color,
++        Composition::{
++            AnimationIterationBehavior, AnimationStopBehavior, CompositionBatchTypes,
++            CompositionColorGradientStop, CompositionLinearGradientBrush, CompositionMappingMode,
++            CompositionPropertySet, CompositionScopedBatch, CompositionVisualSurface, Compositor,
++            ContainerVisual, ScalarKeyFrameAnimation, SpriteVisual,
++        },
++    },
++    core::h,
++};
++use windows_numerics::{Vector2, Vector3};
++
++pub(super) struct TextShine {
++    parent: ContainerVisual,
++    visual: SpriteVisual,
++    mask: CompositionVisualSurface,
++    metrics: CompositionPropertySet,
++    gradient: CompositionLinearGradientBrush,
++    stops: Vec<CompositionColorGradientStop>,
++    sweep: ScalarKeyFrameAnimation,
++    last_pass: ScalarKeyFrameAnimation,
++    style: Option<(CompositorTextShine, f32)>,
++    started: Option<Instant>,
++    completion: Option<Completion>,
++}
++
++struct Completion {
++    batch: CompositionScopedBatch,
++    token: i64,
++}
++
++impl Drop for Completion {
++    fn drop(&mut self) {
++        drop(self.batch.RemoveCompleted(self.token));
++    }
++}
++
++impl TextShine {
++    pub(super) fn new(
++        compositor: &Compositor,
++        parent: &ContainerVisual,
++        glyphs: &SpriteVisual,
++    ) -> Result<Self> {
++        // Capture only the backing glyph sprite. Capturing its parent would
++        // include the shine in its own mask.
++        let mask = compositor.CreateVisualSurface()?;
++        mask.SetSourceVisual(glyphs)?;
++        let glyph_alpha = compositor.CreateSurfaceBrushWithSurface(&mask)?;
++        let gradient = compositor.CreateLinearGradientBrush()?;
++        gradient.SetMappingMode(CompositionMappingMode::Absolute)?;
++        let brush = compositor.CreateMaskBrush()?;
++        brush.SetSource(&gradient)?;
++        brush.SetMask(&glyph_alpha)?;
++
++        let metrics = compositor.CreatePropertySet()?;
++        for property in [
++            h!("Progress"),
++            h!("StartX"),
++            h!("TravelX"),
++            h!("BandX"),
++            h!("BandY"),
++            h!("MidY"),
++        ] {
++            metrics.InsertScalar(property, 0.0)?;
++        }
++        for (property, expression) in [
++            (
++                h!("StartPoint"),
++                h!("Vector2(m.StartX + m.TravelX * m.Progress, m.MidY)"),
++            ),
++            (
++                h!("EndPoint"),
++                h!("Vector2(m.StartX + m.TravelX * m.Progress + m.BandX, m.MidY + m.BandY)"),
++            ),
++        ] {
++            let expression = compositor.CreateExpressionAnimationWithExpression(expression)?;
++            expression.SetReferenceParameter(h!("m"), &metrics)?;
++            gradient.StartAnimation(property, &expression)?;
++        }
++
++        let linear = compositor.CreateLinearEasingFunction()?;
++        let sweep = compositor.CreateScalarKeyFrameAnimation()?;
++        sweep.InsertKeyFrameWithEasingFunction(0.0, 0.0, &linear)?;
++        sweep.InsertKeyFrameWithEasingFunction(1.0, 1.0, &linear)?;
++        sweep.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
++        let last_pass = compositor.CreateScalarKeyFrameAnimation()?;
++        last_pass.InsertExpressionKeyFrame(0.0, h!("this.StartingValue"))?;
++        last_pass.InsertKeyFrameWithEasingFunction(1.0, 1.0, &linear)?;
++        last_pass.SetStopBehavior(AnimationStopBehavior::SetToFinalValue)?;
++
++        let visual = compositor.CreateSpriteVisual()?;
++        visual.SetBrush(&brush)?;
++        visual.SetIsVisible(false)?;
++        visual.SetIsHitTestVisible(false)?;
++        parent.Children()?.InsertAtTop(&visual)?;
++        Ok(Self {
++            parent: parent.clone(),
++            visual,
++            mask,
++            metrics,
++            gradient,
++            stops: Vec::new(),
++            sweep,
++            last_pass,
++            style: None,
++            started: None,
++            completion: None,
++        })
++    }
++
++    pub(super) fn play(
++        &mut self,
++        compositor: &Compositor,
++        style: CompositorTextShine,
++        scale: f32,
++        restart: bool,
++    ) -> Result<()> {
++        ensure!(
++            style.period.as_millis() != 0,
++            "text shine requires a positive period"
++        );
++        let duration_changed = self.style.is_none_or(|(old, _)| old.period != style.period);
++        self.configure(compositor, style, scale)?;
++        if self.started.is_some() && self.completion.is_none() && !restart && !duration_changed {
++            return Ok(());
++        }
++        self.stop()?;
++        self.sweep.SetDuration(time_span(style.period)?)?;
++        self.metrics.StartAnimation(h!("Progress"), &self.sweep)?;
++        self.visual.SetIsVisible(true)?;
++        self.started = Some(Instant::now());
++        Ok(())
++    }
++
++    fn configure(
++        &mut self,
++        compositor: &Compositor,
++        style: CompositorTextShine,
++        scale: f32,
++    ) -> Result<()> {
++        if self.style == Some((style, scale)) {
++            return Ok(());
++        }
++        let text = style.text_bounds;
++        let field = style.field_bounds;
++        let x = f32::from(text.origin.x) * scale;
++        let y = f32::from(text.origin.y) * scale;
++        let width = f32::from(text.size.width) * scale;
++        let height = f32::from(text.size.height) * scale;
++        let field_width = f32::from(field.size.width) * scale;
++        let field_left = f32::from(field.origin.x) * scale;
++        let geometry = [x, y, width, height, field_width, field_left];
++        ensure!(
++            geometry.iter().all(|value| value.is_finite())
++                && width > 0.0
++                && height > 0.0
++                && field_width > 0.0,
++            "invalid text shine bounds",
++        );
++        self.visual.SetOffset(Vector3::new(x, y, 0.0))?;
++        self.visual.SetSize(Vector2::new(width, height))?;
++        self.mask.SetSourceOffset(Vector2::new(x, y))?;
++        self.mask.SetSourceSize(Vector2::new(width, height))?;
++
++        let (origin, left, direction) = if style.rtl {
++            (width, field_left + field_width - (x + width), -1.0)
++        } else {
++            (0.0, x - field_left, 1.0)
++        };
++        let angle = style.angle_degrees.to_radians();
++        let dx = angle.sin().max(0.2);
++        let dy = -angle.cos();
++        let band = field_width * style.wave_width;
++        for (name, value) in [
++            (
++                h!("StartX"),
++                origin + direction * (field_width * style.wave_start - left),
++            ),
++            (
++                h!("TravelX"),
++                direction * field_width * (style.wave_end - style.wave_start),
++            ),
++            (h!("BandX"), direction * band * dx * dx),
++            (h!("BandY"), band * dx * dy),
++            (h!("MidY"), height * 0.5),
++        ] {
++            self.metrics.InsertScalar(name, value)?;
++        }
++
++        if self.style.is_none_or(|(old, _)| {
++            old.foreground != style.foreground
++                || old.band_opacity != style.band_opacity
++                || old.stops != style.stops
++        }) {
++            let collection = self.gradient.ColorStops()?;
++            if self.stops.len() != style.stops.len() {
++                collection.Clear()?;
++                self.stops.clear();
++                for _ in style.stops {
++                    let stop = compositor.CreateColorGradientStop()?;
++                    collection.Append(&stop)?;
++                    self.stops.push(stop);
++                }
++            }
++            for (native, stop) in self.stops.iter().zip(style.stops) {
++                let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
++                native.SetOffset(stop.position)?;
++                // The glyph mask already carries the opacity from the muted ink.
++                native.SetColor(Color {
++                    A: channel(stop.opacity * style.band_opacity),
++                    R: channel(style.foreground.r),
++                    G: channel(style.foreground.g),
++                    B: channel(style.foreground.b),
++                })?;
++            }
++        }
++        self.style = Some((style, scale));
++        Ok(())
++    }
++
++    pub(super) fn finish(
++        &mut self,
++        compositor: &Compositor,
++        complete: Box<dyn FnOnce() + Send>,
++    ) -> Result<()> {
++        let Some(started) = self.started else {
++            complete();
++            return Ok(());
++        };
++        if self.completion.is_some() {
++            return Ok(());
++        }
++        let (style, _) = self.style.context("text shine has no style")?;
++        let period_ms = style.period.as_secs_f32() * 1000.0;
++        let elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
++        let remaining_ms = (period_ms - elapsed_ms % period_ms).max(1.0);
++        self.last_pass
++            .SetDuration(time_span(Duration::from_millis(remaining_ms as u64))?)?;
++
++        let batch = compositor.CreateScopedBatch(CompositionBatchTypes::Animation)?;
++        let complete = Mutex::new(Some(complete));
++        let handler = TypedEventHandler::new(move |_, _| {
++            let callback = complete
++                .lock()
++                .ok()
++                .and_then(|mut callback| callback.take());
++            if let Some(callback) = callback {
++                drop(catch_unwind(AssertUnwindSafe(callback)));
++            }
++            Ok(())
++        });
++        let started = (|| {
++            let token = batch.Completed(&handler)?;
++            let completion = Completion {
++                batch: batch.clone(),
++                token,
++            };
++            self.metrics
++                .StartAnimation(h!("Progress"), &self.last_pass)?;
++            Ok::<_, anyhow::Error>(completion)
++        })();
++        let ended = batch.End();
++        self.completion = Some(started?);
++        ended?;
++        Ok(())
++    }
++
++    pub(super) fn stop(&mut self) -> Result<()> {
++        self.completion = None;
++        self.started = None;
++        let stopped = self.metrics.StopAnimation(h!("Progress"));
++        self.visual.SetIsVisible(false)?;
++        stopped?;
++        Ok(())
++    }
++}
++
++impl Drop for TextShine {
++    fn drop(&mut self) {
++        drop(self.stop());
++        drop(
++            self.parent
++                .Children()
++                .and_then(|children| children.Remove(&self.visual)),
++        );
++    }
++}
++
++fn time_span(duration: Duration) -> Result<TimeSpan> {
++    // Native chrome truncates motion durations to whole milliseconds.
++    let ticks = i64::try_from(duration.as_millis().saturating_mul(10_000))?;
++    Ok(TimeSpan { Duration: ticks })
++}

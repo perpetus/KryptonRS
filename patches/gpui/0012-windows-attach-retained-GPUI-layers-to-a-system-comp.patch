@@ -1,0 +1,841 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:06:20 +0530
+Subject: [PATCH 12/20] windows: attach retained GPUI layers to a system
+ compositor target
+
+Keep the existing swap chains and composition surface order, and expose updates that do not redraw the GPUI scene. Preserve the legacy presentation path when system composition is unavailable.
+---
+ crates/gpui/src/fast/composition.rs           |  74 +++++++
+ crates/gpui/src/gpui.rs                       |   4 +-
+ crates/gpui/src/platform.rs                   |  13 ++
+ crates/gpui/src/window.rs                     |   3 +
+ .../src/fast/composition.rs                   |  56 ++++-
+ crates/gpui_platform_windows/src/window.rs    |  20 ++
+ crates/gpui_renderer_d3d11/Cargo.toml         |   4 +
+ .../src/directx_renderer.rs                   | 103 +++++++++-
+ .../src/fast/composition.rs                   |  83 +++++++-
+ crates/gpui_renderer_d3d11/src/fast/mod.rs    |   3 +-
+ .../src/fast/system_composition.rs            | 194 ++++++++++++++++++
+ 11 files changed, 549 insertions(+), 8 deletions(-)
+ create mode 100644 crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+
+diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
+index 0aab8f32..dc375887 100644
+--- a/crates/gpui/src/fast/composition.rs
++++ b/crates/gpui/src/fast/composition.rs
+@@ -765,6 +765,7 @@ pub(crate) struct WindowCompositionState {
+     /// How many times a platform surface was placed while the window
+     /// prepainted. See [`surfaces_placed`].
+     placements: Rc<Cell<u64>>,
++    system_visual_updates: u64,
+     /// Whether [`Window::enable_window_composition`] was called; the window
+     /// presents through its composition only while it also
+     /// [`splits`](Self::splits).
+@@ -811,6 +812,7 @@ impl Default for WindowCompositionHandle {
+             geometry_dirty: Rc::new(Cell::new(false)),
+             prepainting: Rc::new(Cell::new(None)),
+             placements: Rc::new(Cell::new(0)),
++            system_visual_updates: 0,
+             enabled: false,
+             input_order: Vec::new(),
+             visible: FxHashMap::default(),
+@@ -1254,6 +1256,46 @@ fn surface_handle(
+ }
+ 
+ impl Window {
++    /// Requests retained system compositor layers before the window's first draw.
++    ///
++    /// The Windows UI thread must already have a system dispatcher queue.
++    /// A failed request leaves the normal presentation path available for
++    /// the caller's demand-driven fallback.
++    pub fn enable_system_composition(&self) -> Result<WindowComposition<'_>> {
++        anyhow::ensure!(
++            self.compositor_scene_builds == 0,
++            "enable system composition before drawing"
++        );
++        self.platform_window.enable_system_composition()?;
++        self.enable_window_composition()
++    }
++
++    /// Samples cumulative rendering and retained-animation work for this window.
++    ///
++    /// Successful compositor updates are application submissions. They do not
++    /// count GPU compositor samples, and do not request a GPUI frame.
++    pub fn compositor_frame_counters(&self) -> CompositorFrameCounters {
++        CompositorFrameCounters {
++            scene_builds: self.compositor_scene_builds,
++            swap_chain_presents: self.platform_window.swap_chain_presents(),
++            system_visual_updates: self.fast_composition.0.borrow().system_visual_updates,
++        }
++    }
++
++    /// Returns the controller of an already-enabled composition tree.
++    ///
++    /// This leaves the surface order intact when submitting an animation or
++    /// updating a retained visual between frames.
++    pub fn window_composition(&self) -> Option<WindowComposition<'_>> {
++        if !self.fast_composition.0.borrow().enabled {
++            return None;
++        }
++        Some(WindowComposition {
++            platform_window: self.platform_window.as_ref(),
++            state: self.fast_composition.0.clone(),
++        })
++    }
++
+     /// Enables native window composition and returns its controller.
+     ///
+     /// GPUI's root scene is rendered below surfaces created by the controller,
+@@ -1310,6 +1352,38 @@ impl Window {
+     }
+ }
+ 
++/// Cumulative draw and presentation counters for a window.
++#[derive(Clone, Copy, Debug, Default)]
++pub struct CompositorFrameCounters {
++    /// Complete GPUI scene builds, including those which reuse retained views.
++    pub scene_builds: u64,
++    /// Successful base and overlay swap-chain submissions, if instrumented.
++    pub swap_chain_presents: Option<u64>,
++    /// Successful changes submitted through [`WindowComposition::update_system_visual`].
++    pub system_visual_updates: u64,
++}
++
++impl WindowComposition<'_> {
++    /// Updates the platform visual of a retained GPUI surface on the UI thread.
++    ///
++    /// The Windows value is a `windows::core::IUnknown` for the content's
++    /// `ContainerVisual`. The callback may attach visuals or start keyframe
++    /// animations without invalidating the GPUI scene. Use it outside
++    /// prepaint and paint, and drop effect objects before the window closes.
++    /// The visual itself does not transform GPUI's input coordinates.
++    pub fn update_system_visual(
++        &self,
++        surface: CompositionSurfaceId,
++        mut update: impl FnMut(&dyn Any) -> Result<()>,
++    ) -> Result<()> {
++        self.platform_window
++            .update_system_visual(surface, &mut update)?;
++        let mut state = self.state.borrow_mut();
++        state.system_visual_updates = state.system_visual_updates.wrapping_add(1);
++        Ok(())
++    }
++}
++
+ fn switch_surface(window: &mut Window, surface: CompositionSurfaceId) {
+     let scene_len = window.next_frame.scene.len();
+     window
+diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
+index 68bed09e..812d5ec1 100644
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -127,8 +127,8 @@ pub use fast::app_borrow::app_is_borrowed;
+ pub use fast::beyond_window::{AnchoredPlacement, PlatformPopupHost, PopupFrame};
+ pub use fast::composition::{
+     ComposedScene, ComposedSceneLayer, CompositionSurfaceId, CompositionSurfaceKind,
+-    PlatformCompositionSurface, PlatformCompositionSurfaceContent, PlatformSurfaceAttachment,
+-    WindowComposition, WindowCompositionSurface,
++    CompositorFrameCounters, PlatformCompositionSurface, PlatformCompositionSurfaceContent,
++    PlatformSurfaceAttachment, WindowComposition, WindowCompositionSurface,
+ };
+ pub use fast::dynamic_textures::{
+     DynamicTexture, DynamicTextureId, DynamicTexturePlatform, set_dynamic_texture_platform,
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 76a04642..84029ca2 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1338,6 +1338,19 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn enable_window_composition(&self) -> Result<()> {
+         crate::fast::composition::unsupported("window composition")
+     }
++    fn enable_system_composition(&self) -> Result<()> {
++        crate::fast::composition::unsupported("system compositor")
++    }
++    fn update_system_visual(
++        &self,
++        _surface: crate::CompositionSurfaceId,
++        _update: &mut dyn FnMut(&dyn std::any::Any) -> Result<()>,
++    ) -> Result<()> {
++        crate::fast::composition::unsupported("system compositor visual")
++    }
++    fn swap_chain_presents(&self) -> Option<u64> {
++        None
++    }
+     fn create_native_surface(
+         &self,
+     ) -> Result<Rc<dyn crate::fast::composition::PlatformSurfaceAttachment>> {
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index e80cfd70..e9445e1b 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1593,6 +1593,7 @@ pub struct Window {
+     pub(crate) fast_glyph_transformation: crate::fast::glyph_transform::GlyphTransformation,
+     pub(crate) fast_layers: crate::fast::layers::WindowLayers,
+     pub(crate) fast_composition: crate::fast::composition::WindowCompositionHandle,
++    pub(crate) compositor_scene_builds: u64,
+     pub(crate) fast_popups: crate::fast::beyond_window::WindowPopups,
+     pub(crate) rendered_entity_stack: Vec<EntityId>,
+     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
+@@ -2836,6 +2837,7 @@ impl Window {
+             fast_glyph_transformation: crate::fast::glyph_transform::GlyphTransformation::default(),
+             fast_layers: crate::fast::layers::WindowLayers::default(),
+             fast_composition: crate::fast::composition::WindowCompositionHandle::default(),
++            compositor_scene_builds: 0,
+             fast_popups: Default::default(),
+             rendered_entity_stack: Vec::new(),
+             element_offset_stack: Vec::new(),
+@@ -4348,6 +4350,7 @@ impl Window {
+     /// the contents of the new [`Scene`], use [`Self::present`].
+     #[profiling::function]
+     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
++        self.compositor_scene_builds = self.compositor_scene_builds.wrapping_add(1);
+         // Drain every draw in profiler builds so a previous frame's
+         // first-invalidation timestamp can't be attributed to this one.
+         #[cfg(feature = "profiler")]
+diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
+index 3a612b01..2d5019cb 100644
+--- a/crates/gpui_platform_windows/src/fast/composition.rs
++++ b/crates/gpui_platform_windows/src/fast/composition.rs
+@@ -1,12 +1,39 @@
+ //! The window side of window composition: forwards `WindowsWindow`'s composition calls to
+ //! `gpui_renderer_d3d11::fast::composition`, which owns the swap chains and visuals.
+ 
+-use std::rc::Rc;
++use std::{ffi::OsStr, rc::Rc, sync::OnceLock};
+ 
+ use anyhow::Result;
+ use gpui::{ComposedScene, PlatformCompositionSurface, PlatformSurfaceAttachment};
++use windows::{
++    Win32::System::Diagnostics::Debug::OutputDebugStringW,
++    core::{HSTRING, PCWSTR},
++};
+ 
+ use crate::WindowsWindow;
++use crate::graphics::GraphicsRenderer;
++
++/// Before a topmost owned popup draws, optionally verify its system compositor
++/// target above the application's backdrop. The ordinary path stays enabled
++/// if the system queue or the target is unavailable.
++pub(crate) fn probe_system_composition(renderer: &mut GraphicsRenderer) {
++    static ENABLED: OnceLock<bool> = OnceLock::new();
++    if !*ENABLED.get_or_init(|| {
++        std::env::var_os("GPUI_SYSTEM_COMPOSITION_PROBE").as_deref() == Some(OsStr::new("1"))
++    }) {
++        return;
++    }
++    let result = gpui_renderer_d3d11::fast::composition::enable_system_composition(renderer);
++    let message = match result {
++        Ok(()) => HSTRING::from("gpui: topmost popup compositor probe: system target active\n"),
++        Err(error) => HSTRING::from(format!(
++            "gpui: topmost popup compositor probe: legacy fallback ({error:#})\n"
++        )),
++    };
++    // The explicit probe also reports to an attached debugger in host
++    // processes that have no Rust log subscriber.
++    unsafe { OutputDebugStringW(PCWSTR(message.as_ptr())) };
++}
+ 
+ /// Forwarded to by `WindowsWindow::draw_composed`.
+ pub(crate) fn draw_composed(window: &WindowsWindow, scene: ComposedScene<'_>) {
+@@ -30,6 +57,33 @@ pub(crate) fn enable_window_composition(window: &WindowsWindow) -> Result<()> {
+     )
+ }
+ 
++pub(crate) fn enable_system_composition(window: &WindowsWindow) -> Result<()> {
++    anyhow::ensure!(!window.state.fast_teardown.destroyed(), "window has closed");
++    gpui_renderer_d3d11::fast::composition::enable_system_composition(
++        &mut window.state.renderer.borrow_mut(),
++    )
++}
++
++pub(crate) fn update_system_visual(
++    window: &WindowsWindow,
++    surface: gpui::CompositionSurfaceId,
++    update: &mut dyn FnMut(&dyn std::any::Any) -> Result<()>,
++) -> Result<()> {
++    anyhow::ensure!(!window.state.fast_teardown.destroyed(), "window has closed");
++    let visual = {
++        let renderer = window.state.renderer.try_borrow()?;
++        gpui_renderer_d3d11::fast::composition::system_visual(&renderer, surface)?
++    };
++    update(&visual)
++}
++
++pub(crate) fn swap_chain_presents(window: &WindowsWindow) -> Option<u64> {
++    let renderer = window.state.renderer.try_borrow().ok()?;
++    Some(gpui_renderer_d3d11::fast::composition::swap_chain_presents(
++        &renderer,
++    ))
++}
++
+ /// Forwarded to by `WindowsWindow::create_native_surface`.
+ pub(crate) fn create_native_surface(
+     window: &WindowsWindow,
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 5b7cd1c0..224a8d09 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -320,6 +320,10 @@ impl WindowsWindowInner {
+             context.border_offset.clone(),
+         )?;
+ 
++        if context.topmost_direct_composition && context.anchored_popup.is_some() {
++            crate::fast::composition::probe_system_composition(&mut state.renderer.borrow_mut());
++        }
++
+         Ok(Rc::new(Self {
+             hwnd,
+             platform: context.platform.clone(),
+@@ -1380,6 +1384,22 @@ impl PlatformWindow for WindowsWindow {
+         crate::fast::composition::enable_window_composition(self)
+     }
+ 
++    fn enable_system_composition(&self) -> anyhow::Result<()> {
++        crate::fast::composition::enable_system_composition(self)
++    }
++
++    fn update_system_visual(
++        &self,
++        surface: gpui::CompositionSurfaceId,
++        update: &mut dyn FnMut(&dyn std::any::Any) -> anyhow::Result<()>,
++    ) -> anyhow::Result<()> {
++        crate::fast::composition::update_system_visual(self, surface, update)
++    }
++
++    fn swap_chain_presents(&self) -> Option<u64> {
++        crate::fast::composition::swap_chain_presents(self)
++    }
++
+     fn create_native_surface(&self) -> anyhow::Result<Rc<dyn PlatformSurfaceAttachment>> {
+         crate::fast::composition::create_native_surface(self)
+     }
+diff --git a/crates/gpui_renderer_d3d11/Cargo.toml b/crates/gpui_renderer_d3d11/Cargo.toml
+index 730e2f1e..611a2882 100644
+--- a/crates/gpui_renderer_d3d11/Cargo.toml
++++ b/crates/gpui_renderer_d3d11/Cargo.toml
+@@ -31,11 +31,15 @@ itertools.workspace = true
+ log.workspace = true
+ parking_lot.workspace = true
+ windows-core.workspace = true
++windows-numerics = "0.3"
+ windows = { workspace = true, features = [
++    "System",
++    "UI_Composition_Desktop",
+     "Win32_Graphics_Direct3D",
+     "Win32_Graphics_Direct3D11",
+     "Win32_Graphics_DirectComposition",
+     "Win32_Graphics_Dxgi_Common",
++    "Win32_System_WinRT_Composition",
+ ] }
+ 
+ [target.'cfg(target_os = "windows")'.build-dependencies]
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index 96e5ed1a..427beb4b 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -104,6 +104,9 @@ pub struct D3D11Renderer {
+     pub(crate) globals: DirectXGlobalElements,
+     pub(crate) pipelines: DirectXRenderPipelines,
+     pub(crate) direct_composition: Option<DirectComposition>,
++    pub(crate) system_composition: Option<crate::fast::system_composition::SystemComposition>,
++    pub(crate) system_composition_requested: bool,
++    pub(crate) swap_chain_presents: u64,
+     pub(crate) font_rendering_params: FontRenderingParams,
+     pub(crate) invalidate_devices: Arc<AtomicBool>,
+ 
+@@ -288,6 +291,9 @@ impl D3D11Renderer {
+             globals,
+             pipelines,
+             direct_composition,
++            system_composition: None,
++            system_composition_requested: false,
++            swap_chain_presents: 0,
+             font_rendering_params,
+             invalidate_devices,
+             width: 1,
+@@ -410,12 +416,15 @@ impl D3D11Renderer {
+             .as_ref()
+             .context("offscreen renderers have no swap chain to present")?;
+         let result = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
++        if result.is_ok() {
++            self.swap_chain_presents = self.swap_chain_presents.wrapping_add(1);
++        }
+         #[allow(
+             irrefutable_let_patterns,
+             reason = "fast: one variant without headless-renderer"
+         )]
+         if let RenderTargetKind::Window { hwnd, .. } = self.target {
+-            crate::fast::on_present(hwnd, self.direct_composition.is_some(), result.0);
++            crate::fast::on_present(hwnd, crate::fast::composes(self), result.0);
+         }
+         result.ok().context("Presenting swap chain failed")
+     }
+@@ -471,7 +480,24 @@ impl D3D11Renderer {
+         let pipelines = DirectXRenderPipelines::new(&devices.device)
+             .context("Creating DirectXRenderPipelines")?;
+ 
+-        let direct_composition = create_direct_composition(&devices, &resources, target)?;
++        if let Some(composition) = self.system_composition.as_ref() {
++            let rebound = resources
++                .swap_chain
++                .as_ref()
++                .context("system compositor needs a swap chain")
++                .and_then(|swap_chain| composition.set_base_swap_chain(swap_chain));
++            if let Err(error) = rebound {
++                log::warn!(
++                    "system compositor recovery failed, using legacy presentation: {error:#}"
++                );
++                self.system_composition.take();
++            }
++        }
++        let direct_composition = if self.system_composition.is_some() {
++            None
++        } else {
++            create_direct_composition(&devices, &resources, target)?
++        };
+ 
+         self.atlas
+             .handle_device_lost(&devices.device, &devices.device_context);
+@@ -487,7 +513,19 @@ impl D3D11Renderer {
+         self.globals = globals;
+         self.pipelines = pipelines;
+         self.direct_composition = direct_composition;
+-        crate::fast::composition::recreate(self)?;
++        if let Err(error) = crate::fast::composition::recreate(self) {
++            if self.system_composition.take().is_none() {
++                return Err(error);
++            }
++            log::warn!(
++                "system compositor layers could not be recovered, using legacy presentation: {error:#}"
++            );
++            let devices = self.devices.as_ref().context("devices missing")?;
++            let resources = self.resources.as_ref().context("resources missing")?;
++            self.direct_composition = create_direct_composition(devices, resources, self.target)?;
++            crate::fast::composition::release(self);
++            crate::fast::composition::recreate(self)?;
++        }
+         self.skip_draws = true;
+         Ok(())
+     }
+@@ -509,6 +547,65 @@ impl D3D11Renderer {
+         self.present()
+     }
+ 
++    pub(crate) fn request_system_composition(&mut self) -> Result<()> {
++        if self.system_composition.is_some() {
++            return Ok(());
++        }
++        anyhow::ensure!(
++            !self.system_composition_requested,
++            "system compositor unavailable"
++        );
++        let RenderTargetKind::Window {
++            hwnd,
++            disable_direct_composition: false,
++            topmost_direct_composition,
++        } = self.target
++        else {
++            anyhow::bail!("system compositor requires a composition-backed window");
++        };
++        anyhow::ensure!(
++            self.fast_composition.can_change_backend(),
++            "composition surfaces already registered"
++        );
++        anyhow::ensure!(
++            self.swap_chain_presents == 0,
++            "request the system compositor before the first frame"
++        );
++        let devices = self.devices.as_ref().context("devices missing")?;
++        let resources = self.resources.as_ref().context("resources missing")?;
++        let swap_chain = resources
++            .swap_chain
++            .as_ref()
++            .context("swap chain missing")?;
++        self.system_composition_requested = true;
++        let prepared = crate::fast::system_composition::SystemComposition::prepare();
++        let result = prepared.and_then(|compositor| {
++            // An HWND has only one target in each z-order slot. Move the
++            // same swap chain to the system target in the same slot.
++            self.direct_composition.take();
++            crate::fast::system_composition::SystemComposition::new(
++                compositor,
++                hwnd,
++                topmost_direct_composition,
++                swap_chain,
++            )
++        });
++        match result {
++            Ok(composition) => {
++                self.system_composition = Some(composition);
++                Ok(())
++            }
++            Err(error) => {
++                log::warn!("system compositor unavailable, using legacy presentation: {error:#}");
++                if self.direct_composition.is_none() {
++                    self.direct_composition =
++                        create_direct_composition(devices, resources, self.target)?;
++                }
++                Err(error)
++            }
++        }
++    }
++
+     /// Clear the render target to `clear_color` and encode every
+     /// primitive batch of `scene` into it, without presenting. Shared by
+     /// [`draw`](Self::draw) (which then presents) and
+diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+index 9eafb521..2f834d60 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+@@ -109,6 +109,32 @@ pub fn enable_window_composition(renderer: &DirectXRenderer) -> Result<()> {
+     ensure_enabled(renderer)
+ }
+ 
++/// Selects system compositor visuals for this window before its first frame.
++pub fn enable_system_composition(renderer: &mut DirectXRenderer) -> Result<()> {
++    renderer.request_system_composition()
++}
++
++/// Returns the system visual for a retained GPUI surface.
++pub fn system_visual(
++    renderer: &DirectXRenderer,
++    surface: CompositionSurfaceId,
++) -> Result<IUnknown> {
++    let composition = renderer
++        .system_composition
++        .as_ref()
++        .context("no system compositor")?;
++    let base = renderer
++        .fast_composition
++        .base
++        .context("no GPUI composition surface")?;
++    composition.layer_context(surface, base)
++}
++
++/// Returns successful swap-chain submissions for the window's GPUI surfaces.
++pub fn swap_chain_presents(renderer: &DirectXRenderer) -> u64 {
++    renderer.swap_chain_presents
++}
++
+ /// Forwarded to by `WindowsWindow::create_native_surface`.
+ pub fn create_native_surface(
+     renderer: &mut DirectXRenderer,
+@@ -146,6 +172,13 @@ pub(crate) fn release(renderer: &mut DirectXRenderer) {
+ /// recreated the devices and DirectComposition: rebuilds the composition on
+ /// them.
+ pub(crate) fn recreate(renderer: &mut DirectXRenderer) -> Result<()> {
++    if renderer.system_composition.is_some() {
++        let surfaces = renderer.fast_composition.surfaces.clone();
++        if let Some(base) = renderer.fast_composition.base {
++            set_system_order(renderer, &surfaces, base)?;
++        }
++        return Ok(());
++    }
+     let DirectXRenderer {
+         devices,
+         direct_composition,
+@@ -219,12 +252,15 @@ pub(crate) fn resize(renderer: &mut DirectXRenderer) -> Result<()> {
+     for resources in renderer.fast_composition.overlays.values_mut() {
+         resources.resize(devices, renderer.width, renderer.height)?;
+     }
++    if let Some(composition) = renderer.system_composition.as_ref() {
++        composition.resize(renderer.width, renderer.height)?;
++    }
+     Ok(())
+ }
+ 
+ fn ensure_enabled(renderer: &DirectXRenderer) -> Result<()> {
+     anyhow::ensure!(
+-        renderer.direct_composition.is_some(),
++        crate::fast::composes(renderer),
+         "DirectComposition is disabled"
+     );
+     Ok(())
+@@ -276,6 +312,7 @@ fn draw(
+         unsafe { resources.swap_chain.Present(0, DXGI_PRESENT(0)) }
+             .ok()
+             .context("presenting GPUI composition swap chain")?;
++        renderer.swap_chain_presents = renderer.swap_chain_presents.wrapping_add(1);
+     }
+     Ok(())
+ }
+@@ -307,6 +344,9 @@ fn set_order(
+             | PlatformCompositionSurfaceContent::ExternalGpu(_) => None,
+         })
+         .context("composition has no GPUI base surface")?;
++    if renderer.system_composition.is_some() {
++        return set_system_order(renderer, surfaces, base);
++    }
+     let DirectXRenderer {
+         devices,
+         direct_composition,
+@@ -369,6 +409,47 @@ fn set_order(
+     Ok(())
+ }
+ 
++fn set_system_order(
++    renderer: &mut DirectXRenderer,
++    surfaces: &[PlatformCompositionSurface],
++    base: CompositionSurfaceId,
++) -> Result<()> {
++    anyhow::ensure!(
++        surfaces
++            .iter()
++            .all(|surface| matches!(surface.content, PlatformCompositionSurfaceContent::Gpui)),
++        "legacy composition portals cannot share a system compositor tree",
++    );
++    let composition = renderer
++        .system_composition
++        .as_mut()
++        .context("no system compositor")?;
++    let devices = renderer.devices.as_ref().context("devices missing")?;
++    let state = &mut renderer.fast_composition;
++    for surface in surfaces {
++        if surface.id == base || state.overlays.contains_key(&surface.id) {
++            continue;
++        }
++        let resources = OverlayResources::new(devices, renderer.width, renderer.height)?;
++        composition.set_overlay_swap_chain(surface.id, &resources.swap_chain)?;
++        state.overlays.insert(surface.id, resources);
++    }
++    composition.set_order(surfaces, base)?;
++    state
++        .overlays
++        .retain(|id, _| *id != base && surfaces.iter().any(|surface| surface.id == *id));
++    state.base = Some(base);
++    state.surfaces.clear();
++    state.surfaces.extend_from_slice(surfaces);
++    Ok(())
++}
++
++impl DirectXComposition {
++    pub(crate) fn can_change_backend(&self) -> bool {
++        self.base.is_none() && self.native_surfaces.is_empty()
++    }
++}
++
+ impl VisualTree {
+     fn new(composition: &DirectComposition) -> Result<Self> {
+         Ok(Self {
+diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+index 55b94c50..1631defd 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+@@ -19,6 +19,7 @@ pub(crate) mod opaque_tiles;
+ pub(crate) mod partial;
+ pub mod popup_surface;
+ pub(crate) mod rounded_clip;
++pub(crate) mod system_composition;
+ 
+ /// The D3D11 device of a session, for the window side's device-removal wake
+ /// (`gpui_windows::fast::frame_schedule`).
+@@ -33,7 +34,7 @@ pub fn release_tiles(renderer: &mut crate::D3D11Renderer) {
+ 
+ /// Whether the renderer presents through DirectComposition, which popup surfaces need.
+ pub fn composes(renderer: &crate::D3D11Renderer) -> bool {
+-    renderer.direct_composition.is_some()
++    renderer.direct_composition.is_some() || renderer.system_composition.is_some()
+ }
+ 
+ /// The present trace `gpui_windows`' native tests install; `None` outside of them.
+diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+new file mode 100644
+index 00000000..561ef3f1
+--- /dev/null
++++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+@@ -0,0 +1,194 @@
++//! System compositor visuals for GPUI's retained composition surfaces.
++
++use anyhow::{Context as _, Result};
++use gpui::{CompositionSurfaceId, PlatformCompositionSurface};
++use gpui_util::collections::FxHashMap;
++use windows::{
++    System::DispatcherQueue,
++    UI::Composition::{
++        CompositionSurfaceBrush, Compositor, ContainerVisual, Desktop::DesktopWindowTarget,
++        SpriteVisual, Visual,
++    },
++    Win32::{
++        Foundation::HWND,
++        Graphics::Dxgi::IDXGISwapChain1,
++        System::WinRT::Composition::{ICompositorDesktopInterop, ICompositorInterop},
++    },
++    core::{IUnknown, Interface as _},
++};
++use windows_numerics::{Vector2, Vector3};
++
++/// The window owns this tree on its UI thread. An application never owns the
++/// target or needs to keep WinRT animation objects alive beyond window close.
++pub(crate) struct SystemComposition {
++    target: DesktopWindowTarget,
++    root: ContainerVisual,
++    base: Layer,
++    layers: FxHashMap<CompositionSurfaceId, Layer>,
++    compositor: Compositor,
++}
++
++struct Layer {
++    /// Parent-relative placement, separate from any animation on `content`.
++    placement: ContainerVisual,
++    content: ContainerVisual,
++    nested: ContainerVisual,
++    brush: CompositionSurfaceBrush,
++}
++
++impl SystemComposition {
++    pub(crate) fn prepare() -> Result<Compositor> {
++        // An attached application owns the thread and queue. Creating a
++        // second controller would give GPUI the wrong shutdown authority.
++        DispatcherQueue::GetForCurrentThread()
++            .context("UI thread has no system dispatcher queue")?;
++        Ok(Compositor::new()?)
++    }
++
++    pub(crate) fn new(
++        compositor: Compositor,
++        hwnd: HWND,
++        topmost: bool,
++        swap_chain: &IDXGISwapChain1,
++    ) -> Result<Self> {
++        let root = compositor.CreateContainerVisual()?;
++        let base = Layer::new(&compositor, swap_chain)?;
++        root.Children()?.InsertAtTop(&base.placement)?;
++        let interop = compositor.cast::<ICompositorDesktopInterop>()?;
++        // The HWND belongs to this UI thread, and its DComp target for this
++        // topmost slot has already been dropped.
++        let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, topmost) }?;
++        target.SetRoot(&root)?;
++        let composition = Self {
++            target,
++            root,
++            base,
++            layers: FxHashMap::default(),
++            compositor,
++        };
++        composition.size_to_swap_chain(swap_chain)?;
++        Ok(composition)
++    }
++
++    pub(crate) fn resize(&self, width: u32, height: u32) -> Result<()> {
++        self.root
++            .SetSize(Vector2::new(width as f32, height as f32))?;
++        Ok(())
++    }
++
++    pub(crate) fn set_base_swap_chain(&self, swap_chain: &IDXGISwapChain1) -> Result<()> {
++        self.base.set_swap_chain(&self.compositor, swap_chain)?;
++        self.size_to_swap_chain(swap_chain)
++    }
++
++    fn size_to_swap_chain(&self, swap_chain: &IDXGISwapChain1) -> Result<()> {
++        // Visual placement and the backing swap chain both use device pixels.
++        let size = unsafe { swap_chain.GetDesc1() }?;
++        self.resize(size.Width, size.Height)
++    }
++
++    pub(crate) fn set_overlay_swap_chain(
++        &mut self,
++        id: CompositionSurfaceId,
++        swap_chain: &IDXGISwapChain1,
++    ) -> Result<()> {
++        if let Some(layer) = self.layers.get(&id) {
++            layer.set_swap_chain(&self.compositor, swap_chain)?;
++        } else {
++            self.layers
++                .insert(id, Layer::new(&self.compositor, swap_chain)?);
++        }
++        Ok(())
++    }
++
++    pub(crate) fn set_order(
++        &mut self,
++        surfaces: &[PlatformCompositionSurface],
++        base: CompositionSurfaceId,
++    ) -> Result<()> {
++        // Remove the placements only. Each content visual retains its own
++        // image and any children/animations attached by an effect.
++        self.root.Children()?.RemoveAll()?;
++        self.base.nested.Children()?.RemoveAll()?;
++        for layer in self.layers.values() {
++            layer.nested.Children()?.RemoveAll()?;
++        }
++        for surface in surfaces {
++            let layer = self.layer(surface.id, base)?;
++            layer.placement.SetOffset(Vector3 {
++                X: (surface.window_origin.x - surface.parent_origin.x).0 as f32,
++                Y: (surface.window_origin.y - surface.parent_origin.y).0 as f32,
++                Z: 0.0,
++            })?;
++            let parent = match surface.parent {
++                Some(parent) => &self.layer(parent, base)?.nested,
++                None => &self.root,
++            };
++            parent.Children()?.InsertAtTop(&layer.placement)?;
++        }
++        self.layers
++            .retain(|id, _| surfaces.iter().any(|surface| surface.id == *id));
++        Ok(())
++    }
++
++    pub(crate) fn layer_context(
++        &self,
++        id: CompositionSurfaceId,
++        base: CompositionSurfaceId,
++    ) -> Result<IUnknown> {
++        Ok(self.layer(id, base)?.content.cast()?)
++    }
++
++    fn layer(&self, id: CompositionSurfaceId, base: CompositionSurfaceId) -> Result<&Layer> {
++        if id == base {
++            Ok(&self.base)
++        } else {
++            self.layers
++                .get(&id)
++                .context("system compositor layer is missing")
++        }
++    }
++}
++
++impl Drop for SystemComposition {
++    fn drop(&mut self) {
++        if let Err(error) = self.target.SetRoot(None::<&Visual>) {
++            log::debug!("clearing system compositor root: {error}");
++        }
++    }
++}
++
++impl Layer {
++    fn new(compositor: &Compositor, swap_chain: &IDXGISwapChain1) -> Result<Self> {
++        let placement = compositor.CreateContainerVisual()?;
++        let content = compositor.CreateContainerVisual()?;
++        let nested = compositor.CreateContainerVisual()?;
++        let sprite: SpriteVisual = compositor.CreateSpriteVisual()?;
++        let fill = Vector2 { X: 1.0, Y: 1.0 };
++        placement.SetRelativeSizeAdjustment(fill)?;
++        content.SetRelativeSizeAdjustment(fill)?;
++        nested.SetRelativeSizeAdjustment(fill)?;
++        sprite.SetRelativeSizeAdjustment(fill)?;
++        let brush = compositor.CreateSurfaceBrush()?;
++        sprite.SetBrush(&brush)?;
++        content.Children()?.InsertAtBottom(&sprite)?;
++        content.Children()?.InsertAtTop(&nested)?;
++        placement.Children()?.InsertAtTop(&content)?;
++        let layer = Self {
++            placement,
++            content,
++            nested,
++            brush,
++        };
++        layer.set_swap_chain(compositor, swap_chain)?;
++        Ok(layer)
++    }
++
++    fn set_swap_chain(&self, compositor: &Compositor, swap_chain: &IDXGISwapChain1) -> Result<()> {
++        let interop = compositor.cast::<ICompositorInterop>()?;
++        // The brush and swap chain live on the same window renderer.
++        let surface = unsafe { interop.CreateCompositionSurfaceForSwapChain(swap_chain) }?;
++        self.brush.SetSurface(&surface)?;
++        Ok(())
++    }
++}

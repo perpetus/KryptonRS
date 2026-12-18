@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:57:55 +0530
+Subject: [PATCH 11/20] windows: let anchored popup margins pass pointer input
+ through
+
+Store client hit bounds on the popup so native hit tests can run during layout without re-entering the application. Keep drag capture and the default full-client hit area.
+---
+ crates/gpui/src/platform.rs                   |  1 +
+ crates/gpui/src/window.rs                     |  7 +++++++
+ crates/gpui_platform_windows/src/events.rs    | 21 ++++++++++++++++++-
+ crates/gpui_platform_windows/src/window.rs    |  6 ++++++
+ .../src/window/anchored_popup.rs              |  3 +++
+ 5 files changed, 37 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 728ed76d..76a04642 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1353,6 +1353,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         None
+     }
+     fn hide_anchored_popup(&self) {}
++    fn set_anchored_popup_hit_bounds(&self, _bounds: Option<Bounds<Pixels>>) {}
+     fn show_anchored_popup(
+         &self,
+         _options: &popup::PopupOptions,
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 07746559..e80cfd70 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -3691,6 +3691,13 @@ impl Window {
+         self.platform_window.hide_anchored_popup();
+     }
+ 
++    /// Sets the input rectangle for a Windows anchored popup, in logical
++    /// client coordinates. Points outside it can reach windows on the same
++    /// UI thread below the popup. `None` makes the entire client area interactive.
++    pub fn set_anchored_popup_hit_bounds(&self, bounds: Option<Bounds<Pixels>>) {
++        self.platform_window.set_anchored_popup_hit_bounds(bounds);
++    }
++
+     /// Reposition, resize, present, and show a retained [`WindowKind::AnchoredPopup`].
+     pub fn show_anchored_popup(
+         &mut self,
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index 58b31b1e..c1ea2d11 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -1142,7 +1142,26 @@ impl WindowsWindowInner {
+     }
+ 
+     fn handle_hit_test_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+-        if self.is_anchored_popup() || self.hosted_child {
++        if let Some(popup) = self.anchored_popup.as_ref() {
++            if let Some(bounds) = popup.hit_bounds.get() {
++                let mut point = POINT {
++                    x: lparam.signed_loword().into(),
++                    y: lparam.signed_hiword().into(),
++                };
++                if unsafe { ScreenToClient(handle, &mut point) }.as_bool() {
++                    let point = logical_point(
++                        point.x as f32,
++                        point.y as f32,
++                        self.state.scale_factor.get(),
++                    );
++                    if !bounds.contains(&point) {
++                        return Some(HTTRANSPARENT as isize);
++                    }
++                }
++            }
++            return Some(HTCLIENT as isize);
++        }
++        if self.hosted_child {
+             return Some(HTCLIENT as isize);
+         }
+         if self.state.is_fullscreen() {
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 624beef4..5b7cd1c0 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1392,6 +1392,12 @@ impl PlatformWindow for WindowsWindow {
+         crate::fast::popup_host::host(self)
+     }
+ 
++    fn set_anchored_popup_hit_bounds(&self, bounds: Option<Bounds<Pixels>>) {
++        if let Some(popup) = self.inner.anchored_popup.as_ref() {
++            popup.hit_bounds.set(bounds);
++        }
++    }
++
+     fn hide_anchored_popup(&self) {
+         if self.inner.anchored_popup.is_none() || self.inner.destroyed.get() {
+             return;
+diff --git a/crates/gpui_platform_windows/src/window/anchored_popup.rs b/crates/gpui_platform_windows/src/window/anchored_popup.rs
+index 8fd294a1..22a96e9b 100644
+--- a/crates/gpui_platform_windows/src/window/anchored_popup.rs
++++ b/crates/gpui_platform_windows/src/window/anchored_popup.rs
+@@ -126,6 +126,8 @@ impl PopupFocusTracker {
+ pub(crate) struct AnchoredPopupState {
+     pub(crate) owner_hwnd: Cell<HWND>,
+     pub(crate) grab: Cell<bool>,
++    /// Logical client rectangle, read by Win32 without leasing the GPUI window.
++    pub(crate) hit_bounds: Cell<Option<gpui::Bounds<Pixels>>>,
+     /// Registry focus generation captured when this grabbing popup became active.
+     pub(crate) activated_generation: Cell<Option<u64>>,
+     /// Ensures focus is handed back to the owner at most once.
+@@ -137,6 +139,7 @@ impl AnchoredPopupState {
+         Self {
+             owner_hwnd: Cell::new(owner_hwnd),
+             grab: Cell::new(grab),
++            hit_bounds: Cell::new(None),
+             activated_generation: Cell::new(None),
+             focus_returned: Cell::new(false),
+         }

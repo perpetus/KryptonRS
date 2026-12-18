@@ -1,0 +1,114 @@
+{
+  "speaker": {
+    "fluent": "speaker_2",
+    "lucide": "volume-2",
+    "phosphor": "speaker-high",
+    "tabler": "volume",
+    "radix": "SpeakerLoud"
+  },
+  "speaker_off": {
+    "fluent": "speaker_mute",
+    "lucide": "volume-x",
+    "phosphor": "speaker-x",
+    "tabler": "volume-off",
+    "radix": "SpeakerOff"
+  },
+  "play": {
+    "fluent": "play",
+    "lucide": "play",
+    "phosphor": "play",
+    "tabler": "player-play",
+    "radix": "Play"
+  },
+  "pause": {
+    "fluent": "pause",
+    "lucide": "pause",
+    "phosphor": "pause",
+    "tabler": "player-pause",
+    "radix": "Pause"
+  },
+  "next": {
+    "fluent": "next",
+    "lucide": "skip-forward",
+    "phosphor": "skip-forward",
+    "tabler": "player-skip-forward",
+    "radix": "TrackNext"
+  },
+  "previous": {
+    "fluent": "previous",
+    "lucide": "skip-back",
+    "phosphor": "skip-back",
+    "tabler": "player-skip-back",
+    "radix": "TrackPrevious"
+  },
+  "microphone": {
+    "fluent": "mic",
+    "lucide": "mic",
+    "phosphor": "microphone",
+    "tabler": "microphone"
+  },
+  "microphone_off": {
+    "fluent": "mic_off",
+    "lucide": "mic-off",
+    "phosphor": "microphone-slash",
+    "tabler": "microphone-off"
+  },
+  "camera": {
+    "fluent": "video",
+    "lucide": "video",
+    "phosphor": "video-camera",
+    "tabler": "video",
+    "radix": "Video"
+  },
+  "camera_off": {
+    "fluent": "video_off",
+    "lucide": "video-off",
+    "phosphor": "video-camera-slash",
+    "tabler": "video-off"
+  },
+  "picture_in_picture": {
+    "fluent": "picture_in_picture",
+    "lucide": "picture-in-picture-2",
+    "phosphor": "picture-in-picture",
+    "tabler": "picture-in-picture"
+  },
+  "screen": {
+    "fluent": "desktop",
+    "lucide": "monitor",
+    "phosphor": "monitor",
+    "tabler": "device-desktop",
+    "radix": "Desktop"
+  },
+  "cast": {
+    "fluent": "cast",
+    "lucide": "cast",
+    "phosphor": "screencast",
+    "tabler": "cast"
+  },
+  "closed_caption": {
+    "fluent": "closed_caption",
+    "lucide": "captions",
+    "phosphor": "closed-captioning",
+    "tabler": "badge-cc"
+  },
+  "filmstrip": {
+    "fluent": "filmstrip",
+    "lucide": "film",
+    "phosphor": "film-strip",
+    "tabler": "movie"
+  },
+  "screenshot": {
+    "fluent": "camera",
+    "lucide": "camera",
+    "phosphor": "camera",
+    "tabler": "camera",
+    "radix": "Camera"
+  },
+  "crop": {
+    "fluent": "crop",
+    "lucide": "scan",
+    "phosphor": "crop",
+    "tabler": "crop",
+    "radix": "Crop"
+  }
+}

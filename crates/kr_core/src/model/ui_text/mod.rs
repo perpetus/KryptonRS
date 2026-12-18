@@ -1,0 +1,30 @@
+//! Typed translation requests. Views resolve the Fluent IDs for the active locale.
+
+pub mod address;
+pub mod boost;
+pub mod browser_tools;
+pub mod containers;
+pub mod downloads;
+pub mod folders;
+pub mod glance;
+pub mod glass;
+pub mod layout;
+pub mod library;
+pub mod media;
+pub mod menu;
+pub mod navigation;
+pub mod onboarding;
+pub mod privacy;
+pub mod quick_window;
+pub mod routing;
+pub mod search;
+pub mod settings;
+pub mod shortcuts;
+pub mod sidebar;
+pub mod space_creation;
+pub mod split;
+pub mod tab_preview;
+pub mod tabs;
+pub mod theme;
+pub mod window;
+pub mod workspace;

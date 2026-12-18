@@ -1,0 +1,1898 @@
+//! Reusable single-line text input entity with full GPUI [`EntityInputHandler`]
+//! (IME / TSF), undo/redo, word editing, Windows spell-check squiggles,
+//! proofing context-menu model, and AccessKit value/selection exposure
+//! (ported from `search_input_style.cpp:10-53`, `TextBoxBase.cpp:5531-5647`,
+//! and `HWRenderTarget.cpp:1157-1183`).
+//!
+//! # TSF & IME contract (`docs/embed-tsf.md`)
+//! - Implements the full UTF-16 [`EntityInputHandler`] range API
+//!   (`text_for_range`, `selected_text_range` preserving selection direction,
+//!   `set_selected_text_range`, `text_length_utf16`, `text_input_editable_range`,
+//!   `marked_text_range`, `unmark_text`, `replace_text_in_range`,
+//!   `replace_and_mark_text_in_range`, `bounds_for_range`,
+//!   `selection_bounds_for_range`, `character_index_for_point`, `paste`,
+//!   `accepts_text_input`, `text_input_configuration`).
+//! - Never forces a frame from `bounds_for_range` or `character_index_for_point`:
+//!   queries read only the cached layout matching the current text revision and
+//!   return `None` while layout is pending.
+//! - Exposes independent [`TextInputPolicy`] flags (`spell_check`,
+//!   `text_prediction`, and [`TextInputScope`]) per field, matching KryptonUI's
+//!   exact WinUI `TextBox` / `AutoSuggestBox` / `NumberBox` matrix.
+//! - Runs spell checks off the UI thread via [`crate::spell_checker`] once per
+//!   edit (no timers, no polling).
+
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{
+    App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, Font, FontWeight,
+    GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Rgba, Role, ShapedLine,
+    SharedString, Style, Subscription, Task, TextAlign, TextInputAction, TextInputConfiguration,
+    TextRun, UTF16Selection, UnderlineStyle, Window, WindowId, accesskit, canvas, div, fill, point,
+    px, relative, size,
+};
+
+use crate::ActiveTheme as _;
+use crate::spell_check::{
+    SPELL_SQUIGGLE_COLOR, SPELL_SUGGESTION_MAX_COUNT, SpellError, SpellErrorKind, spell_checker,
+};
+use crate::tokens::search::OVERLAY;
+
+/// Maximum undo history entries retained per input field.
+const MAX_UNDO_DEPTH: usize = 64;
+
+/// Visual preset matching `StyleBareInput` and `StyleSearchInput` in
+/// `search_input_style.cpp:10-53`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextInputVariant {
+    /// Transparent borderless field using chrome ink (`StyleBareInput`).
+    #[default]
+    Bare,
+    /// Search/address bar field using search palette and medium weight
+    /// (`StyleSearchInput`, `SearchInputPadding`, `SearchInputFontSize`).
+    Search { attached: bool },
+}
+
+/// Semantic input scope exposed to platform text services (TSF `ITfInputScope`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextInputScope {
+    /// Standard free-form text (`IS_DEFAULT`).
+    #[default]
+    Default,
+    /// Numeric field (`IS_NUMBER`, e.g., Live Folder `NumberBox`es).
+    Number,
+    /// URL/address entry (`IS_URL`).
+    Url,
+    /// Search query entry (`IS_SEARCH`).
+    Search,
+}
+
+/// Independent per-field typing assistance policy (`docs/embed-tsf.md:37-55`).
+///
+/// Separate from [`TextInputVariant`] because fields such as inline tab rename
+/// disable spell check while keeping text prediction enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextInputPolicy {
+    pub spell_check: bool,
+    pub text_prediction: bool,
+    pub scope: TextInputScope,
+}
+
+impl Default for TextInputPolicy {
+    /// WinUI `CTextBoxBase` default: spell check and prediction both enabled.
+    fn default() -> Self {
+        Self {
+            spell_check: true,
+            text_prediction: true,
+            scope: TextInputScope::Default,
+        }
+    }
+}
+
+impl TextInputPolicy {
+    /// Policy for the command bar (`StyleSearchInput`) and sidebar Space
+    /// creation name (`StyleBareInput`): both spell check and prediction off.
+    #[must_use]
+    pub const fn search_or_command() -> Self {
+        Self {
+            spell_check: false,
+            text_prediction: false,
+            scope: TextInputScope::Search,
+        }
+    }
+
+    /// Policy for inline tab rename (`tab_list.cpp:125-132`): spell check off,
+    /// text prediction on.
+    #[must_use]
+    pub const fn inline_rename() -> Self {
+        Self {
+            spell_check: false,
+            text_prediction: true,
+            scope: TextInputScope::Default,
+        }
+    }
+
+    /// Policy for numeric fields (`live_folder_editor.cpp:66` `NumberBox`es):
+    /// numeric input scope with both spell check and prediction off.
+    #[must_use]
+    pub const fn numeric() -> Self {
+        Self {
+            spell_check: false,
+            text_prediction: false,
+            scope: TextInputScope::Number,
+        }
+    }
+}
+
+/// One typed entry in a text input's right-click proofing / editing context menu
+/// (`TextBoxBase.cpp:5531-5647`, `Microsoft.UI.Xaml.Common.rc:435-443`).
+///
+/// `kr_ui` emits typed variants (zero hardcoded text); callers in `kr_shell`
+/// resolve labels from `assets/i18n/en-US/menu.ftl`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextInputContextItem {
+    /// Replace a misspelled word with one of up to 3 OS suggestions.
+    ReplaceSpelling {
+        range: Range<usize>,
+        replacement: SharedString,
+    },
+    /// Add the misspelled word to the user's OS dictionary (`Add to dictionary`).
+    AddToDictionary {
+        word: SharedString,
+    },
+    /// Ignore the flagged word for this session (`Ignore`).
+    IgnoreWord {
+        word: SharedString,
+    },
+    /// Delete a repeated word (`Delete repeated word`).
+    DeleteRepeated {
+        range: Range<usize>,
+    },
+    /// Separator between proofing items and standard editing commands.
+    Separator,
+    Cut {
+        enabled: bool,
+    },
+    Copy {
+        enabled: bool,
+    },
+    Paste {
+        enabled: bool,
+    },
+    SelectAll {
+        enabled: bool,
+    },
+}
+
+/// Snapshot emitted to a host context-menu callback on right-click.
+#[derive(Clone, Debug)]
+pub struct TextInputContextMenu {
+    pub position: Point<Pixels>,
+    pub items: Vec<TextInputContextItem>,
+}
+
+type TextCallback = Box<dyn Fn(&str, &mut Window, &mut Context<TextInput>) + 'static>;
+type ContextMenuCallback =
+    Box<dyn Fn(TextInputContextMenu, &mut Window, &mut Context<TextInput>) + 'static>;
+
+#[derive(Clone)]
+struct UndoEntry {
+    value: String,
+    selection: Range<usize>,
+    selection_reversed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditKind {
+    InsertChar,
+    Other,
+}
+
+struct CachedInputLayout {
+    text: SharedString,
+    bounds: Bounds<Pixels>,
+    scroll_x: Pixels,
+    shaped: ShapedLine,
+}
+
+/// Reusable single-line text input entity.
+pub struct TextInput {
+    id: ElementId,
+    focus_handle: FocusHandle,
+    value: String,
+    placeholder: SharedString,
+    label: SharedString,
+    variant: TextInputVariant,
+    policy: TextInputPolicy,
+    read_only: bool,
+    ink_override: Option<Rgba>,
+    placeholder_override: Option<Rgba>,
+    /// Active selection in UTF-8 byte offsets (`start <= end`).
+    selection: Range<usize>,
+    /// Whether the active caret sits at `selection.start` (`true`) or `selection.end` (`false`).
+    selection_reversed: bool,
+    /// Provisional IME composition range in UTF-8 byte offsets.
+    marked_range: Option<Range<usize>>,
+    /// Dragging pointer selection.
+    dragging: bool,
+    activation_subscription: Option<(WindowId, Subscription)>,
+    /// Undo / redo history stacks.
+    undo_stack: Vec<UndoEntry>,
+    redo_stack: Vec<UndoEntry>,
+    last_edit_kind: Option<EditKind>,
+    /// Latest off-thread spell-check findings matching `value`.
+    spell_errors: Vec<SpellError>,
+    spell_revision: u64,
+    spell_task: Option<Task<()>>,
+    /// Cached layout geometry for pointer hit-testing and TSF `bounds_for_range`
+    /// (mutated inside paint without notifying GPUI or writing globals).
+    last_layout: Rc<RefCell<Option<CachedInputLayout>>>,
+    /// Cached horizontal scroll offset to keep the caret in view.
+    scroll_x: Rc<RefCell<Pixels>>,
+    on_change: Option<TextCallback>,
+    on_submit: Option<TextCallback>,
+    on_cancel: Option<TextCallback>,
+    on_context_menu: Option<ContextMenuCallback>,
+}
+
+impl TextInput {
+    /// Creates a new single-line text input with a dedicated [`FocusHandle`].
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "GPUI entity constructor convention"
+    )]
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            focus_handle: cx.focus_handle(),
+            value: String::new(),
+            placeholder: SharedString::default(),
+            label: label.into(),
+            variant: TextInputVariant::Bare,
+            policy: TextInputPolicy::default(),
+            read_only: false,
+            ink_override: None,
+            placeholder_override: None,
+            selection: 0..0,
+            selection_reversed: false,
+            marked_range: None,
+            dragging: false,
+            activation_subscription: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_edit_kind: None,
+            spell_errors: Vec::new(),
+            spell_revision: 0,
+            spell_task: None,
+            last_layout: Rc::new(RefCell::new(None)),
+            scroll_x: Rc::new(RefCell::new(px(0.0))),
+            on_change: None,
+            on_submit: None,
+            on_cancel: None,
+            on_context_menu: None,
+        }
+    }
+
+    /// Sets the visual preset (`Bare` or `Search { attached }`).
+    pub fn set_variant(&mut self, variant: TextInputVariant, cx: &mut Context<Self>) {
+        if self.variant != variant {
+            self.variant = variant;
+            cx.notify();
+        }
+    }
+
+    /// Sets the independent per-field spell-check, prediction, and input-scope
+    /// policy (`docs/embed-tsf.md:37-55`).
+    pub fn set_policy(&mut self, policy: TextInputPolicy, cx: &mut Context<Self>) {
+        if self.policy == policy {
+            return;
+        }
+        let spell_changed = self.policy.spell_check != policy.spell_check;
+        self.policy = policy;
+        if spell_changed {
+            if policy.spell_check {
+                self.schedule_spell_check(cx);
+            } else {
+                self.clear_spell_errors();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Returns the active per-field typing assistance policy.
+    #[must_use]
+    pub const fn policy(&self) -> TextInputPolicy {
+        self.policy
+    }
+
+    /// Sets whether the input is read-only.
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only != read_only {
+            self.read_only = read_only;
+            cx.notify();
+        }
+    }
+
+    /// Sets the localized placeholder text (resolved from Fluent by the caller).
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = placeholder.into();
+        if self.placeholder != next {
+            self.placeholder = next;
+            cx.notify();
+        }
+    }
+
+    /// Updates the localized accessible name (`aria_label`).
+    pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let next = label.into();
+        if self.label != next {
+            self.label = next;
+            cx.notify();
+        }
+    }
+
+    /// Overrides the text and placeholder ink colours (for example when using
+    /// a workspace-tinted or custom palette).
+    pub fn set_ink(
+        &mut self,
+        ink: Option<Rgba>,
+        placeholder: Option<Rgba>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ink_override != ink || self.placeholder_override != placeholder {
+            self.ink_override = ink;
+            self.placeholder_override = placeholder;
+            cx.notify();
+        }
+    }
+
+    /// Replaces the field's text programmatically and places the caret at the end.
+    pub fn set_value(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
+        let next = value.into();
+        if self.value == next {
+            return;
+        }
+        let end = next.len();
+        self.value = next;
+        self.selection = end..end;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_edit_kind = None;
+        self.schedule_spell_check(cx);
+        cx.notify();
+    }
+
+    /// Programmatically replaces text and immediately notifies native text
+    /// services (TSF/IME) through `window`.
+    pub fn set_value_notifying(
+        &mut self,
+        value: impl Into<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = value.into();
+        if self.value == next {
+            return;
+        }
+        self.set_value(next, cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_selection_changed(&self.focus_handle);
+    }
+
+    /// Returns the current text value.
+    #[must_use]
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    /// Returns the current spelling errors (in UTF-8 byte ranges).
+    #[must_use]
+    pub fn spell_errors(&self) -> &[SpellError] {
+        &self.spell_errors
+    }
+
+    /// Returns the current selection range in UTF-16 code units.
+    #[must_use]
+    pub fn selection_utf16(&self) -> Range<usize> {
+        self.range_to_utf16(&self.selection)
+    }
+
+    /// Selects all text in the field and notifies text services when `window` is
+    /// provided.
+    pub fn select_all(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
+        let end = self.value.len();
+        self.selection = 0..end;
+        self.selection_reversed = false;
+        if let Some(window) = window {
+            window.notify_text_selection_changed(&self.focus_handle);
+        }
+        cx.notify();
+    }
+
+    /// Registers a callback fired whenever the user edits the text.
+    pub fn on_change(
+        &mut self,
+        callback: impl Fn(&str, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.on_change = Some(Box::new(callback));
+    }
+
+    /// Registers a callback fired when the user presses Enter.
+    pub fn on_submit(
+        &mut self,
+        callback: impl Fn(&str, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.on_submit = Some(Box::new(callback));
+    }
+
+    /// Registers a callback fired when the user presses Escape.
+    pub fn on_cancel(
+        &mut self,
+        callback: impl Fn(&str, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.on_cancel = Some(Box::new(callback));
+    }
+
+    /// Registers a callback invoked when the user right-clicks inside the field,
+    /// carrying the WinUI-ordered proofing + Cut/Copy/Paste/Select All menu items.
+    pub fn on_context_menu(
+        &mut self,
+        callback: impl Fn(TextInputContextMenu, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.on_context_menu = Some(Box::new(callback));
+    }
+
+    /// Executes an item chosen from [`TextInputContextMenu`].
+    pub fn apply_context_item(
+        &mut self,
+        item: TextInputContextItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match item {
+            TextInputContextItem::ReplaceSpelling { range, replacement } => {
+                if !self.read_only && range.end <= self.value.len() {
+                    let utf16 = self.range_to_utf16(&range);
+                    self.replace_text_in_range(Some(utf16), replacement.as_ref(), window, cx);
+                }
+            }
+            TextInputContextItem::DeleteRepeated { range } => {
+                if !self.read_only && range.end <= self.value.len() {
+                    let utf16 = self.range_to_utf16(&range);
+                    self.replace_text_in_range(Some(utf16), "", window, cx);
+                }
+            }
+            TextInputContextItem::AddToDictionary { word } => {
+                if let Some(checker) = spell_checker(cx) {
+                    let bg = cx.background_executor().clone();
+                    let weak = cx.entity().downgrade();
+                    cx.spawn(async move |_, cx| {
+                        bg.spawn(async move { checker.add_to_dictionary(word.as_ref()) })
+                            .await;
+                        drop(weak.update(cx, Self::schedule_spell_check));
+                    })
+                    .detach();
+                }
+            }
+            TextInputContextItem::IgnoreWord { word } => {
+                if let Some(checker) = spell_checker(cx) {
+                    let bg = cx.background_executor().clone();
+                    let weak = cx.entity().downgrade();
+                    cx.spawn(async move |_, cx| {
+                        bg.spawn(async move { checker.ignore_word(word.as_ref()) })
+                            .await;
+                        drop(weak.update(cx, Self::schedule_spell_check));
+                    })
+                    .detach();
+                }
+            }
+            TextInputContextItem::Cut { enabled: true } => self.cut(window, cx),
+            TextInputContextItem::Copy { enabled: true } => self.copy(cx),
+            TextInputContextItem::Paste { enabled: true } => self.paste_from_clipboard(window, cx),
+            TextInputContextItem::SelectAll { enabled: true } => {
+                self.select_all(Some(window), cx);
+            }
+            TextInputContextItem::Separator
+            | TextInputContextItem::Cut { enabled: false }
+            | TextInputContextItem::Copy { enabled: false }
+            | TextInputContextItem::Paste { enabled: false }
+            | TextInputContextItem::SelectAll { enabled: false } => {}
+        }
+    }
+
+    const fn caret(&self) -> usize {
+        if self.selection_reversed {
+            self.selection.start
+        } else {
+            self.selection.end
+        }
+    }
+
+    const fn anchor(&self) -> usize {
+        if self.selection_reversed {
+            self.selection.end
+        } else {
+            self.selection.start
+        }
+    }
+
+    fn clear_spell_errors(&mut self) {
+        self.spell_revision = self.spell_revision.wrapping_add(1);
+        self.spell_task = None;
+        self.spell_errors.clear();
+    }
+
+    /// Runs spell check off the UI thread once per edit (`TextInputPolicy::spell_check`).
+    fn schedule_spell_check(&mut self, cx: &mut Context<Self>) {
+        self.spell_revision = self.spell_revision.wrapping_add(1);
+        self.spell_task = None;
+
+        if !self.policy.spell_check
+            || self.policy.scope == TextInputScope::Number
+            || self.value.is_empty()
+            || self.marked_range.is_some()
+        {
+            self.spell_errors.clear();
+            return;
+        }
+
+        let Some(checker) = spell_checker(cx) else {
+            self.spell_errors.clear();
+            return;
+        };
+
+        let revision = self.spell_revision;
+        let text = self.value.clone();
+        let bg = cx.background_executor().clone();
+        let weak = cx.entity().downgrade();
+        self.spell_task = Some(cx.spawn(async move |_, cx| {
+            let errors = bg.spawn(async move { checker.check(&text) }).await;
+            drop(weak.update(cx, |this, cx| {
+                if this.spell_revision != revision {
+                    return;
+                }
+                if this.spell_errors != errors {
+                    this.spell_errors = errors;
+                    cx.notify();
+                }
+            }));
+        }));
+    }
+
+    fn push_undo(&mut self, kind: EditKind) {
+        if kind == EditKind::InsertChar && self.last_edit_kind == Some(EditKind::InsertChar) {
+            return;
+        }
+        self.last_edit_kind = Some(kind);
+        self.redo_stack.clear();
+        if self.undo_stack.len() >= MAX_UNDO_DEPTH {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(UndoEntry {
+            value: self.value.clone(),
+            selection: self.selection.clone(),
+            selection_reversed: self.selection_reversed,
+        });
+    }
+
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        let Some(prev) = self.undo_stack.pop() else {
+            return;
+        };
+        self.redo_stack.push(UndoEntry {
+            value: self.value.clone(),
+            selection: self.selection.clone(),
+            selection_reversed: self.selection_reversed,
+        });
+        self.value = prev.value;
+        self.selection = prev.selection;
+        self.selection_reversed = prev.selection_reversed;
+        self.marked_range = None;
+        self.last_edit_kind = None;
+        self.schedule_spell_check(cx);
+        self.fire_on_change(window, cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        let Some(next) = self.redo_stack.pop() else {
+            return;
+        };
+        self.undo_stack.push(UndoEntry {
+            value: self.value.clone(),
+            selection: self.selection.clone(),
+            selection_reversed: self.selection_reversed,
+        });
+        self.value = next.value;
+        self.selection = next.selection;
+        self.selection_reversed = next.selection_reversed;
+        self.marked_range = None;
+        self.last_edit_kind = None;
+        self.schedule_spell_check(cx);
+        self.fire_on_change(window, cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn fire_on_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(callback) = self.on_change.take() {
+            callback(&self.value, window, cx);
+            if self.on_change.is_none() {
+                self.on_change = Some(callback);
+            }
+        }
+    }
+
+    fn prev_char_boundary(&self, idx: usize) -> usize {
+        let clamped = idx.min(self.value.len());
+        self.value
+            .get(..clamped)
+            .and_then(|head| head.char_indices().next_back())
+            .map_or(0, |(pos, _)| pos)
+    }
+
+    fn next_char_boundary(&self, idx: usize) -> usize {
+        let clamped = idx.min(self.value.len());
+        self.value
+            .get(clamped..)
+            .and_then(|tail| tail.chars().next())
+            .map_or(self.value.len(), |ch| clamped + ch.len_utf8())
+    }
+
+    fn prev_word_boundary(&self, idx: usize) -> usize {
+        let clamped = idx.min(self.value.len());
+        let Some(head) = self.value.get(..clamped) else {
+            return 0;
+        };
+        let mut iter = head.char_indices().rev().peekable();
+        // Skip trailing whitespace / punctuation before the word.
+        while let Some(&(_, ch)) = iter.peek() {
+            if is_word_char(ch) {
+                break;
+            }
+            iter.next();
+        }
+        let mut start = 0;
+        for (pos, ch) in iter {
+            if is_word_char(ch) {
+                start = pos;
+            } else {
+                return start;
+            }
+        }
+        start
+    }
+
+    fn next_word_boundary(&self, idx: usize) -> usize {
+        let clamped = idx.min(self.value.len());
+        let Some(tail) = self.value.get(clamped..) else {
+            return self.value.len();
+        };
+        let mut iter = tail.char_indices().peekable();
+        // Skip current word characters.
+        while let Some(&(_, ch)) = iter.peek() {
+            if is_word_char(ch) {
+                iter.next();
+            } else {
+                break;
+            }
+        }
+        // Skip separator characters to land at the start of the next word.
+        while let Some(&(rel, ch)) = iter.peek() {
+            if is_word_char(ch) {
+                return clamped + rel;
+            }
+            iter.next();
+        }
+        self.value.len()
+    }
+
+    fn word_range_at(&self, idx: usize) -> Range<usize> {
+        let clamped = idx.min(self.value.len());
+        let target_is_word = self
+            .value
+            .get(clamped..)
+            .and_then(|s| s.chars().next())
+            .or_else(|| {
+                self.value
+                    .get(..clamped)
+                    .and_then(|s| s.chars().next_back())
+            })
+            .is_some_and(is_word_char);
+
+        let mut start = clamped;
+        if let Some(head) = self.value.get(..clamped) {
+            for (pos, ch) in head.char_indices().rev() {
+                if is_word_char(ch) == target_is_word {
+                    start = pos;
+                } else {
+                    break;
+                }
+            }
+        }
+        let mut end = clamped;
+        if let Some(tail) = self.value.get(clamped..) {
+            for (rel, ch) in tail.char_indices() {
+                if is_word_char(ch) == target_is_word {
+                    end = clamped + rel + ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+        }
+        start..end
+    }
+
+    fn offset_from_utf16(&self, offset: usize) -> usize {
+        let mut utf8 = 0;
+        let mut utf16 = 0;
+        for ch in self.value.chars() {
+            if utf16 >= offset {
+                break;
+            }
+            utf16 += ch.len_utf16();
+            utf8 += ch.len_utf8();
+        }
+        utf8
+    }
+
+    fn offset_to_utf16(&self, offset: usize) -> usize {
+        let mut utf16 = 0;
+        let mut utf8 = 0;
+        for ch in self.value.chars() {
+            if utf8 >= offset {
+                break;
+            }
+            utf8 += ch.len_utf8();
+            utf16 += ch.len_utf16();
+        }
+        utf16
+    }
+
+    fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
+        let start = self.offset_from_utf16(range_utf16.start);
+        let end = self.offset_from_utf16(range_utf16.end);
+        start.min(end)..start.max(end)
+    }
+
+    fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
+        self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
+    }
+
+    fn move_caret(&mut self, target: usize, extend: bool, window: &Window) {
+        let target = target.min(self.value.len());
+        if extend {
+            let anchor = self.anchor();
+            if target < anchor {
+                self.selection = target..anchor;
+                self.selection_reversed = true;
+            } else {
+                self.selection = anchor..target;
+                self.selection_reversed = false;
+            }
+        } else {
+            self.selection = target..target;
+            self.selection_reversed = false;
+        }
+        self.last_edit_kind = None;
+        window.notify_text_selection_changed(&self.focus_handle);
+    }
+
+    fn copy(&self, cx: &Context<Self>) {
+        if let Some(selected) = self.value.get(self.selection.clone())
+            && !selected.is_empty()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+        }
+    }
+
+    fn cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        if let Some(selected) = self.value.get(self.selection.clone())
+            && !selected.is_empty()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+            self.replace_text_in_range(None, "", window, cx);
+        }
+    }
+
+    fn paste_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        if let Some(item) = cx.read_from_clipboard()
+            && let Some(text) = item.text()
+        {
+            let single_line = sanitize_single_line(&text);
+            self.replace_text_in_range(None, &single_line, window, cx);
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mods = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let ctrl = mods.control || mods.secondary(cx);
+
+        if ctrl && !mods.alt {
+            match key {
+                "a" => {
+                    self.select_all(Some(window), cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "c" => {
+                    self.copy(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "x" => {
+                    self.cut(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "v" => {
+                    self.paste_from_clipboard(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "z" if mods.shift => {
+                    self.redo(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "z" => {
+                    self.undo(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "y" => {
+                    self.redo(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "left" => {
+                    let target = self.prev_word_boundary(self.caret());
+                    self.move_caret(target, mods.shift, window);
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                "right" => {
+                    let target = self.next_word_boundary(self.caret());
+                    self.move_caret(target, mods.shift, window);
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                "backspace" => {
+                    if !self.read_only {
+                        if self.selection.is_empty() {
+                            let prev = self.prev_word_boundary(self.caret());
+                            if prev < self.selection.start {
+                                self.selection = prev..self.selection.start;
+                                self.replace_text_in_range(None, "", window, cx);
+                            }
+                        } else {
+                            self.replace_text_in_range(None, "", window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                "delete" => {
+                    if !self.read_only {
+                        if self.selection.is_empty() {
+                            let next = self.next_word_boundary(self.caret());
+                            if next > self.selection.end {
+                                self.selection = self.selection.end..next;
+                                self.replace_text_in_range(None, "", window, cx);
+                            }
+                        } else {
+                            self.replace_text_in_range(None, "", window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+                _ => return,
+            }
+        }
+
+        match key {
+            "enter" => {
+                if let Some(callback) = self.on_submit.take() {
+                    callback(&self.value, window, cx);
+                    if self.on_submit.is_none() {
+                        self.on_submit = Some(callback);
+                    }
+                    cx.stop_propagation();
+                }
+            }
+            "escape" => {
+                if let Some(callback) = self.on_cancel.take() {
+                    callback(&self.value, window, cx);
+                    if self.on_cancel.is_none() {
+                        self.on_cancel = Some(callback);
+                    }
+                    cx.stop_propagation();
+                }
+            }
+            "left" => {
+                let target = if !mods.shift && !self.selection.is_empty() {
+                    self.selection.start
+                } else {
+                    self.prev_char_boundary(self.caret())
+                };
+                self.move_caret(target, mods.shift, window);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "right" => {
+                let target = if !mods.shift && !self.selection.is_empty() {
+                    self.selection.end
+                } else {
+                    self.next_char_boundary(self.caret())
+                };
+                self.move_caret(target, mods.shift, window);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "home" => {
+                self.move_caret(0, mods.shift, window);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "end" => {
+                self.move_caret(self.value.len(), mods.shift, window);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "backspace" => {
+                if !self.read_only {
+                    if self.selection.is_empty() {
+                        let prev = self.prev_char_boundary(self.selection.start);
+                        if prev < self.selection.start {
+                            self.selection = prev..self.selection.start;
+                            self.replace_text_in_range(None, "", window, cx);
+                        }
+                    } else {
+                        self.replace_text_in_range(None, "", window, cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }
+            "delete" if !self.read_only => {
+                if self.selection.is_empty() {
+                    let next = self.next_char_boundary(self.selection.end);
+                    if next > self.selection.end {
+                        self.selection = self.selection.end..next;
+                        self.replace_text_in_range(None, "", window, cx);
+                    }
+                } else {
+                    self.replace_text_in_range(None, "", window, cx);
+                }
+                cx.stop_propagation();
+            }
+            // Printable characters, dead keys, AltGr, and IME commits flow
+            // exclusively through `EntityInputHandler::replace_text_in_range`.
+            _ => {}
+        }
+    }
+
+    fn index_for_mouse_x(&self, x: Pixels) -> usize {
+        let layout_ref = self.last_layout.borrow();
+        let Some(layout) = layout_ref.as_ref() else {
+            return self.value.len();
+        };
+        if layout.text.as_ref() != self.value {
+            return self.value.len();
+        }
+        let rel_x = (x - layout.bounds.origin.x + layout.scroll_x).max(px(0.0));
+        let mut idx = layout
+            .shaped
+            .closest_index_for_x(rel_x)
+            .min(self.value.len());
+        while idx > 0 && !self.value.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        idx
+    }
+
+    fn handle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        window.request_virtual_keyboard();
+        cx.stop_propagation();
+
+        if event.click_count >= 3 {
+            self.dragging = false;
+            self.select_all(Some(window), cx);
+            return;
+        }
+        if event.click_count == 2 {
+            let idx = self.index_for_mouse_x(event.position.x);
+            self.selection = self.word_range_at(idx);
+            self.selection_reversed = false;
+            self.dragging = false;
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.notify();
+            return;
+        }
+        let idx = self.index_for_mouse_x(event.position.x);
+        self.dragging = true;
+        self.move_caret(idx, event.modifiers.shift, window);
+        cx.notify();
+    }
+
+    fn handle_right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        cx.stop_propagation();
+        let idx = self.index_for_mouse_x(event.position.x);
+        let hit_error = self
+            .spell_errors
+            .iter()
+            .find(|err| err.range.start <= idx && idx <= err.range.end)
+            .cloned();
+
+        // Keep existing selection if right-clicking inside it; otherwise move caret.
+        if self.selection.is_empty() || idx < self.selection.start || idx > self.selection.end {
+            self.move_caret(idx, false, window);
+            cx.notify();
+        }
+
+        if self.on_context_menu.is_none() {
+            return;
+        }
+
+        let position = event.position;
+        let has_selection = !self.selection.is_empty();
+        let has_text = !self.value.is_empty();
+        let has_clipboard = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .is_some_and(|t| !t.is_empty());
+        let read_only = self.read_only;
+
+        let build_standard = move |mut items: Vec<TextInputContextItem>| {
+            if !items.is_empty() {
+                items.push(TextInputContextItem::Separator);
+            }
+            items.push(TextInputContextItem::Cut {
+                enabled: !read_only && has_selection,
+            });
+            items.push(TextInputContextItem::Copy {
+                enabled: has_selection,
+            });
+            items.push(TextInputContextItem::Paste {
+                enabled: !read_only && has_clipboard,
+            });
+            items.push(TextInputContextItem::SelectAll { enabled: has_text });
+            TextInputContextMenu { position, items }
+        };
+
+        let Some(error) = hit_error else {
+            let menu = build_standard(Vec::new());
+            self.fire_context_menu(menu, window, cx);
+            return;
+        };
+
+        let word = self.value.get(error.range.clone()).unwrap_or("").to_owned();
+        if word.is_empty() {
+            let menu = build_standard(Vec::new());
+            self.fire_context_menu(menu, window, cx);
+            return;
+        }
+
+        // Fetch OS spelling suggestions off the UI thread (`TextBoxBase.cpp:5531-5647`),
+        // then emit the complete WinUI-ordered context menu on the UI thread.
+        let checker = spell_checker(cx);
+        let bg = cx.background_executor().clone();
+        let weak = cx.entity().downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let suggestions = if error.kind == SpellErrorKind::Misspelling
+                && let Some(checker) = checker
+            {
+                let word_for_bg = word.clone();
+                bg.spawn(
+                    async move { checker.suggestions(&word_for_bg, SPELL_SUGGESTION_MAX_COUNT) },
+                )
+                .await
+            } else if let Some(rep) = error.replacement.clone() {
+                vec![rep]
+            } else {
+                Vec::new()
+            };
+
+            drop(cx.update(|window, cx| {
+                drop(weak.update(cx, |this, cx| {
+                    let mut items = Vec::new();
+                    for suggestion in suggestions {
+                        items.push(TextInputContextItem::ReplaceSpelling {
+                            range: error.range.clone(),
+                            replacement: suggestion,
+                        });
+                    }
+                    if !items.is_empty() {
+                        items.push(TextInputContextItem::Separator);
+                    }
+                    let word_shared = SharedString::from(word);
+                    match error.kind {
+                        SpellErrorKind::Misspelling | SpellErrorKind::Replace => {
+                            items.push(TextInputContextItem::AddToDictionary {
+                                word: word_shared.clone(),
+                            });
+                            items.push(TextInputContextItem::IgnoreWord { word: word_shared });
+                        }
+                        SpellErrorKind::RepeatedWord => {
+                            items.push(TextInputContextItem::DeleteRepeated {
+                                range: error.range.clone(),
+                            });
+                            items.push(TextInputContextItem::IgnoreWord { word: word_shared });
+                        }
+                    }
+                    let menu = build_standard(items);
+                    this.fire_context_menu(menu, window, cx);
+                }));
+            }));
+        })
+        .detach();
+    }
+
+    fn fire_context_menu(
+        &mut self,
+        menu: TextInputContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(callback) = self.on_context_menu.take() {
+            callback(menu, window, cx);
+            if self.on_context_menu.is_none() {
+                self.on_context_menu = Some(callback);
+            }
+        }
+    }
+
+    fn handle_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.dragging = false;
+            cx.notify();
+            return;
+        }
+        let idx = self.index_for_mouse_x(event.position.x);
+        self.move_caret(idx, true, window);
+        cx.notify();
+    }
+
+    fn handle_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dragging {
+            self.dragging = false;
+            cx.notify();
+        }
+    }
+}
+
+impl Focusable for TextInput {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EntityInputHandler for TextInput {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let range = self.range_from_utf16(&range_utf16);
+        adjusted_range.replace(self.range_to_utf16(&range));
+        self.value.get(range).map(str::to_owned)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.range_to_utf16(&self.selection),
+            reversed: self.selection_reversed,
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection = self.range_from_utf16(&range_utf16);
+        self.selection_reversed = false;
+        self.last_edit_kind = None;
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.value.encode_utf16().count())
+    }
+
+    fn text_input_editable_range(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        Some(0..self.value.encode_utf16().count())
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.marked_range
+            .as_ref()
+            .map(|range| self.range_to_utf16(range))
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.take().is_some() {
+            self.schedule_spell_check(cx);
+            window.notify_text_input_changed(&self.focus_handle);
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only {
+            return;
+        }
+        let sanitized = sanitize_single_line(new_text);
+        let range = range_utf16
+            .as_ref()
+            .map(|r| self.range_from_utf16(r))
+            .or_else(|| self.marked_range.clone())
+            .unwrap_or_else(|| self.selection.clone());
+        let start = range.start.min(self.value.len());
+        let end = range.end.min(self.value.len());
+
+        let is_single_insert =
+            start == end && sanitized.chars().count() == 1 && !sanitized.starts_with(' ');
+        self.push_undo(if is_single_insert {
+            EditKind::InsertChar
+        } else {
+            EditKind::Other
+        });
+
+        self.value.replace_range(start..end, &sanitized);
+        let caret = start + sanitized.len();
+        self.selection = caret..caret;
+        self.selection_reversed = false;
+        self.marked_range = None;
+
+        self.schedule_spell_check(cx);
+        self.fire_on_change(window, cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only {
+            return;
+        }
+        let sanitized = sanitize_single_line(new_text);
+        let range = range_utf16
+            .as_ref()
+            .map(|r| self.range_from_utf16(r))
+            .or_else(|| self.marked_range.clone())
+            .unwrap_or_else(|| self.selection.clone());
+        let start = range.start.min(self.value.len());
+        let end = range.end.min(self.value.len());
+
+        if self.marked_range.is_none() {
+            self.push_undo(EditKind::Other);
+        }
+
+        self.value.replace_range(start..end, &sanitized);
+        if sanitized.is_empty() {
+            self.marked_range = None;
+        } else {
+            self.marked_range = Some(start..start + sanitized.len());
+        }
+
+        let insert_start_u16 = self.offset_to_utf16(start);
+        let inserted_u16_len = sanitized.encode_utf16().count();
+        self.selection = new_selected_range_utf16.map_or_else(
+            || start + sanitized.len()..start + sanitized.len(),
+            |sel| {
+                let s = insert_start_u16 + sel.start.min(inserted_u16_len);
+                let e = insert_start_u16 + sel.end.min(inserted_u16_len);
+                self.range_from_utf16(&(s..e))
+            },
+        );
+        self.selection_reversed = false;
+
+        self.fire_on_change(window, cx);
+        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let layout_ref = self.last_layout.borrow();
+        let layout = layout_ref.as_ref()?;
+        if layout.text.as_ref() != self.value {
+            return None;
+        }
+        let range = self.range_from_utf16(&range_utf16);
+        let x0 = layout.shaped.x_for_index(range.start) - layout.scroll_x;
+        let x1 = layout.shaped.x_for_index(range.end) - layout.scroll_x;
+        Some(Bounds::from_corners(
+            point(element_bounds.left() + x0, element_bounds.top()),
+            point(element_bounds.left() + x1, element_bounds.bottom()),
+        ))
+    }
+
+    fn selection_bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Bounds<Pixels>> {
+        self.bounds_for_range(range_utf16, element_bounds, window, cx)
+            .into_iter()
+            .collect()
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        pt: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let layout_ref = self.last_layout.borrow();
+        let layout = layout_ref.as_ref()?;
+        if layout.text.as_ref() != self.value {
+            return None;
+        }
+        let local = layout.bounds.localize(&pt)?;
+        let utf8 = layout
+            .shaped
+            .closest_index_for_x((local.x + layout.scroll_x).max(px(0.0)))
+            .min(self.value.len());
+        Some(self.offset_to_utf16(utf8))
+    }
+
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        !self.read_only
+    }
+
+    fn text_input_configuration(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> TextInputConfiguration {
+        let input_action = match self.policy.scope {
+            TextInputScope::Search => TextInputAction::Search,
+            TextInputScope::Url => TextInputAction::Go,
+            TextInputScope::Default | TextInputScope::Number => TextInputAction::Unspecified,
+        };
+        TextInputConfiguration {
+            autocorrect: self.policy.spell_check && self.policy.scope == TextInputScope::Default,
+            suggestions: self.policy.text_prediction,
+            input_action,
+            ..TextInputConfiguration::default()
+        }
+    }
+}
+
+/// Custom GPUI [`Element`] that registers [`ElementInputHandler`], paints
+/// selection/IME-underline/spell-check squiggles/caret, and publishes AccessKit
+/// value and placeholder metadata.
+struct TextInputElement {
+    input: Entity<TextInput>,
+    id: ElementId,
+    label: SharedString,
+    placeholder: SharedString,
+    value: SharedString,
+    read_only: bool,
+    font: Font,
+    font_size: Pixels,
+    ink: Rgba,
+    placeholder_color: Rgba,
+    selection_bg: Rgba,
+    squiggle_color: Rgba,
+}
+
+struct TextInputPrepaint {
+    shaped: ShapedLine,
+    scroll_x: Pixels,
+    is_empty: bool,
+    selection: Range<usize>,
+    caret: usize,
+    focused: bool,
+}
+
+impl Element for TextInputElement {
+    type RequestLayoutState = ();
+    type PrepaintState = TextInputPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        Some(Role::TextInput)
+    }
+
+    fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        node.set_label(self.label.as_ref());
+        node.set_value(self.value.as_ref());
+        if !self.placeholder.is_empty() {
+            node.set_placeholder(self.placeholder.as_ref());
+        }
+        if self.read_only {
+            node.set_read_only();
+        }
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.0).into();
+        style.size.height = relative(1.0).into();
+        style.min_size.height = (self.font_size * 1.25).ceil().into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let input = self.input.read(cx);
+        let is_empty = input.value.is_empty();
+        let display_text = if is_empty {
+            input.placeholder.clone()
+        } else {
+            SharedString::from(input.value.clone())
+        };
+        let text_color = if is_empty {
+            self.placeholder_color
+        } else {
+            self.ink
+        };
+        let runs = build_text_runs(
+            display_text.len(),
+            &self.font,
+            text_color,
+            if is_empty {
+                None
+            } else {
+                input.marked_range.as_ref()
+            },
+            if is_empty || input.marked_range.is_some() {
+                &[]
+            } else {
+                &input.spell_errors
+            },
+            self.squiggle_color,
+        );
+        let shaped = window
+            .text_system()
+            .shape_line(display_text, self.font_size, &runs, None);
+
+        let focused = input.focus_handle.is_focused(window);
+        let caret = input.caret();
+        let caret_x = if is_empty {
+            px(0.0)
+        } else {
+            shaped.x_for_index(caret)
+        };
+        let mut scroll_x = *input.scroll_x.borrow();
+        let visible_w = (bounds.size.width - px(2.0)).max(px(0.0));
+        if shaped.width <= visible_w {
+            scroll_x = px(0.0);
+        } else {
+            if caret_x - scroll_x > visible_w {
+                scroll_x = caret_x - visible_w;
+            } else if caret_x < scroll_x {
+                scroll_x = caret_x;
+            }
+            let max_scroll = (shaped.width - visible_w).max(px(0.0));
+            scroll_x = scroll_x.clamp(px(0.0), max_scroll);
+        }
+        *input.scroll_x.borrow_mut() = scroll_x;
+
+        TextInputPrepaint {
+            shaped,
+            scroll_x,
+            is_empty,
+            selection: input.selection.clone(),
+            caret,
+            focused,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (focus_handle, last_layout) = {
+            let input = self.input.read(cx);
+            (input.focus_handle.clone(), Rc::clone(&input.last_layout))
+        };
+
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.input.clone()),
+            cx,
+        );
+
+        let line_height = self.font_size * 1.25;
+        let text_top = bounds.origin.y + ((bounds.size.height - line_height) * 0.5).max(px(0.0));
+        let origin = point(bounds.origin.x - prepaint.scroll_x, text_top);
+
+        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            if !prepaint.is_empty && !prepaint.selection.is_empty() {
+                let x0 = prepaint.shaped.x_for_index(prepaint.selection.start) - prepaint.scroll_x;
+                let x1 = prepaint.shaped.x_for_index(prepaint.selection.end) - prepaint.scroll_x;
+                let sel_bounds = Bounds::new(
+                    point(bounds.origin.x + x0, text_top),
+                    size((x1 - x0).max(px(0.0)), line_height),
+                );
+                window.paint_quad(fill(sel_bounds, self.selection_bg));
+            }
+
+            drop(
+                prepaint
+                    .shaped
+                    .paint(origin, line_height, TextAlign::Left, None, window, cx),
+            );
+
+            if prepaint.focused && prepaint.selection.is_empty() {
+                let caret_x = if prepaint.is_empty {
+                    px(0.0)
+                } else {
+                    prepaint.shaped.x_for_index(prepaint.caret) - prepaint.scroll_x
+                };
+                let caret_bounds = Bounds::new(
+                    point(bounds.origin.x + caret_x, text_top),
+                    size(px(1.5), line_height),
+                );
+                window.paint_quad(fill(caret_bounds, self.ink));
+            }
+        });
+
+        // Cache shaped geometry for hit-testing and TSF `bounds_for_range`
+        // (local RefCell only; no `cx.notify()` and no global writes).
+        if prepaint.is_empty {
+            *last_layout.borrow_mut() = None;
+        } else {
+            *last_layout.borrow_mut() = Some(CachedInputLayout {
+                text: prepaint.shaped.text.clone(),
+                bounds,
+                scroll_x: prepaint.scroll_x,
+                shaped: prepaint.shaped.clone(),
+            });
+        }
+    }
+}
+
+/// Splits the line into `TextRun`s applying solid underline to IME marked text
+/// and wavy red underline to Windows spell-check error spans.
+fn build_text_runs(
+    total_len: usize,
+    font: &Font,
+    color: Rgba,
+    marked: Option<&Range<usize>>,
+    spell_errors: &[SpellError],
+    squiggle_color: Rgba,
+) -> Vec<TextRun> {
+    if total_len == 0 {
+        return Vec::new();
+    }
+    let base_run = |len: usize, underline: Option<UnderlineStyle>| TextRun {
+        len,
+        font: font.clone(),
+        color: color.into(),
+        background_color: None,
+        underline,
+        strikethrough: None,
+    };
+
+    if let Some(marked) = marked {
+        let start = marked.start.min(total_len);
+        let end = marked.end.min(total_len);
+        let mut runs = Vec::with_capacity(3);
+        if start > 0 {
+            runs.push(base_run(start, None));
+        }
+        if end > start {
+            runs.push(base_run(
+                end - start,
+                Some(UnderlineStyle {
+                    color: Some(color.into()),
+                    thickness: px(1.0),
+                    wavy: false,
+                }),
+            ));
+        }
+        if end < total_len {
+            runs.push(base_run(total_len - end, None));
+        }
+        return runs;
+    }
+
+    if spell_errors.is_empty() {
+        return vec![base_run(total_len, None)];
+    }
+
+    let mut runs = Vec::with_capacity(spell_errors.len() * 2 + 1);
+    let mut cursor = 0_usize;
+    for err in spell_errors {
+        let start = err.range.start.clamp(cursor, total_len);
+        let end = err.range.end.clamp(start, total_len);
+        if start > cursor {
+            runs.push(base_run(start - cursor, None));
+        }
+        if end > start {
+            runs.push(base_run(
+                end - start,
+                Some(UnderlineStyle {
+                    color: Some(squiggle_color.into()),
+                    thickness: px(1.0),
+                    wavy: true,
+                }),
+            ));
+        }
+        cursor = end;
+    }
+    if cursor < total_len {
+        runs.push(base_run(total_len - cursor, None));
+    }
+    runs
+}
+
+impl Render for TextInput {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let window_id = window.window_handle().window_id();
+        if self
+            .activation_subscription
+            .as_ref()
+            .is_none_or(|(id, _)| *id != window_id)
+        {
+            let sub = cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() && this.dragging {
+                    this.dragging = false;
+                    cx.notify();
+                }
+            });
+            self.activation_subscription = Some((window_id, sub));
+        }
+        let theme = cx.theme();
+        let (ink, placeholder_color, font_size, font_weight, pad_inline, pad_block) =
+            match self.variant {
+                TextInputVariant::Bare => (
+                    self.ink_override.unwrap_or(theme.chrome_ink.text),
+                    self.placeholder_override.unwrap_or(theme.chrome_ink.muted),
+                    theme.scale_font(theme.typography.size),
+                    FontWeight::NORMAL,
+                    px(0.0),
+                    px(0.0),
+                ),
+                TextInputVariant::Search { attached } => {
+                    // Exact metrics from `search_input_style.cpp:39-53`.
+                    let scale = if attached {
+                        1.0
+                    } else {
+                        OVERLAY.input_font_scale
+                    };
+                    let base: f32 = theme.typography.size.into();
+                    let pad_x = if attached {
+                        theme.spacing.field_padding
+                    } else {
+                        OVERLAY.input_padding
+                    };
+                    let pad_y = if attached {
+                        px(0.0)
+                    } else {
+                        OVERLAY.input_padding
+                    };
+                    (
+                        self.ink_override.unwrap_or(theme.search.input),
+                        self.placeholder_override
+                            .unwrap_or(theme.search.description),
+                        theme.scale_font(px(base * scale)),
+                        FontWeight::MEDIUM,
+                        pad_x,
+                        pad_y,
+                    )
+                }
+            };
+
+        let selection_bg = theme.palette.selection;
+        let squiggle_color = if theme.system.high_contrast {
+            ink
+        } else {
+            SPELL_SQUIGGLE_COLOR
+        };
+        let font = Font {
+            family: theme.typography.family.clone(),
+            weight: font_weight,
+            ..Font::default()
+        };
+
+        let inner = TextInputElement {
+            input: cx.entity(),
+            id: (self.id.clone(), "text-field").into(),
+            label: self.label.clone(),
+            placeholder: self.placeholder.clone(),
+            value: SharedString::from(self.value.clone()),
+            read_only: self.read_only,
+            font,
+            font_size,
+            ink,
+            placeholder_color,
+            selection_bg,
+            squiggle_color,
+        };
+
+        let drag_capture = self.dragging.then(|| {
+            let weak = cx.entity().downgrade();
+            let move_weak = weak.clone();
+            let up_weak = weak;
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    let move_weak = move_weak;
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            drop(move_weak.update(cx, |this, cx| {
+                                this.handle_mouse_move(event, window, cx);
+                            }));
+                        }
+                    });
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                            drop(up_weak.update(cx, |this, cx| {
+                                this.handle_mouse_up(event, window, cx);
+                            }));
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
+
+        let min_h = (font_size * 1.25).ceil() + pad_block * 2.0;
+
+        div()
+            .id(self.id.clone())
+            .track_focus(&self.focus_handle)
+            .w_full()
+            .h_full()
+            .min_h(min_h)
+            .flex()
+            .items_center()
+            .px(pad_inline)
+            .py(pad_block)
+            .overflow_hidden()
+            .cursor(CursorStyle::IBeam)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(Self::handle_right_mouse_down),
+            )
+            .children(drag_capture)
+            .child(inner)
+    }
+}
+
+fn sanitize_single_line(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}

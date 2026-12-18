@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 00:32:32 +0530
+Subject: [PATCH 08/20] gpui: Add per-window frame presented callback
+
+---
+ crates/gpui/src/app.rs    | 21 +++++++++++++++++++--
+ crates/gpui/src/window.rs | 28 ++++++++++++++++++++++++++++
+ 2 files changed, 47 insertions(+), 2 deletions(-)
+
+diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
+index ed9a9046..aa30ce17 100644
+--- a/crates/gpui/src/app.rs
++++ b/crates/gpui/src/app.rs
+@@ -1795,7 +1795,8 @@ impl App {
+         options: crate::WindowOptions,
+         build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+     ) -> anyhow::Result<WindowHandle<V>> {
+-        self.update(|cx| {
++        let mut initial_draw = None;
++        let result = self.update(|cx| {
+             let id = cx.windows.insert(None);
+             let handle = WindowHandle::new(id);
+             match Window::new(handle.into(), options, cx) {
+@@ -1818,8 +1819,17 @@ impl App {
+                     // this didn't cause any issues on non windows platforms as it seems we always won the race to on_request_frame
+                     // on windows we quite frequently lose the race and return a window that has never rendered, which leads to a crash
+                     // where DispatchTree::root_node_id asserts on empty nodes
++                    let initial_draw_started = window
++                        .frame_presented_callback
++                        .borrow()
++                        .is_some()
++                        .then(Instant::now);
+                     let clear = window.draw(cx);
+                     clear.clear(cx);
++                    if let Some(started) = initial_draw_started {
++                        initial_draw =
++                            Some((window.frame_presented_callback.clone(), started.elapsed()));
++                    }
+ 
+                     cx.window_handles.insert(id, window.handle);
+                     cx.windows.get_mut(id).unwrap().replace(Box::new(window));
+@@ -1830,7 +1840,14 @@ impl App {
+                     Err(e)
+                 }
+             }
+-        })
++        });
++        if let Some((callback, elapsed)) = initial_draw
++            && let Ok(mut slot) = callback.try_borrow_mut()
++            && let Some(callback) = slot.as_deref_mut()
++        {
++            callback(elapsed);
++        }
++        result
+     }
+ 
+     /// Instructs the platform to activate the application by bringing it to the foreground.
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index e7b7b247..ab3a4636 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1554,6 +1554,8 @@ impl WindowGlyphCache {
+     }
+ }
+ 
++type FramePresentedCallback = Box<dyn FnMut(Duration)>;
++
+ /// Holds the state for a specific window.
+ pub struct Window {
+     pub(crate) handle: AnyWindowHandle,
+@@ -1611,6 +1613,7 @@ pub struct Window {
+     pub(crate) next_tooltip_id: TooltipId,
+     pub(crate) tooltip_bounds: Option<TooltipBounds>,
+     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
++    pub(crate) frame_presented_callback: Rc<RefCell<Option<FramePresentedCallback>>>,
+     pub(crate) dirty_views: FxHashSet<EntityId>,
+     focus_listeners: SingleSubscriberSet<AnyWindowFocusListener>,
+     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
+@@ -2097,6 +2100,8 @@ impl Window {
+         let needs_present = Rc::new(Cell::new(false));
+         let scene_animation_interval = Rc::new(Cell::new(None::<Duration>));
+         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
++        let frame_presented_callback: Rc<RefCell<Option<FramePresentedCallback>>> =
++            Default::default();
+         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
+ 
+         platform_window
+@@ -2258,6 +2263,7 @@ impl Window {
+             let needs_present = needs_present.clone();
+             let scene_animation_interval = scene_animation_interval.clone();
+             let next_frame_callbacks = next_frame_callbacks.clone();
++            let frame_presented_callback = frame_presented_callback.clone();
+             let input_rate_tracker = input_rate_tracker.clone();
+             let mut deferred_force_render = false;
+             let mut frame_pacer = FramePacer::default();
+@@ -2416,6 +2422,14 @@ impl Window {
+                     || needs_present.get()
+                     || scene_animation_interval.get().is_some()
+                     || high_rate_input;
++                let frame_started = (should_draw || needs_present)
++                    .then(|| {
++                        frame_presented_callback
++                            .borrow()
++                            .is_some()
++                            .then(Instant::now)
++                    })
++                    .flatten();
+                 if should_draw {
+                     measure("frame duration", || {
+                         handle
+@@ -2453,6 +2467,14 @@ impl Window {
+                         })
+                         .log_err();
+                 }
++                if let Some(started) = frame_started {
++                    let elapsed = started.elapsed();
++                    if let Ok(mut slot) = frame_presented_callback.try_borrow_mut()
++                        && let Some(callback) = slot.as_deref_mut()
++                    {
++                        callback(elapsed);
++                    }
++                }
+ 
+                 handle
+                     .update(&mut cx, |_, window, _| {
+@@ -2825,6 +2847,7 @@ impl Window {
+             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+             next_frame_callbacks,
++            frame_presented_callback,
+             next_hitbox_id: HitboxId(0),
+             native_views: Vec::new(),
+             next_native_view_id: 0,
+@@ -3071,6 +3094,11 @@ impl Window {
+             }))
+     }
+ 
++    /// Sets a callback invoked with the elapsed duration after each frame draw or present completes.
++    pub fn set_frame_presented_callback(&self, callback: Option<Box<dyn FnMut(Duration)>>) {
++        *self.frame_presented_callback.borrow_mut() = callback;
++    }
++
+     /// Replaces the root entity of the window with a new one.
+     pub fn replace_root<E>(
+         &mut self,

@@ -1,0 +1,161 @@
+{
+  "code": {
+    "fluent": "code",
+    "lucide": "code",
+    "phosphor": "code",
+    "tabler": "code",
+    "radix": "Code"
+  },
+  "shuffle": {
+    "fluent": "arrow_shuffle",
+    "lucide": "shuffle",
+    "phosphor": "shuffle",
+    "tabler": "arrows-shuffle",
+    "radix": "Shuffle"
+  },
+  "flash": {
+    "fluent": "flash",
+    "lucide": "zap",
+    "phosphor": "lightning",
+    "tabler": "bolt",
+    "radix": "LightningBolt"
+  },
+  "power": {
+    "fluent": "power",
+    "lucide": "power",
+    "phosphor": "power",
+    "tabler": "power"
+  },
+  "sun": {
+    "fluent": "weather_sunny",
+    "lucide": "sun",
+    "phosphor": "sun",
+    "tabler": "sun",
+    "radix": "Sun"
+  },
+  "text_case": {
+    "fluent": "text_case_lowercase",
+    "lucide": "case-sensitive",
+    "phosphor": "text-aa",
+    "tabler": "letter-case",
+    "radix": "LetterCaseToggle"
+  },
+  "text_size": {
+    "fluent": "text_font_size",
+    "lucide": "type",
+    "phosphor": "text-t",
+    "tabler": "text-size",
+    "radix": "FontSize"
+  },
+  "color": {
+    "fluent": "color",
+    "lucide": "palette",
+    "phosphor": "palette",
+    "tabler": "palette",
+    "radix": "ColorWheel"
+  },
+  "copy": {
+    "fluent": "copy",
+    "lucide": "copy",
+    "phosphor": "copy",
+    "tabler": "copy",
+    "radix": "Copy"
+  },
+  "cut": {
+    "fluent": "cut",
+    "lucide": "scissors",
+    "phosphor": "scissors",
+    "tabler": "scissors",
+    "radix": "Scissors"
+  },
+  "clipboard_paste": {
+    "fluent": "clipboard_paste",
+    "lucide": "clipboard-paste",
+    "phosphor": "clipboard-text",
+    "tabler": "clipboard-text",
+    "radix": "Clipboard"
+  },
+  "delete": {
+    "fluent": "delete",
+    "lucide": "trash-2",
+    "phosphor": "trash",
+    "tabler": "trash",
+    "radix": "Trash"
+  },
+  "edit": {
+    "fluent": "edit",
+    "lucide": "pencil",
+    "phosphor": "pencil",
+    "tabler": "pencil",
+    "radix": "Pencil1"
+  },
+  "emoji": {
+    "fluent": "emoji",
+    "lucide": "smile",
+    "phosphor": "smiley",
+    "tabler": "mood-smile",
+    "radix": "Face"
+  },
+  "image": {
+    "fluent": "image",
+    "lucide": "image",
+    "phosphor": "image",
+    "tabler": "photo",
+    "radix": "Image"
+  },
+  "image_copy": {
+    "fluent": "image_copy",
+    "lucide": "images",
+    "phosphor": "images",
+    "tabler": "library-photo"
+  },
+  "save": {
+    "fluent": "save",
+    "lucide": "save",
+    "phosphor": "floppy-disk",
+    "tabler": "device-floppy"
+  },
+  "save_image": {
+    "fluent": "save_image",
+    "lucide": "image-down",
+    "phosphor": "image-square",
+    "tabler": "photo-down"
+  },
+  "undo": {
+    "fluent": "arrow_undo",
+    "lucide": "undo",
+    "phosphor": "arrow-u-up-left",
+    "tabler": "arrow-back-up",
+    "radix": "Reset"
+  },
+  "redo": {
+    "fluent": "arrow_redo",
+    "lucide": "redo",
+    "phosphor": "arrow-u-up-right",
+    "tabler": "arrow-forward-up"
+  },
+  "text_grammar_checkmark": {
+    "fluent": "text_grammar_checkmark",
+    "lucide": "spell-check",
+    "tabler": "text-spellcheck"
+  },
+  "text_proofing_tools": {
+    "fluent": "text_proofing_tools",
+    "lucide": "spell-check",
+    "tabler": "text-spellcheck"
+  },
+  "zoom_in": {
+    "fluent": "zoom_in",
+    "lucide": "zoom-in",
+    "phosphor": "magnifying-glass-plus",
+    "tabler": "zoom-in",
+    "radix": "ZoomIn"
+  },
+  "target": {
+    "fluent": "target",
+    "lucide": "target",
+    "phosphor": "target",
+    "tabler": "target",
+    "radix": "Target"
+  }
+}

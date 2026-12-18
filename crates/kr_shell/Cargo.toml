@@ -1,0 +1,16 @@
+[package]
+name = "kr_shell"
+description = "Krypton's browser UI, drawn with GPUI"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui.workspace = true
+kr_core.workspace = true
+kr_i18n.workspace = true
+kr_ui.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true
