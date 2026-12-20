@@ -7,17 +7,33 @@
 #![expect(unsafe_code, reason = "Win32 and WinRT FFI")]
 
 #[cfg(windows)]
+mod address_composition;
+#[cfg(windows)]
+mod backdrop_composition;
+#[cfg(windows)]
+mod clipboard_link;
+#[cfg(windows)]
+mod composition_bitmap;
+#[cfg(windows)]
 mod interface_fonts;
 mod library_calendar;
 #[cfg(windows)]
+mod page_share;
+#[cfg(windows)]
 mod spell_check;
+#[cfg(windows)]
+mod sprite_composition;
 #[cfg(windows)]
 mod system_theme;
 pub mod winappsdk;
 
 #[cfg(windows)]
+pub use clipboard_link::new_clipboard_link;
+#[cfg(windows)]
 pub use interface_fonts::{InterfaceFont, installed_interface_fonts};
 pub use library_calendar::WindowsLibraryCalendar;
+#[cfg(windows)]
+pub use page_share::PageShare;
 #[cfg(windows)]
 pub use spell_check::WindowsSpellChecker;
 
@@ -52,7 +68,20 @@ pub fn init_system_theme(cx: &mut App) {
 /// No-op on non-Windows platforms.
 pub fn init_system_theme_with_mode(mode: SystemThemeMode, cx: &mut App) {
     #[cfg(windows)]
-    system_theme::init(mode, cx);
+    {
+        system_theme::init(mode, cx);
+        if kr_ui::composition_layer::system_composition_probe_enabled() {
+            kr_ui::compositor_progress::install_progress_compositor(
+                address_composition::create,
+                cx,
+            );
+            kr_ui::compositor_sprite::install_sprite_compositor(sprite_composition::create, cx);
+            kr_ui::compositor_backdrop::install_backdrop_compositor(
+                backdrop_composition::create,
+                cx,
+            );
+        }
+    }
     #[cfg(not(windows))]
     let _ = (mode, cx);
 }

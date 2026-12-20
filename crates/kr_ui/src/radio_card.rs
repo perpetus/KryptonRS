@@ -182,7 +182,7 @@ impl RenderOnce for RadioCard {
             .when_some(self.height, Styled::h)
             .when_some(self.max_width, Styled::max_w)
             .when_some(self.padding, Styled::p)
-            .rounded(self.radius)
+            .rounded(cx.theme().resolve_radius(self.radius))
             .border(self.border_width)
             .border_color(border)
             .bg(surface)
@@ -335,7 +335,10 @@ impl RenderOnce for SegmentedChoice {
             .flex_none()
             .flex()
             .items_center()
-            .rounded(APPEARANCE_CONTROLS.segmented_radius)
+            .rounded(
+                cx.theme()
+                    .resolve_radius(APPEARANCE_CONTROLS.segmented_radius),
+            )
             .border(SETTINGS.border_width)
             .border_color(border)
             .bg(surface)
@@ -363,7 +366,10 @@ impl RenderOnce for SegmentedChoice {
                     .role(Role::RadioButton)
                     .aria_label(label.clone())
                     .p(APPEARANCE_CONTROLS.segment_padding)
-                    .rounded(APPEARANCE_CONTROLS.segmented_radius)
+                    .rounded(
+                        cx.theme()
+                            .resolve_radius(APPEARANCE_CONTROLS.segmented_radius),
+                    )
                     .bg(if active { active_fill } else { surface })
                     .text_size(theme.scale_font(SETTINGS.body_size))
                     .font_weight(if active {

@@ -60,7 +60,7 @@ fn model_action_button(
         .min_h(SETTINGS.button_min_height)
         .px(SETTINGS.button_padding_inline)
         .py(SETTINGS.button_padding_block)
-        .rounded(SETTINGS.card_radius)
+        .rounded(style.card_radius)
         .border(SETTINGS.border_width)
         .border_color(style.border)
         .bg(style.surface)

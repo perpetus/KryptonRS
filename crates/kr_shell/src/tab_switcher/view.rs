@@ -1,22 +1,33 @@
 //! Ctrl+Tab switcher popup view (`tab_switcher.cpp:32-259`).
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::prelude::*;
 use gpui::{
-    Context, FocusHandle, ImageSource, KeyDownEvent, ObjectFit, Render, SharedString, WeakEntity,
-    Window, div, img, px,
+    Context, FocusHandle, ImageSource, IntoElement, KeyDownEvent, ObjectFit, Render, SharedString,
+    SubtreeTransform, WeakEntity, Window, div, img, px,
 };
 use kr_core::{
     core::{geometry::Rect, ids::TabId},
     model::{appearance::MenuMaterialKind, tab_switcher::TAB_SWITCHER_PAGE_SIZE},
     presentation::tab_switcher::{TabSwitcherMetrics, present_tab_switcher},
 };
-use kr_ui::{ActiveTheme as _, tokens::tabs::TAB_SWITCHER};
+use kr_ui::{
+    ActiveTheme as _,
+    tokens::{
+        motion::{SWITCHER_ENTRANCE_MS, SWITCHER_SELECTION_MS, SWITCHER_SELECTION_SCALE, curves},
+        tabs::TAB_SWITCHER,
+    },
+};
 
 use crate::{
     Browser, ShellSession,
     chrome::{
+        content_fade::ContentFade,
         image_cache::StoreImageCache,
         popup_backdrop::{
             PopupBackdropHandle, PopupBackdropRectPx, PopupBackdropSpec, attach_popup_backdrop,
@@ -32,6 +43,29 @@ struct CardSnapshot {
     thumbnail: Option<std::sync::Arc<gpui::RenderImage>>,
     sleeping: bool,
     selected: bool,
+    selection: Option<SelectionFade>,
+}
+
+#[derive(Clone, Copy)]
+struct SelectionFade {
+    from: f32,
+    started: Instant,
+    duration: Duration,
+}
+
+impl CardSnapshot {
+    fn selection(&self, now: Instant, motion: bool) -> f32 {
+        let target = f32::from(u8::from(self.selected));
+        if motion && let Some(fade) = self.selection {
+            let elapsed = now.saturating_duration_since(fade.started);
+            if elapsed < fade.duration {
+                let progress = curves::SWITCHER_SELECTION
+                    .evaluate(elapsed.as_secs_f32() / fade.duration.as_secs_f32());
+                return fade.from + (target - fade.from) * progress;
+            }
+        }
+        target
+    }
 }
 
 /// Full-page overlay showing one horizontal row of up to 5 Ctrl+Tab cards.
@@ -47,6 +81,8 @@ pub(super) struct TabSwitcherView {
     display_index: usize,
     total: usize,
     columns: usize,
+    entry: ContentFade,
+    entry_generation: u64,
 }
 
 impl TabSwitcherView {
@@ -62,7 +98,7 @@ impl TabSwitcherView {
         let focus = cx.focus_handle();
         window.on_window_should_close(cx, move |_, _| allow_close.get());
         let scale = window.scale_factor();
-        let spec = backdrop_spec(page_rect, scale);
+        let spec = backdrop_spec(page_rect, scale, cx);
         let backdrop = attach_popup_backdrop(window, spec, cx);
         if let Some(handle) = backdrop.as_ref() {
             let weak = cx.entity().downgrade();
@@ -82,13 +118,21 @@ impl TabSwitcherView {
             display_index: 1,
             total: 0,
             columns: metrics.columns,
+            entry: ContentFade::new(window),
+            entry_generation: 0,
         };
         this.sync_from_session(page_rect, metrics, window, cx);
         window.focus(&this.focus, cx);
         this
     }
 
-    pub(super) fn prepare_hidden(&mut self, _cx: &mut Context<Self>) {
+    pub(super) fn prepare_shown(&mut self, window: &Window, cx: &Context<Self>) {
+        self.entry_generation = self.entry_generation.wrapping_add(1);
+        self.entry.start_for(window, SWITCHER_ENTRANCE_MS, cx);
+    }
+
+    pub(super) fn prepare_hidden(&mut self, window: &Window) {
+        self.entry.stop(window);
         self.cards.clear();
         self.image_cache.clear();
     }
@@ -127,10 +171,48 @@ impl TabSwitcherView {
         } else {
             page.first + page.selected + 1
         };
+        let now = Instant::now();
+        let theme = cx.theme();
+        let animate = theme.animations_enabled(cx);
+        let duration = theme.duration(SWITCHER_SELECTION_MS);
+        let mut previous_cards = self.cards.iter();
+        let previous: [_; TAB_SWITCHER_PAGE_SIZE] = std::array::from_fn(|_| {
+            previous_cards.next().map(|card| {
+                (
+                    card.id,
+                    card.selected,
+                    card.selection,
+                    card.selection(now, animate),
+                )
+            })
+        });
         self.cards.clear();
         for (slot, entry) in page.items().iter().enumerate() {
             let Some(item) = entry else {
                 continue;
+            };
+            let selected = slot == page.selected;
+            let prior = previous.iter().flatten().find(|(id, ..)| *id == item.tab);
+            let selection = if !animate || duration.is_zero() {
+                None
+            } else if let Some((_, was_selected, animation, sample)) = prior {
+                if *was_selected == selected {
+                    *animation
+                } else {
+                    Some(SelectionFade {
+                        from: *sample,
+                        started: now,
+                        duration,
+                    })
+                }
+            } else if selected && previous.iter().any(Option::is_some) {
+                Some(SelectionFade {
+                    from: 0.0,
+                    started: now,
+                    duration,
+                })
+            } else {
+                None
             };
             self.cards.push(CardSnapshot {
                 id: item.tab,
@@ -143,7 +225,8 @@ impl TabSwitcherView {
                     .thumbnail
                     .and_then(|id| self.image_cache.resolve(id, store.images())),
                 sleeping: item.sleeping,
-                selected: slot == page.selected,
+                selected,
+                selection,
             });
         }
         cx.notify();
@@ -216,7 +299,8 @@ impl TabSwitcherView {
 }
 
 impl Render for TabSwitcherView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.entry.settle_if_disabled(window, cx);
         let theme = cx.theme();
         let high_contrast = theme.system.high_contrast;
         let expects_backdrop = !high_contrast
@@ -248,13 +332,21 @@ impl Render for TabSwitcherView {
         let surface_width = px(self.metrics.bounds.width.max(1.0));
         let image_height = px(self.metrics.image_height.max(1.0));
 
+        let now = Instant::now();
+        let animate = theme.animations_enabled(cx);
+        if animate
+            && self.cards.iter().any(|card| {
+                card.selection
+                    .is_some_and(|fade| now.saturating_duration_since(fade.started) < fade.duration)
+            })
+        {
+            window.request_animation_frame();
+        }
+
         let cards = self.cards.iter().map(|card| {
             let index = card.index;
-            let border = if card.selected {
-                selected_border
-            } else {
-                gpui::transparent_black().into()
-            };
+            let selection = card.selection(now, animate);
+            let border = kr_ui::color::with_opacity(selected_border, selection);
             let placeholder = if card.sleeping {
                 kr_i18n::t!("tab-preview-tab-sleeping")
             } else {
@@ -263,14 +355,15 @@ impl Render for TabSwitcherView {
             let favicon = card.favicon.clone();
             let thumbnail = card.thumbnail.clone();
 
-            div()
+            let element = div()
                 .id(("tab-switcher-card", card.id.get()))
                 .role(gpui::Role::Button)
                 .aria_label(card.title.clone())
+                .aria_selected(card.selected)
                 .flex_1()
                 .min_w(px(0.0))
                 .p(TAB_SWITCHER.card_padding)
-                .rounded(TAB_SWITCHER.card_radius)
+                .rounded(cx.theme().resolve_radius(TAB_SWITCHER.card_radius))
                 .border(TAB_SWITCHER.border_width)
                 .border_color(border)
                 .cursor_pointer()
@@ -308,7 +401,7 @@ impl Render for TabSwitcherView {
                     div()
                         .w_full()
                         .h(image_height)
-                        .rounded(TAB_SWITCHER.card_radius)
+                        .rounded(cx.theme().resolve_radius(TAB_SWITCHER.card_radius))
                         .overflow_hidden()
                         .bg(thumbnail_bg)
                         .flex()
@@ -331,8 +424,58 @@ impl Render for TabSwitcherView {
                                 )
                             }
                         }),
+                );
+            if animate && selection > 0.0 {
+                gpui::transformed(
+                    element,
+                    SubtreeTransform {
+                        scale: 1.0 + selection * SWITCHER_SELECTION_SCALE,
+                        ..SubtreeTransform::default()
+                    },
                 )
+                .into_any_element()
+            } else {
+                element.into_any_element()
+            }
         });
+
+        let surface = div()
+            .id("tab-switcher-surface")
+            .role(gpui::Role::Dialog)
+            .aria_label(aria_name)
+            .w(surface_width)
+            .p(TAB_SWITCHER.padding)
+            .rounded(cx.theme().resolve_radius(TAB_SWITCHER.radius))
+            .flex()
+            .flex_col()
+            .gap(TAB_SWITCHER.header_gap)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(|_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .text_size(heading_size)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(text_color)
+                    .child(heading_text),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .gap(TAB_SWITCHER.gap)
+                    .children(cards),
+            )
+            .child(
+                div()
+                    .text_size(hint_size)
+                    .text_color(muted_color)
+                    .child(hint_text),
+            );
 
         div()
             .id("tab-switcher-overlay")
@@ -347,45 +490,7 @@ impl Render for TabSwitcherView {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.dismiss(cx);
             }))
-            .child(
-                div()
-                    .id("tab-switcher-surface")
-                    .role(gpui::Role::Dialog)
-                    .aria_label(aria_name)
-                    .w(surface_width)
-                    .p(TAB_SWITCHER.padding)
-                    .rounded(TAB_SWITCHER.radius)
-                    .flex()
-                    .flex_col()
-                    .gap(TAB_SWITCHER.header_gap)
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(|_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .text_size(heading_size)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(text_color)
-                            .child(heading_text),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_row()
-                            .gap(TAB_SWITCHER.gap)
-                            .children(cards),
-                    )
-                    .child(
-                        div()
-                            .text_size(hint_size)
-                            .text_color(muted_color)
-                            .child(hint_text),
-                    ),
-            )
+            .child(self.entry.wrap(surface, self.entry_generation))
     }
 }
 
@@ -407,10 +512,10 @@ fn content_rect_px(rect: Rect, scale: f32) -> PopupBackdropRectPx {
     }
 }
 
-fn backdrop_spec(rect: Rect, scale: f32) -> PopupBackdropSpec {
+fn backdrop_spec(rect: Rect, scale: f32, cx: &gpui::App) -> PopupBackdropSpec {
     PopupBackdropSpec {
         material: MenuMaterialKind::AcrylicThin,
-        corner_radius_dip: f32::from(TAB_SWITCHER.radius),
+        corner_radius_dip: f32::from(cx.theme().resolve_radius(TAB_SWITCHER.radius)),
         border_thickness_dip: 0.0,
         content_rect: content_rect_px(rect, scale),
     }

@@ -1,0 +1,830 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 21:17:01 +0530
+Subject: [PATCH 32/33] windows: blur bounded subtrees with pooled Direct3D
+ targets
+
+---
+ crates/gpui/src/elements/scaled.rs            |  16 +-
+ crates/gpui/src/fast/rounded_clip.rs          |  46 ++
+ crates/gpui/src/fast/rounded_clip_scene.rs    |   6 +-
+ crates/gpui/src/window.rs                     |   2 +-
+ crates/gpui_renderer_d3d11/build.rs           |   3 +-
+ .../src/directx_renderer.rs                   |   3 +
+ crates/gpui_renderer_d3d11/src/fast/blur.rs   | 497 ++++++++++++++++++
+ crates/gpui_renderer_d3d11/src/fast/frame.rs  |   1 +
+ .../src/fast/layers/raster.rs                 |   1 +
+ crates/gpui_renderer_d3d11/src/fast/mod.rs    |   1 +
+ .../src/fast/rounded_clip.rs                  |   3 +
+ .../src/fast/rounded_clip_shader_build.rs     |  37 ++
+ 12 files changed, 611 insertions(+), 5 deletions(-)
+ create mode 100644 crates/gpui_renderer_d3d11/src/fast/blur.rs
+
+diff --git a/crates/gpui/src/elements/scaled.rs b/crates/gpui/src/elements/scaled.rs
+index 5bd93f17..123a3e10 100644
+--- a/crates/gpui/src/elements/scaled.rs
++++ b/crates/gpui/src/elements/scaled.rs
+@@ -52,6 +52,7 @@ pub fn transformed(child: impl IntoElement, transform: SubtreeTransform) -> Tran
+     Transformed {
+         child: child.into_any_element(),
+         transform,
++        blur: Pixels::ZERO,
+     }
+ }
+ 
+@@ -62,6 +63,17 @@ pub type Scaled = Transformed;
+ pub struct Transformed {
+     child: AnyElement,
+     transform: SubtreeTransform,
++    blur: Pixels,
++}
++
++impl Transformed {
++    /// Applies a bounded Gaussian filter with this standard deviation in
++    /// logical pixels. Unsupported renderers paint the transformed child
++    /// without blur. Its layout and input geometry are unchanged.
++    pub fn gaussian_blur(mut self, sigma: Pixels) -> Self {
++        self.blur = sigma;
++        self
++    }
+ }
+ 
+ impl Element for Transformed {
+@@ -110,7 +122,9 @@ impl Element for Transformed {
+         cx: &mut App,
+     ) {
+         window.with_visual_transform(bounds, self.transform, |window| {
+-            self.child.paint(window, cx);
++            crate::fast::rounded_clip::blur(bounds, self.blur, window, |window| {
++                self.child.paint(window, cx);
++            });
+         });
+     }
+ }
+diff --git a/crates/gpui/src/fast/rounded_clip.rs b/crates/gpui/src/fast/rounded_clip.rs
+index be051aed..8af35f35 100644
+--- a/crates/gpui/src/fast/rounded_clip.rs
++++ b/crates/gpui/src/fast/rounded_clip.rs
+@@ -64,6 +64,12 @@ impl ClipOperation {
+ }
+ 
+ impl Shape {
++    /// A negative radius cannot represent a CSS corner. Reuse the retained
++    /// paint-scope marker to carry a blur radius through replay and tiling.
++    pub(crate) fn blur_sigma(self) -> f32 {
++        (-self.radii.top_left.width.0).max(0.0)
++    }
++
+     fn for_style(style: &Style, bounds: Bounds<Pixels>, rem: Pixels, scale: f32) -> Option<Self> {
+         // CSS curves overflow's padding edge only when both axes clip.
+         if style.overflow.x == Overflow::Visible || style.overflow.y == Overflow::Visible {
+@@ -129,6 +135,42 @@ impl Shape {
+     }
+ }
+ 
++pub(crate) fn blur(
++    bounds: Bounds<Pixels>,
++    sigma: Pixels,
++    window: &mut Window,
++    paint: impl FnOnce(&mut Window),
++) {
++    if !cfg!(target_os = "windows") || !f32::from(sigma).is_finite() || sigma <= Pixels::ZERO {
++        return paint(window);
++    }
++    let scale = window.scale_factor();
++    // Three standard deviations include all but 0.27% of a Gaussian's
++    // weight. Keep the support inside the already established viewport.
++    let clip = window
++        .visual_scale
++        .map_or(window.content_mask().bounds, |scale| scale.clip);
++    let visible = window
++        .visual_bounds(bounds.dilate(sigma * 3.0))
++        .intersect(&clip);
++    if visible.is_empty() {
++        return paint(window);
++    }
++    let sigma = f32::from(sigma) * scale * window.visual_scale.map_or(1.0, |scale| scale.factor);
++    let shape = Shape {
++        bounds: visible.scale(scale),
++        radii: Corners {
++            top_left: size(ScaledPixels(-sigma), ScaledPixels(0.0)),
++            ..Corners::default()
++        },
++    };
++    record_transformed(&mut window.next_frame.scene, ClipOperation::Begin(shape));
++    let subpixel = std::mem::replace(&mut window.can_use_subpixel_rendering, false);
++    paint(window);
++    window.can_use_subpixel_rendering = subpixel;
++    record(&mut window.next_frame.scene, ClipOperation::End);
++}
++
+ /// Hitboxes use rectangular bounds. A native view under a rounded clip only
+ /// receives a pointer where its opening was painted, including ancestor clips.
+ pub(crate) fn hit_native_view(
+@@ -238,6 +280,10 @@ pub(crate) fn record(scene: &mut Scene, operation: ClipOperation) {
+         }
+         (operation, _) => operation,
+     };
++    record_transformed(scene, operation);
++}
++
++fn record_transformed(scene: &mut Scene, operation: ClipOperation) {
+     scene.fast_rounded_clip.compiled = false;
+     let index = scene.len();
+     match operation {
+diff --git a/crates/gpui/src/fast/rounded_clip_scene.rs b/crates/gpui/src/fast/rounded_clip_scene.rs
+index 6a520880..e3d4105e 100644
+--- a/crates/gpui/src/fast/rounded_clip_scene.rs
++++ b/crates/gpui/src/fast/rounded_clip_scene.rs
+@@ -87,7 +87,7 @@ pub(crate) fn compile(scene: &mut Scene) {
+                 let key = LayerKey(0x0100_0000 + parent.layers.frames.len() as u32);
+                 parent.layers.frames.push(LayerFrame {
+                     key,
+-                    generation: 0,
++                    generation: u64::from(shape.blur_sigma().to_bits()),
+                     background: Rgba::default(),
+                     tile_size: 0,
+                     content: LayerContent::from(child),
+@@ -103,7 +103,9 @@ pub(crate) fn compile(scene: &mut Scene) {
+                     content_mask: ContentMask {
+                         bounds: shape.bounds,
+                     },
+-                    corner_radii: shape.radii.map(|radius| radius.width),
++                    corner_radii: shape
++                        .radii
++                        .map(|radius| radius.width.max(ScaledPixels(0.0))),
+                     tile: AtlasTile {
+                         texture_id: AtlasTextureId {
+                             index: CLIP_TEXTURE_BASE + key.0 - 0x0100_0000,
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 96d3f1f5..be5588d5 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1574,7 +1574,7 @@ pub struct Window {
+     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+     /// Whether the platform window can show subpixel text, read once per frame because some
+     /// platforms borrow or lock the window to answer.
+-    can_use_subpixel_rendering: bool,
++    pub(crate) can_use_subpixel_rendering: bool,
+     rem_size: Pixels,
+     /// The stack of override values for the window's rem size.
+     ///
+diff --git a/crates/gpui_renderer_d3d11/build.rs b/crates/gpui_renderer_d3d11/build.rs
+index 27a67c1c..42b8e710 100644
+--- a/crates/gpui_renderer_d3d11/build.rs
++++ b/crates/gpui_renderer_d3d11/build.rs
+@@ -8,7 +8,7 @@ use std::{
+     path::{Path, PathBuf},
+ };
+ 
+-const SHADER_MODULES: [&str; 8] = [
++const SHADER_MODULES: [&str; 9] = [
+     "quad",
+     "opaque_quad",
+     "shadow",
+@@ -17,6 +17,7 @@ const SHADER_MODULES: [&str; 8] = [
+     "monochrome_sprite",
+     "subpixel_sprite",
+     "polychrome_sprite",
++    "gaussian_blur",
+ ];
+ 
+ /// Pairs of (entry point suffix, compiled file suffix).
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index 427beb4b..ad04af1f 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -2050,6 +2050,7 @@ pub(crate) mod shader_resources {
+         MonochromeSprite,
+         SubpixelSprite,
+         PolychromeSprite,
++        GaussianBlur,
+     }
+ 
+     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+@@ -2094,6 +2095,8 @@ pub(crate) mod shader_resources {
+             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
+                 compiled_shader!("polychrome_sprite_ps")
+             }
++            (ShaderModule::GaussianBlur, ShaderStage::Vertex) => compiled_shader!("gaussian_blur_vs"),
++            (ShaderModule::GaussianBlur, ShaderStage::Fragment) => compiled_shader!("gaussian_blur_ps"),
+         };
+         // The build script emits empty placeholders when it cannot run fxc.exe.
+         anyhow::ensure!(
+diff --git a/crates/gpui_renderer_d3d11/src/fast/blur.rs b/crates/gpui_renderer_d3d11/src/fast/blur.rs
+new file mode 100644
+index 00000000..3f153c61
+--- /dev/null
++++ b/crates/gpui_renderer_d3d11/src/fast/blur.rs
+@@ -0,0 +1,497 @@
++//! Separable Gaussian blur for bounded paint groups. The blur never reads a
++//! window target or a backdrop. Each renderer reuses one pair of scratch
++//! textures across sequential groups and releases them after the last group.
++
++use std::{slice, sync::Once};
++
++use anyhow::{Context as _, Result, ensure};
++use gpui::{Bounds, LayerFrame, ScaledPixels, Scene};
++use windows::Win32::Graphics::{
++    Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
++    Direct3D11::{
++        D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
++        D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD,
++        D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_ALWAYS, D3D11_CULL_NONE,
++        D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, D3D11_RASTERIZER_DESC,
++        D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_BORDER, D3D11_TEXTURE2D_DESC,
++        D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer,
++        ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
++        ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
++        ID3D11ShaderResourceView, ID3D11VertexShader,
++    },
++    Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
++};
++
++use crate::directx_renderer::{
++    DirectXRenderPipelines,
++    shader_resources::{ShaderModule, ShaderStage, shader_bytes},
++};
++use crate::fast::{
++    frame::{FrameState, Target, draw_scene, scene_globals, upload},
++    globals::write_globals,
++    rounded_clip,
++};
++
++const MAX_SIGMA: f32 = 8.0;
++const MAX_WIDTH: u32 = 1024;
++const MAX_HEIGHT: u32 = 512;
++
++#[derive(Default)]
++pub(crate) struct Blur {
++    device: Option<ID3D11Device>,
++    pipeline: Option<Pipeline>,
++    scratch: Option<Scratch>,
++    busy: bool,
++    failed: bool,
++}
++
++impl Blur {
++    pub(crate) fn begin_frame(&mut self, scene: &Scene) {
++        if self.scratch.is_some() && !has_blur(scene) {
++            self.scratch = None;
++        }
++    }
++
++    fn resources(&mut self, device: &ID3D11Device, region: Region) -> Result<(Pipeline, Scratch)> {
++        if self.device.as_ref() != Some(device) {
++            *self = Self {
++                device: Some(device.clone()),
++                ..Self::default()
++            };
++        }
++        ensure!(!self.failed, "blur is unavailable on this device");
++        let pipeline = match &self.pipeline {
++            Some(pipeline) => pipeline.clone(),
++            None => {
++                let pipeline = Pipeline::new(device)?;
++                self.pipeline = Some(pipeline.clone());
++                pipeline
++            }
++        };
++        let requested = [region.width, region.height];
++        if let Some(scratch) = &self.scratch
++            && scratch.size[0] >= requested[0]
++            && scratch.size[1] >= requested[1]
++        {
++            return Ok((pipeline, scratch.clone()));
++        }
++        let size = self.scratch.as_ref().map_or(requested, |scratch| {
++            [
++                requested[0].max(scratch.size[0]),
++                requested[1].max(scratch.size[1]),
++            ]
++        });
++        let size = [size[0].next_multiple_of(32), size[1].next_multiple_of(16)];
++        let scratch = Scratch {
++            size,
++            source: Texture::new(device, size)?,
++            horizontal: Texture::new(device, size)?,
++        };
++        self.scratch = Some(scratch.clone());
++        Ok((pipeline, scratch))
++    }
++}
++
++fn has_blur(scene: &Scene) -> bool {
++    scene.layers.frames.iter().any(|layer| {
++        layer.tile_size == 0
++            && (layer.generation != 0 || layer.content.scene().is_some_and(has_blur))
++    })
++}
++
++#[derive(Clone)]
++struct Scratch {
++    size: [u32; 2],
++    source: Texture,
++    horizontal: Texture,
++}
++
++#[derive(Clone)]
++struct Texture {
++    target: Option<ID3D11RenderTargetView>,
++    view: Option<ID3D11ShaderResourceView>,
++}
++
++impl Texture {
++    fn new(device: &ID3D11Device, [width, height]: [u32; 2]) -> Result<Self> {
++        let descriptor = D3D11_TEXTURE2D_DESC {
++            Width: width,
++            Height: height,
++            MipLevels: 1,
++            ArraySize: 1,
++            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
++            SampleDesc: DXGI_SAMPLE_DESC {
++                Count: 1,
++                Quality: 0,
++            },
++            Usage: D3D11_USAGE_DEFAULT,
++            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
++            ..Default::default()
++        };
++        let mut texture = None;
++        let mut target = None;
++        let mut view = None;
++        unsafe { device.CreateTexture2D(&descriptor, None, Some(&mut texture))? };
++        let texture = texture.context("blur scratch texture")?;
++        unsafe { device.CreateRenderTargetView(&texture, None, Some(&mut target))? };
++        unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view))? };
++        Ok(Self { target, view })
++    }
++}
++
++#[derive(Clone)]
++struct Pipeline {
++    vertex: ID3D11VertexShader,
++    fragment: ID3D11PixelShader,
++    params: ID3D11Buffer,
++    blend: ID3D11BlendState,
++    rasterizer: ID3D11RasterizerState,
++    sampler: ID3D11SamplerState,
++}
++
++impl Pipeline {
++    fn new(device: &ID3D11Device) -> Result<Self> {
++        let mut vertex = None;
++        let mut fragment = None;
++        let mut params = None;
++        let mut blend = None;
++        let mut rasterizer = None;
++        let mut sampler = None;
++        let vs = shader_bytes(ShaderModule::GaussianBlur, ShaderStage::Vertex)?;
++        let ps = shader_bytes(ShaderModule::GaussianBlur, ShaderStage::Fragment)?;
++        let buffer = D3D11_BUFFER_DESC {
++            ByteWidth: size_of::<Params>() as u32,
++            Usage: D3D11_USAGE_DEFAULT,
++            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
++            ..Default::default()
++        };
++        let mut blend_desc = D3D11_BLEND_DESC::default();
++        let channel = &mut blend_desc.RenderTarget[0];
++        channel.BlendEnable = true.into();
++        channel.SrcBlend = D3D11_BLEND_ONE;
++        channel.SrcBlendAlpha = D3D11_BLEND_ONE;
++        channel.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
++        channel.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
++        channel.BlendOp = D3D11_BLEND_OP_ADD;
++        channel.BlendOpAlpha = D3D11_BLEND_OP_ADD;
++        channel.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
++        let rasterizer_desc = D3D11_RASTERIZER_DESC {
++            FillMode: D3D11_FILL_SOLID,
++            CullMode: D3D11_CULL_NONE,
++            DepthClipEnable: true.into(),
++            ..Default::default()
++        };
++        let sampler_desc = D3D11_SAMPLER_DESC {
++            Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,
++            AddressU: D3D11_TEXTURE_ADDRESS_BORDER,
++            AddressV: D3D11_TEXTURE_ADDRESS_BORDER,
++            AddressW: D3D11_TEXTURE_ADDRESS_BORDER,
++            MaxAnisotropy: 1,
++            ComparisonFunc: D3D11_COMPARISON_ALWAYS,
++            ..Default::default()
++        };
++        unsafe {
++            device.CreateVertexShader(vs, None, Some(&mut vertex))?;
++            device.CreatePixelShader(ps, None, Some(&mut fragment))?;
++            device.CreateBuffer(&buffer, None, Some(&mut params))?;
++            device.CreateBlendState(&blend_desc, Some(&mut blend))?;
++            device.CreateRasterizerState(&rasterizer_desc, Some(&mut rasterizer))?;
++            device.CreateSamplerState(&sampler_desc, Some(&mut sampler))?;
++        }
++        Ok(Self {
++            vertex: vertex.context("blur vertex shader")?,
++            fragment: fragment.context("blur pixel shader")?,
++            params: params.context("blur constants")?,
++            blend: blend.context("blur premultiplied blend state")?,
++            rasterizer: rasterizer.context("blur rasterizer state")?,
++            sampler: sampler.context("blur bilinear sampler")?,
++        })
++    }
++
++    fn write(&self, context: &ID3D11DeviceContext, params: &Params) {
++        unsafe {
++            context.UpdateSubresource(
++                &self.params,
++                0,
++                None,
++                std::ptr::from_ref(params).cast(),
++                0,
++                0,
++            );
++            context.PSSetConstantBuffers(3, Some(&[Some(self.params.clone())]));
++        }
++    }
++
++    fn pass(
++        &self,
++        context: &ID3D11DeviceContext,
++        source: &Texture,
++        viewport: D3D11_VIEWPORT,
++        params: &Params,
++    ) {
++        self.write(context, params);
++        unsafe {
++            context.RSSetViewports(Some(&[viewport]));
++            context.IASetInputLayout(None);
++            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++            context.VSSetShader(&self.vertex, None);
++            context.PSSetShader(&self.fragment, None);
++            context.PSSetShaderResources(14, Some(slice::from_ref(&source.view)));
++            context.PSSetSamplers(14, Some(&[Some(self.sampler.clone())]));
++            context.Draw(3, 0);
++            context.PSSetShaderResources(14, Some(&[None]));
++        }
++    }
++}
++
++#[repr(C)]
++#[derive(Default)]
++struct Params {
++    output_origin: [i32; 2],
++    extent: [i32; 2],
++    axis: [i32; 2],
++    radius: i32,
++    composite: u32,
++    source_origin: [f32; 2],
++    _pad: [f32; 2],
++    center_weight: f32,
++    _kernel_pad: [f32; 3],
++    pairs: [[f32; 4]; 12],
++}
++
++impl Params {
++    fn kernel(region: Region, sigma: f32) -> Self {
++        let radius = (sigma * 3.0).ceil() as usize;
++        let mut weights = [0.0; 28];
++        let mut sum = -1.0;
++        for (offset, weight) in weights.iter_mut().take(radius + 1).enumerate() {
++            let distance = offset as f32 / sigma;
++            *weight = (-0.5 * distance * distance).exp();
++            sum += 2.0 * *weight;
++        }
++        let mut pairs = [[0.0; 4]; 12];
++        let pair_count = radius.div_ceil(2);
++        for (index, (pair, weights)) in pairs
++            .iter_mut()
++            .zip(weights[1..].chunks_exact(2))
++            .take(pair_count)
++            .enumerate()
++        {
++            let combined = weights[0] + weights[1];
++            if combined > 0.0 {
++                pair[0] = (index * 2 + 1) as f32 + weights[1] / combined;
++                pair[1] = combined / sum;
++            }
++        }
++        Self {
++            extent: [region.width as i32, region.height as i32],
++            axis: [1, 0],
++            radius: pair_count as i32,
++            center_weight: weights[0] / sum,
++            pairs,
++            ..Self::default()
++        }
++    }
++}
++
++#[derive(Clone, Copy)]
++struct Region {
++    x: i32,
++    y: i32,
++    width: u32,
++    height: u32,
++}
++
++impl Region {
++    fn new(bounds: Bounds<ScaledPixels>) -> Option<Self> {
++        let x = bounds.origin.x.0.floor() as i32;
++        let y = bounds.origin.y.0.floor() as i32;
++        let width = u32::try_from((bounds.right().0.ceil() as i32).saturating_sub(x)).ok()?;
++        let height = u32::try_from((bounds.bottom().0.ceil() as i32).saturating_sub(y)).ok()?;
++        (width > 0 && height > 0 && width <= MAX_WIDTH && height <= MAX_HEIGHT).then_some(Self {
++            x,
++            y,
++            width,
++            height,
++        })
++    }
++
++    fn viewport(self) -> D3D11_VIEWPORT {
++        D3D11_VIEWPORT {
++            Width: self.width as f32,
++            Height: self.height as f32,
++            MaxDepth: 1.0,
++            ..Default::default()
++        }
++    }
++}
++
++/// Returns false for a renderer or group that cannot safely be sampled. The
++/// caller then paints the ordinary transformed group in its original order.
++pub(crate) fn draw_group(
++    target: &Target<'_>,
++    pipelines: &mut DirectXRenderPipelines,
++    frame: &mut FrameState,
++    group: &LayerFrame,
++    sprite: &gpui::PolychromeSprite,
++    parent_mask: Option<&ID3D11ShaderResourceView>,
++) -> bool {
++    if group.generation == 0
++        || frame.blur.busy
++        || (frame.blur.failed && frame.blur.device.as_ref() == Some(target.device))
++    {
++        return false;
++    }
++    let sigma = f32::from_bits(group.generation as u32);
++    let Some(region) = Region::new(sprite.bounds).filter(|_| (0.25..=MAX_SIGMA).contains(&sigma))
++    else {
++        return false;
++    };
++    let Some(child) = group.content.scene() else {
++        return false;
++    };
++    // ClearType blends different alpha in each color channel and cannot be
++    // represented by premultiplied RGBA on a transparent effect surface.
++    if !child.subpixel_sprites.is_empty() {
++        return false;
++    }
++    let resources = frame.blur.resources(target.device, region);
++    let result = resources.and_then(|(pipeline, scratch)| {
++        frame.blur.busy = true;
++        let result = draw(
++            target,
++            pipelines,
++            frame,
++            child,
++            parent_mask,
++            &pipeline,
++            &scratch,
++            region,
++            sigma,
++        );
++        frame.blur.busy = false;
++        result
++    });
++    match result {
++        Ok(()) => {
++            static LOGGED: Once = Once::new();
++            LOGGED.call_once(|| log::info!("gpu: using bounded Direct3D Gaussian blur"));
++            true
++        }
++        Err(error) => {
++            frame.blur.failed = true;
++            frame.blur.scratch = None;
++            static LOGGED: Once = Once::new();
++            LOGGED.call_once(|| {
++                log::warn!("gpu: bounded blur unavailable, using original paint: {error}")
++            });
++            false
++        }
++    }
++}
++
++fn draw(
++    target: &Target<'_>,
++    pipelines: &mut DirectXRenderPipelines,
++    frame: &mut FrameState,
++    child: &Scene,
++    parent_mask: Option<&ID3D11ShaderResourceView>,
++    pipeline: &Pipeline,
++    scratch: &Scratch,
++    region: Region,
++    sigma: f32,
++) -> Result<()> {
++    let context = target.device_context;
++    let rasterizer = unsafe { context.RSGetState() }.ok();
++    let mut color_target = [None];
++    let mut depth_target: Option<ID3D11DepthStencilView> = None;
++    let mut viewports = [D3D11_VIEWPORT::default()];
++    let mut count = 1;
++    unsafe {
++        context.RSGetViewports(&mut count, Some(viewports.as_mut_ptr()));
++        context.OMGetRenderTargets(Some(&mut color_target), Some(&mut depth_target));
++    }
++    let viewport = viewports[0];
++    ensure!(
++        count == 1 && viewport.Width > 0.0 && viewport.Height > 0.0,
++        "blur needs one viewport"
++    );
++    let fill = scratch
++        .source
++        .target
++        .as_ref()
++        .context("blur source target")?;
++    let contents = Target {
++        depth_scale: None,
++        ..*target
++    };
++    let depth = frame.group_depth;
++    let mut params = Params::kernel(region, sigma);
++    let layer_viewport = D3D11_VIEWPORT {
++        TopLeftX: viewport.TopLeftX - region.x as f32,
++        TopLeftY: viewport.TopLeftY - region.y as f32,
++        MinDepth: 0.0,
++        MaxDepth: 1.0,
++        ..viewport
++    };
++    let result: Result<()> = (|| {
++        unsafe {
++            context.RSSetState(&pipeline.rasterizer);
++            context.OMSetRenderTargets(Some(slice::from_ref(&scratch.source.target)), None);
++            context.RSSetViewports(Some(&[layer_viewport]));
++            context.ClearRenderTargetView(fill, &[0.0; 4]);
++        }
++        params.source_origin = [region.x as f32, region.y as f32];
++        pipeline.write(context, &params);
++        write_globals(target.globals, context, &[scene_globals(&viewport, true)])?;
++        upload(&contents, pipelines, child)?;
++        draw_scene(&contents, pipelines, frame, child)?;
++
++        params.source_origin = [0.0; 2];
++        unsafe {
++            context.OMSetRenderTargets(Some(slice::from_ref(&scratch.horizontal.target)), None);
++            context.OMSetBlendState(None, None, u32::MAX);
++            context.ClearRenderTargetView(
++                scratch
++                    .horizontal
++                    .target
++                    .as_ref()
++                    .context("blur horizontal target")?,
++                &[0.0; 4],
++            );
++        }
++        pipeline.pass(context, &scratch.source, region.viewport(), &params);
++        rounded_clip::bind(target, &mut frame.rounded_masks, parent_mask)?;
++        params.axis = [0, 1];
++        params.composite = 1;
++        params.output_origin = [region.x, region.y];
++        let in_place = D3D11_VIEWPORT {
++            TopLeftX: region.x as f32,
++            TopLeftY: region.y as f32,
++            MinDepth: viewport.MinDepth,
++            MaxDepth: viewport.MaxDepth,
++            ..region.viewport()
++        };
++        unsafe {
++            context.RSSetState(rasterizer.as_ref());
++            context.OMSetRenderTargets(Some(&color_target), depth_target.as_ref());
++            context.OMSetBlendState(&pipeline.blend, None, u32::MAX);
++        }
++        pipeline.pass(context, &scratch.horizontal, in_place, &params);
++        Ok(())
++    })();
++    unsafe {
++        context.PSSetConstantBuffers(3, Some(&[None]));
++        context.PSSetSamplers(14, Some(&[None]));
++        context.OMSetRenderTargets(Some(&color_target), depth_target.as_ref());
++        context.RSSetState(rasterizer.as_ref());
++        context.RSSetViewports(Some(&[viewport]));
++    }
++    let mut globals = scene_globals(&viewport, target.depth_scale.is_none());
++    globals.depth_scale = target.depth_scale.unwrap_or_default();
++    write_globals(target.globals, context, &[globals])?;
++    rounded_clip::bind(target, &mut frame.rounded_masks, parent_mask)?;
++    frame.group_depth = depth;
++    frame.state.forget();
++    result
++}
+diff --git a/crates/gpui_renderer_d3d11/src/fast/frame.rs b/crates/gpui_renderer_d3d11/src/fast/frame.rs
+index 742ae902..d9f36540 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/frame.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/frame.rs
+@@ -44,6 +44,7 @@ pub(crate) struct FrameState {
+     /// The scroll layer tiles the frames composite.
+     pub(crate) layers: TileCache,
+     pub(crate) rounded_masks: crate::fast::rounded_clip::Masks,
++    pub(crate) blur: crate::fast::blur::Blur,
+     /// Set where overdraw culling is not wanted (`fast::occlusion::wanted`).
+     pub(crate) skip_occlusion: bool,
+ }
+diff --git a/crates/gpui_renderer_d3d11/src/fast/layers/raster.rs b/crates/gpui_renderer_d3d11/src/fast/layers/raster.rs
+index 50f88c3d..2c3db437 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/layers/raster.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/layers/raster.rs
+@@ -28,6 +28,7 @@ use crate::fast::layers::composite;
+ /// Forwarded to by `DirectXRenderer::render` before it draws the frame:
+ /// rasterizes the layer tiles `scene` needs that the cache does not hold.
+ pub(crate) fn rasterize_tiles(renderer: &mut DirectXRenderer, scene: &Scene) -> Result<()> {
++    renderer.fast_frame.blur.begin_frame(scene);
+     if scene.layers.frames.is_empty() && !renderer.fast_frame.layers.has_layers() {
+         return Ok(());
+     }
+diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+index 531fdc0d..b2b58820 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+@@ -6,6 +6,7 @@
+ //! window-side half stays in `gpui_windows::fast` and reaches this one through
+ //! the `pub` items re-exported from [`crate::fast`].
+ 
++pub(crate) mod blur;
+ pub mod composition;
+ pub(crate) mod composition_scene;
+ pub mod device_recovery;
+diff --git a/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs b/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
+index d6860dc6..86afd189 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
+@@ -143,6 +143,9 @@ pub(crate) fn draw_group(
+     sprite: &gpui::PolychromeSprite,
+     parent_mask: Option<&ID3D11ShaderResourceView>,
+ ) -> Result<()> {
++    if crate::fast::blur::draw_group(target, pipelines, frame, group, sprite, parent_mask) {
++        return Ok(());
++    }
+     let child = group.content.scene().context("rounded clip content")?;
+     let radii = child
+         .layers
+diff --git a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
+index f32bb8a6..6df543ae 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
+@@ -27,6 +27,10 @@ pub fn source(original: &str, alpha: &str) -> String {
+     let original = original.replace("\r\n", "\n");
+     let alpha = alpha.replace("\r\n", "\n");
+     let mut source = original.replace("#include \"alpha_correction.hlsl\"", &alpha);
++    source = source.replace(
++        "glyph_fade_alpha(input.position.x,",
++        "glyph_fade_alpha(input.position.x + blur_source_origin.x,",
++    );
+     // Scenes drawn without the opaque pre-pass (rounded clip content, layer
+     // tiles) set `global_pad.x`: their quad pass draws opaque rectangles too.
+     let cull = "    if (is_opaque_rectangle(quad)) {\n        QuadFragmentInput culled";
+@@ -116,8 +120,21 @@ float fast_rounded_clip_coverage(float2 position, FastRoundedClip shape) {{
+ }}
+ Texture2D<float4> fast_clip_shapes : register(t15);
+ cbuffer FastClipParams : register(b2) {{ uint fast_clip_enabled; uint3 fast_clip_pad; }};
++cbuffer BlurParams : register(b3) {{
++    int2 blur_output_origin;
++    int2 blur_extent;
++    int2 blur_axis;
++    int blur_radius;
++    uint blur_composite;
++    float2 blur_source_origin;
++    float2 blur_pad;
++    float blur_center_weight;
++    float3 blur_kernel_pad;
++    float4 blur_pairs[12];
++}};
+ float fast_clip_coverage(float2 position) {{
+     if (fast_clip_enabled == 0) return 1.0;
++    position += blur_source_origin;
+     uint width = 0, count = 0;
+     fast_clip_shapes.GetDimensions(width, count);
+     float coverage = 1.0;
+@@ -136,6 +153,26 @@ float4 fast_clip_color(float4 color, float2 position, bool premultiplied) {{
+     color.a *= coverage;
+     return color;
+ }}
++Texture2D<float4> blur_pixels : register(t14);
++SamplerState blur_sampler : register(s14);
++float4 gaussian_blur_vertex(uint id : SV_VertexID) : SV_Position {{
++    return float4((id == 2) ? 3.0 : -1.0, (id == 1) ? -3.0 : 1.0, 0.0, 1.0);
++}}
++float4 gaussian_blur_fragment(float4 where : SV_Position) : SV_Target {{
++    int2 pixel = int2(where.xy) - blur_output_origin;
++    uint width, height;
++    blur_pixels.GetDimensions(width, height);
++    float2 inverse_size = 1.0f / float2(width, height);
++    float2 origin = (pixel + 0.5) * inverse_size;
++    float4 result = blur_pixels.Load(int3(pixel, 0)) * blur_center_weight;
++    [loop] for (int i = 0; i < blur_radius; ++i) {{
++        float2 delta = blur_axis * blur_pairs[i].x * inverse_size;
++        float4 before = blur_pixels.SampleLevel(blur_sampler, origin - delta, 0);
++        float4 after = blur_pixels.SampleLevel(blur_sampler, origin + delta, 0);
++        result += (before + after) * blur_pairs[i].y;
++    }}
++    return blur_composite ? result * fast_clip_coverage(where.xy) : result;
++}}
+ {source}
+ "#
+     )

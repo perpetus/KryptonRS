@@ -6,12 +6,13 @@
 //! transform (`FOLDER` tokens and `FOLDER_MOTION` cubic-bezier).
 
 use std::f32::consts::PI;
+use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, App, Bounds, ElementId, IntoElement, PathBuilder, Pixels, Point,
-    RenderOnce, Rgba, SharedString, Window, canvas, div, linear_color_stop, linear_gradient, point,
-    px, svg,
+    Animation, AnimationExt as _, App, Bounds, ElementId, Hsla, IntoElement, PathBuilder, Pixels,
+    Point, RenderOnce, Rgba, ShapedLine, SharedString, TextAlign, TransformationMatrix, Window,
+    canvas, div, linear_color_stop, linear_gradient, point, px, size,
 };
 
 use crate::color::{mix, with_opacity};
@@ -215,6 +216,19 @@ impl FlapTransform {
         }
     }
 
+    fn sprite_matrix(self, device_scale: f32) -> TransformationMatrix {
+        let shear = self.skew * self.scale;
+        let origin = self.origin.scale(device_scale);
+        let unit = self.unit * device_scale;
+        TransformationMatrix {
+            rotation_scale: [[self.scale, shear], [0.0, self.scale]],
+            translation: [
+                self.tx * unit + (1.0 - self.scale) * origin.x.0 - shear * origin.y.0,
+                self.ty * unit + (1.0 - self.scale) * origin.y.0,
+            ],
+        }
+    }
+
     fn pt(self, x: f32, y: f32) -> Point<Pixels> {
         let sx = self.scale * x + self.skew * self.scale * y + self.tx;
         let sy = self.scale * y + self.ty;
@@ -397,6 +411,49 @@ fn paint_folder_layers(
     }
 }
 
+#[derive(Clone)]
+enum FolderEmblem {
+    Text {
+        line: Rc<ShapedLine>,
+        height: Pixels,
+    },
+    Svg {
+        path: SharedString,
+        color: Hsla,
+    },
+}
+
+impl FolderEmblem {
+    fn paint(self, bounds: Bounds<Pixels>, open_progress: f32, window: &mut Window, cx: &mut App) {
+        let flap = FlapTransform::new(bounds, open_progress, false);
+        let emblem_size = FOLDER.glyph_size * flap.unit;
+        let origin = bounds.origin
+            + point(
+                px(FOLDER.glyph_x * flap.unit),
+                px(FOLDER.glyph_y * flap.unit),
+            );
+        let transform = flap.sprite_matrix(window.scale_factor());
+        match self {
+            Self::Text { line, height } => {
+                let line_origin = origin + point(px(0.0), (emblem_size - height) / 2.0);
+                drop(line.paint_transformed(
+                    line_origin,
+                    height,
+                    TextAlign::Center,
+                    Some(emblem_size),
+                    transform,
+                    window,
+                    cx,
+                ));
+            }
+            Self::Svg { path, color } => {
+                let bounds = Bounds::new(origin, size(emblem_size, emblem_size));
+                drop(window.paint_svg(bounds, path, None, transform, color, cx));
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct FolderAnimState {
     last_open: bool,
@@ -460,34 +517,44 @@ impl RenderOnce for FolderIcon {
             };
 
         let size = self.size;
-        let unit = f32::from(size) / FOLDER.view_box;
-        let emblem_size = px(f32::from(FOLDER.glyph_size) * unit);
-        let glyph = self.glyph.filter(|g| !g.is_empty());
-        let provider_svg: Option<&'static str> = if glyph.is_none() {
+        let emblem = if let Some(glyph) = self.glyph.filter(|glyph| !glyph.is_empty()) {
+            // Folder glyphs occupy one line, including multi-codepoint emoji.
+            let glyph = match glyph.split_once('\n') {
+                Some((first, _)) => SharedString::from(first),
+                None => glyph,
+            };
+            let font_size = FOLDER.glyph_size * (f32::from(size) / FOLDER.view_box);
+            let mut style = window.text_style();
+            style.font_family = if is_fluent_pua(&glyph) {
+                icon_family
+            } else {
+                emoji_family
+            };
+            style.font_size = font_size.into();
+            style.color = colors.stroke.into();
+            let run = style.to_run(glyph.len());
+            Some(FolderEmblem::Text {
+                line: Rc::new(
+                    window
+                        .text_system()
+                        .shape_line(glyph, font_size, &[run], None),
+                ),
+                height: style.line_height_in_pixels(window.rem_size()),
+            })
+        } else {
             match self.provider {
                 LiveFolderProviderKind::None => None,
                 LiveFolderProviderKind::Rss => Some("icons/logo-rss.svg"),
                 LiveFolderProviderKind::GitHub => Some("icons/logo-github.svg"),
             }
-        } else {
-            None
-        };
-        let emblem_color = if provider_svg.is_some() {
-            chrome_text
-        } else {
-            colors.stroke
+            .map(|path| FolderEmblem::Svg {
+                path: path.into(),
+                color: chrome_text.into(),
+            })
         };
 
         let render_at = move |open_p: f32, dots_p: f32| {
             let emblem_opacity = 1.0 - dots_p;
-            let scale = 1.0 - open_p * (1.0 - FOLDER.open_scale);
-            let skew_rad = FOLDER.open_skew * PI / 180.0;
-            let skew = -(open_p * skew_rad).tan();
-            let tx = open_p * FOLDER.front_x + skew * open_p * FOLDER.open_y;
-            let ty = open_p * FOLDER.open_y;
-            let emblem_left = (scale * 8.5 + skew * scale * 10.5 + tx) * unit;
-            let emblem_top = (scale * 10.5 + ty) * unit;
-
             div()
                 .relative()
                 .flex_none()
@@ -503,46 +570,18 @@ impl RenderOnce for FolderIcon {
                     .inset_0(),
                 )
                 .when(emblem_opacity > 0.01, |el| {
-                    el.when_some(provider_svg, |el, asset_path| {
+                    el.when_some(emblem.clone(), |el, emblem| {
                         el.child(
-                            div()
+                            div().absolute().inset_0().opacity(emblem_opacity).child(
+                                canvas(
+                                    move |_, _, _| emblem,
+                                    move |bounds, emblem, window, cx| {
+                                        emblem.paint(bounds, open_p, window, cx);
+                                    },
+                                )
                                 .absolute()
-                                .left(px(emblem_left))
-                                .top(px(emblem_top))
-                                .size(emblem_size)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .opacity(emblem_opacity)
-                                .child(
-                                    svg()
-                                        .path(asset_path)
-                                        .size(emblem_size)
-                                        .text_color(emblem_color),
-                                ),
-                        )
-                    })
-                    .when_some(glyph.clone(), |el, text| {
-                        let is_fluent = is_fluent_pua(&text);
-                        let family = if is_fluent {
-                            icon_family.clone()
-                        } else {
-                            emoji_family.clone()
-                        };
-                        el.child(
-                            div()
-                                .absolute()
-                                .left(px(emblem_left))
-                                .top(px(emblem_top))
-                                .size(emblem_size)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .opacity(emblem_opacity)
-                                .font_family(family)
-                                .text_size(emblem_size)
-                                .text_color(emblem_color)
-                                .child(text),
+                                .inset_0(),
+                            ),
                         )
                     })
                 })

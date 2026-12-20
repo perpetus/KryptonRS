@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 21:19:24 +0530
+Subject: [PATCH 33/33] windows: lend the retained compositor graphics device
+
+---
+ crates/gpui/src/fast/composition.rs              | 14 ++++++++++++++
+ crates/gpui/src/platform.rs                      |  8 ++++++++
+ .../src/fast/composition.rs                      | 16 ++++++++++++++++
+ crates/gpui_platform_windows/src/window.rs       |  8 ++++++++
+ .../gpui_renderer_d3d11/src/fast/composition.rs  |  5 +++++
+ 5 files changed, 51 insertions(+)
+
+diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
+index ab07899c..161808b8 100644
+--- a/crates/gpui/src/fast/composition.rs
++++ b/crates/gpui/src/fast/composition.rs
+@@ -1444,6 +1444,20 @@ impl WindowComposition<'_> {
+         Ok(())
+     }
+ 
++    /// Borrows the Windows compositor visual and its D3D11 device as COM
++    /// interfaces. Calls outside prepaint and paint may attach retained
++    /// content using the same adapter, without leasing the window renderer.
++    pub fn update_system_visual_with_device(
++        &self,
++        surface: CompositionSurfaceId,
++        mut update: impl FnMut(*mut std::ffi::c_void, *mut std::ffi::c_void) -> Result<()>,
++    ) -> Result<()> {
++        self.platform_window
++            .update_system_visual_with_device(surface, &mut update)?;
++        self.record_system_visual_update();
++        Ok(())
++    }
++
+     /// Starts or refreshes a shine on a dedicated GPUI glyph surface.
+     ///
+     /// Call outside prepaint and paint. The glyph surface supplies the
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 33f6af7b..de8cae66 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1382,6 +1382,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     ) -> Result<()> {
+         crate::fast::composition::unsupported("system compositor visual handle")
+     }
++    /// Borrows the compositor visual and the renderer's graphics device.
++    fn update_system_visual_with_device(
++        &self,
++        _surface: crate::CompositionSurfaceId,
++        _update: &mut dyn FnMut(*mut std::ffi::c_void, *mut std::ffi::c_void) -> Result<()>,
++    ) -> Result<()> {
++        crate::fast::composition::unsupported("system compositor graphics device")
++    }
+     fn swap_chain_presents(&self) -> Option<u64> {
+         None
+     }
+diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
+index bb0bdd82..49614eff 100644
+--- a/crates/gpui_platform_windows/src/fast/composition.rs
++++ b/crates/gpui_platform_windows/src/fast/composition.rs
+@@ -105,6 +105,22 @@ pub(crate) fn apply_text_shine(
+     )
+ }
+ 
++pub(crate) fn update_system_visual_with_device(
++    window: &WindowsWindow,
++    surface: gpui::CompositionSurfaceId,
++    update: &mut dyn FnMut(*mut std::ffi::c_void, *mut std::ffi::c_void) -> Result<()>,
++) -> Result<()> {
++    anyhow::ensure!(!window.state.fast_teardown.destroyed(), "window has closed");
++    let (visual, device) = {
++        let renderer = window.state.renderer.try_borrow()?;
++        (
++            gpui_renderer_d3d11::fast::composition::system_visual(&renderer, surface)?,
++            gpui_renderer_d3d11::fast::composition::system_device(&renderer)?,
++        )
++    };
++    update(visual.as_raw(), device.as_raw())
++}
++
+ pub(crate) fn apply_edge_shimmer(
+     window: &WindowsWindow,
+     surface: gpui::CompositionSurfaceId,
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 272fa077..f56adc6e 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1416,6 +1416,14 @@ impl PlatformWindow for WindowsWindow {
+         crate::fast::composition::update_system_visual_handle(self, surface, update)
+     }
+ 
++    fn update_system_visual_with_device(
++        &self,
++        surface: gpui::CompositionSurfaceId,
++        update: &mut dyn FnMut(*mut std::ffi::c_void, *mut std::ffi::c_void) -> Result<()>,
++    ) -> Result<()> {
++        crate::fast::composition::update_system_visual_with_device(self, surface, update)
++    }
++
+     fn swap_chain_presents(&self) -> Option<u64> {
+         crate::fast::composition::swap_chain_presents(self)
+     }
+diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+index b40cbbd1..374a83a6 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+@@ -51,6 +51,11 @@ use crate::directx_renderer::{
+ 
+ use super::composition_scene::whole_scene_layer;
+ 
++/// Returns an owned COM reference for the window's current graphics device.
++pub fn system_device(renderer: &DirectXRenderer) -> Result<IUnknown> {
++    Ok(renderer.devices.as_ref().context("renderer graphics device")?.device.cast()?)
++}
++
+ /// The renderer's window composition state.
+ #[derive(Default)]
+ pub struct DirectXComposition {

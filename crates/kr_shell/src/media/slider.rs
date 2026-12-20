@@ -2,9 +2,9 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, DispatchPhase, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderOnce, Rgba, Role, WeakEntity,
-    Window, canvas, div,
+    App, Bounds, DispatchPhase, HitboxBehavior, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderOnce, Rgba, Role,
+    WeakEntity, Window, canvas, div,
 };
 use kr_core::{core::ids::MediaId, presentation::library::media::media_time};
 use kr_i18n::t;
@@ -13,7 +13,13 @@ use kr_ui::{ActiveTheme as _, tokens::library::MEDIA_CONTROLS};
 use crate::ShellSession;
 
 #[derive(Clone, Default)]
-pub(super) struct Scrub(Rc<Cell<Option<f64>>>);
+pub(super) struct Scrub(Rc<Cell<Option<f64>>>, Rc<Cell<Option<KeyboardSeek>>>);
+
+#[derive(Clone, Copy)]
+struct KeyboardSeek {
+    reported: f64,
+    target: f64,
+}
 
 impl Scrub {
     pub(super) fn read(&self, position: f64) -> f64 {
@@ -29,7 +35,37 @@ pub(super) struct MediaSlider {
     pub position: f64,
     pub duration: f64,
     pub enabled: bool,
+    pub interactive: bool,
+    pub rtl: bool,
     pub fill: Rgba,
+}
+
+fn keyboard_target(key: &str, current: f64, duration: f64, rtl: bool) -> Option<f64> {
+    // RangeBase defaults and Slider::Step. Horizontal arrows follow
+    // flow direction. Up and Down are independent of it.
+    const SMALL_CHANGE: f64 = 0.1;
+    const LARGE_CHANGE: f64 = 1.0;
+    let (step, forward) = match key {
+        "left" => (SMALL_CHANGE, rtl),
+        "right" => (SMALL_CHANGE, !rtl),
+        "up" => (SMALL_CHANGE, true),
+        "down" => (SMALL_CHANGE, false),
+        "pageup" => (LARGE_CHANGE, true),
+        "pagedown" => (LARGE_CHANGE, false),
+        "home" => return Some(0.0),
+        "end" => return Some(duration),
+        _ => return None,
+    };
+    let steps = current / step;
+    let target = if !forward
+        && (current - duration).abs() < f64::EPSILON
+        && (steps - steps.round()).abs() >= f64::EPSILON
+    {
+        steps.floor() * step
+    } else {
+        (steps + if forward { 1.0 } else { -1.0 }).round() * step
+    };
+    Some(target.clamp(0.0, duration))
 }
 
 fn position_at(bounds: Bounds<Pixels>, x: Pixels, duration: f64) -> f64 {
@@ -88,7 +124,13 @@ fn commit(
 }
 
 impl RenderOnce for MediaSlider {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window
+            .use_keyed_state(("media-slider-focus", self.id.get()), cx, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(cx)
+            .clone();
         let theme = cx.theme();
         let t = MEDIA_CONTROLS;
         let value = self.scrub.read(self.position);
@@ -99,19 +141,24 @@ impl RenderOnce for MediaSlider {
         let fraction = (value / self.duration.max(0.1)).clamp(0.0, 1.0) as f32;
         let down = self.scrub.clone();
         let motion = self.scrub.clone();
+        let key_scrub = self.scrub.clone();
         let up = self.scrub;
         let session = self.session;
+        let key_session = session.clone();
+        let reported = self.position;
+        let rtl = self.rtl;
         let duration = self.duration;
         let id = self.id;
         let enabled = self.enabled;
         let register = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |bounds, hitbox, window, _| {
+            move |_, hitbox, window, _| {
                 if !enabled {
                     return;
                 }
                 let down = down.clone();
                 let capture = hitbox.id;
+                let bounds = hitbox.bounds;
                 let press_session = session.clone();
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble
@@ -168,9 +215,33 @@ impl RenderOnce for MediaSlider {
         .inset_0();
         div()
             .id(("media-seek", id.get()))
-            .role(Role::Slider)
-            .aria_label(t!("media-seek"))
-            .aria_disabled(!enabled)
+            .when(self.interactive, |el| {
+                el.role(Role::Slider)
+                    .aria_label(t!("media-seek"))
+                    .aria_disabled(!enabled)
+                    .track_focus(&focus)
+                    .tab_stop(enabled)
+                    .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                        if !enabled || key_scrub.0.get().is_some() {
+                            return;
+                        }
+                        let current = key_scrub
+                            .1
+                            .get()
+                            .filter(|sample| sample.reported.to_bits() == reported.to_bits())
+                            .map_or(reported, |sample| sample.target);
+                        let Some(target) =
+                            keyboard_target(&event.keystroke.key, current, duration, rtl)
+                        else {
+                            return;
+                        };
+                        cx.stop_propagation();
+                        if target.to_bits() != current.to_bits() {
+                            key_scrub.1.set(Some(KeyboardSeek { reported, target }));
+                            seek(&key_session, id, target, cx);
+                        }
+                    })
+            })
             .relative()
             .flex_1()
             .min_w_0()
@@ -203,7 +274,7 @@ impl RenderOnce for MediaSlider {
                             .bg(self.fill),
                     ),
             )
-            .child(register)
+            .when(self.interactive, |el| el.child(register))
     }
 }
 

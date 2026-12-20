@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 20:09:52 +0530
+Subject: [PATCH 30/33] windows: lend the system compositor visual as a COM
+ handle
+
+---
+ crates/gpui/src/fast/composition.rs             | 17 +++++++++++++++++
+ crates/gpui/src/platform.rs                     |  8 ++++++++
+ .../src/fast/composition.rs                     | 15 ++++++++++++++-
+ crates/gpui_platform_windows/src/window.rs      |  8 ++++++++
+ 4 files changed, 47 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
+index d5d24f09..ab07899c 100644
+--- a/crates/gpui/src/fast/composition.rs
++++ b/crates/gpui/src/fast/composition.rs
+@@ -1427,6 +1427,23 @@ impl WindowComposition<'_> {
+         Ok(())
+     }
+ 
++    /// Updates a native compositor visual through a borrowed ABI handle.
++    ///
++    /// On Windows the non-null pointer is the content visual's COM IUnknown
++    /// and is valid only during the callback. Call outside prepaint and paint.
++    /// This permits consumers built with a different Windows bindings version
++    /// to query the interface without sharing Rust type identities.
++    pub fn update_system_visual_handle(
++        &self,
++        surface: CompositionSurfaceId,
++        mut update: impl FnMut(*mut std::ffi::c_void) -> Result<()>,
++    ) -> Result<()> {
++        self.platform_window
++            .update_system_visual_handle(surface, &mut update)?;
++        self.record_system_visual_update();
++        Ok(())
++    }
++
+     /// Starts or refreshes a shine on a dedicated GPUI glyph surface.
+     ///
+     /// Call outside prepaint and paint. The glyph surface supplies the
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index ed536607..3386d9d3 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1374,6 +1374,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     ) -> Result<()> {
+         crate::fast::composition::unsupported("system compositor visual")
+     }
++    /// Borrows the native composition interface for the callback's duration.
++    fn update_system_visual_handle(
++        &self,
++        _surface: crate::CompositionSurfaceId,
++        _update: &mut dyn FnMut(*mut std::ffi::c_void) -> Result<()>,
++    ) -> Result<()> {
++        crate::fast::composition::unsupported("system compositor visual handle")
++    }
+     fn swap_chain_presents(&self) -> Option<u64> {
+         None
+     }
+diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
+index bc932449..bb0bdd82 100644
+--- a/crates/gpui_platform_windows/src/fast/composition.rs
++++ b/crates/gpui_platform_windows/src/fast/composition.rs
+@@ -7,7 +7,7 @@ use anyhow::Result;
+ use gpui::{ComposedScene, PlatformCompositionSurface, PlatformSurfaceAttachment};
+ use windows::{
+     Win32::System::Diagnostics::Debug::OutputDebugStringW,
+-    core::{HSTRING, PCWSTR},
++    core::{HSTRING, IUnknown, Interface as _, PCWSTR},
+ };
+ 
+ use crate::WindowsWindow;
+@@ -77,6 +77,19 @@ pub(crate) fn update_system_visual(
+     update(&visual)
+ }
+ 
++pub(crate) fn update_system_visual_handle(
++    window: &WindowsWindow,
++    surface: gpui::CompositionSurfaceId,
++    update: &mut dyn FnMut(*mut std::ffi::c_void) -> Result<()>,
++) -> Result<()> {
++    update_system_visual(window, surface, &mut |visual| {
++        let visual = visual
++            .downcast_ref::<IUnknown>()
++            .ok_or_else(|| anyhow::anyhow!("invalid system compositor visual"))?;
++        update(visual.as_raw())
++    })
++}
++
+ pub(crate) fn apply_text_shine(
+     window: &WindowsWindow,
+     surface: gpui::CompositionSurfaceId,
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 6bedc44a..bb51de7b 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1407,6 +1407,14 @@ impl PlatformWindow for WindowsWindow {
+         crate::fast::composition::update_system_visual(self, surface, update)
+     }
+ 
++    fn update_system_visual_handle(
++        &self,
++        surface: gpui::CompositionSurfaceId,
++        update: &mut dyn FnMut(*mut std::ffi::c_void) -> anyhow::Result<()>,
++    ) -> anyhow::Result<()> {
++        crate::fast::composition::update_system_visual_handle(self, surface, update)
++    }
++
+     fn swap_chain_presents(&self) -> Option<u64> {
+         crate::fast::composition::swap_chain_presents(self)
+     }

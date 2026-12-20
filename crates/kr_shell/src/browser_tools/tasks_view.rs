@@ -68,6 +68,7 @@ impl TaskManagerView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::chrome::text_menu::install(window, session.clone(), cx);
         let focus = cx.focus_handle();
         let placeholder = kr_i18n::t!("browser-tools-search-tasks");
         let search_session = session.clone();
@@ -352,7 +353,7 @@ impl Render for TaskManagerView {
                             .aria_label(kr_i18n::t!("browser-tools-task-category"))
                             .px(BROWSER_TOOLS.gap)
                             .py(APP_MENU.row_padding_block)
-                            .rounded(MENU.radius)
+                            .rounded(cx.theme().resolve_radius(MENU.radius))
                             .border(MENU.border_width)
                             .border_color(border)
                             .bg(pill)
@@ -375,7 +376,7 @@ impl Render for TaskManagerView {
                                 .right_0()
                                 .mt(px(4.0))
                                 .p(MENU.padding)
-                                .rounded(MENU.radius)
+                                .rounded(cx.theme().resolve_radius(MENU.radius))
                                 .border(MENU.border_width)
                                 .border_color(border)
                                 .bg(surface)
@@ -390,7 +391,7 @@ impl Render for TaskManagerView {
                                             .aria_selected(active)
                                             .px(APP_MENU.row_padding_inline)
                                             .py(APP_MENU.row_padding_block)
-                                            .rounded(MENU.radius)
+                                            .rounded(cx.theme().resolve_radius(MENU.radius))
                                             .when(active, |row| row.bg(selected_bg))
                                             .hover(move |s| s.bg(pill_hover))
                                             .cursor_pointer()
@@ -422,7 +423,7 @@ impl Render for TaskManagerView {
                             .aria_label(column_text(column))
                             .px(px(6.0))
                             .py(APP_MENU.row_padding_block)
-                            .rounded(MENU.radius)
+                            .rounded(cx.theme().resolve_radius(MENU.radius))
                             .hover(move |s| s.bg(pill_hover))
                             .cursor_pointer()
                             .text_size(size_small)
@@ -453,7 +454,7 @@ impl Render for TaskManagerView {
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
-                    .rounded(MENU.radius)
+                    .rounded(cx.theme().resolve_radius(MENU.radius))
                     .border(MENU.border_width)
                     .border_color(border)
                     .overflow_hidden()
@@ -604,7 +605,7 @@ impl Render for TaskManagerView {
                         .w_full()
                         .px(BROWSER_TOOLS.gap)
                         .py(APP_MENU.row_padding_block)
-                        .rounded(MENU.radius)
+                        .rounded(cx.theme().resolve_radius(MENU.radius))
                         .border(MENU.border_width)
                         .border_color(border)
                         .bg(surface)
@@ -632,7 +633,7 @@ impl Render for TaskManagerView {
                             .aria_label(end_label.clone())
                             .px(BROWSER_TOOLS.gap)
                             .py(APP_MENU.row_padding_block)
-                            .rounded(MENU.radius)
+                            .rounded(cx.theme().resolve_radius(MENU.radius))
                             .border(MENU.border_width)
                             .border_color(border)
                             .bg(pill)

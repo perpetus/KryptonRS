@@ -14,6 +14,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px,
     size,
 };
+use kr_core::model::menu::MenuKind;
 use kr_ui::tokens::menus::SUBMENU_SHOW_DELAY_MS;
 
 use crate::{Browser, ShellHost, ShellSession};
@@ -566,8 +567,8 @@ impl MenuCascade {
 
     fn target_valid(&self, payload: &MenuPayload, target: SubmenuTarget, cx: &App) -> bool {
         match (payload, target) {
-            (MenuPayload::Browser { tree, .. }, SubmenuTarget::Browser { level }) => {
-                !tree.panel && level < tree.menus.len()
+            (MenuPayload::Browser { tree, kind, .. }, SubmenuTarget::Browser { level }) => {
+                (!tree.panel || *kind == MenuKind::App) && level < tree.menus.len()
             }
             (MenuPayload::Folder { folder_id, .. }, SubmenuTarget::Folder(_)) => {
                 self.session.upgrade().is_some_and(|session| {
@@ -675,10 +676,13 @@ impl MenuCascade {
                     expected_gen,
                     rtl,
                     focus_first_item,
+                    geometry,
                     window,
                     cx,
                 );
+                view.set_placement(popup_options.clone());
                 window.show_anchored_popup(&popup_options, window_size, true);
+                view.play_entry(window, cx);
                 host.popup_visibility_changed(window, true);
             });
 
@@ -725,7 +729,7 @@ impl MenuCascade {
             titlebar: None,
             focus: true,
             show: true,
-            kind: WindowKind::AnchoredPopup(popup_options),
+            kind: WindowKind::AnchoredPopup(popup_options.clone()),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
@@ -762,7 +766,7 @@ impl MenuCascade {
             });
 
             cx.new(|cx| {
-                let view = MenuPopupView::new_submenu(
+                let mut view = MenuPopupView::new_submenu(
                     session_weak.clone(),
                     browser,
                     payload,
@@ -777,6 +781,7 @@ impl MenuCascade {
                     window,
                     cx,
                 );
+                view.set_placement(popup_options);
                 cx.on_release(move |_, cx| {
                     let was_programmatic = release_close.get();
                     let was_allowed = release_allow.get();

@@ -228,7 +228,7 @@ fn action_button(
         .min_h(SETTINGS.button_min_height)
         .px(SETTINGS.button_padding_inline)
         .py(SETTINGS.button_padding_block)
-        .rounded(SETTINGS.card_radius)
+        .rounded(style.card_radius)
         .border(SETTINGS.border_width)
         .border_color(style.border)
         .bg(style.surface)
@@ -307,7 +307,7 @@ pub(crate) fn render_shortcuts(
                     .min_w_0()
                     .min_h(SETTINGS.button_min_height)
                     .px(px(8.0))
-                    .rounded(SETTINGS.card_radius)
+                    .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
                     .border(SETTINGS.border_width)
                     .border_color(style.border)
                     .bg(style.surface)
@@ -406,7 +406,7 @@ pub(crate) fn render_shortcuts(
                     .min_h(SETTINGS.button_min_height)
                     .px(SETTINGS.button_padding_inline)
                     .py(SETTINGS.button_padding_block)
-                    .rounded(SETTINGS.card_radius)
+                    .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
                     .border(SETTINGS.border_width)
                     .border_color(if recording {
                         style.accent

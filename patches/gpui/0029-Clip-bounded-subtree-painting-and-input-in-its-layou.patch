@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 16:24:27 +0530
+Subject: [PATCH 29/33] Clip bounded subtree painting and input in its layout
+ box
+
+---
+ crates/gpui/src/elements/scaled.rs |  8 ++++++--
+ crates/gpui/src/window.rs          | 18 +++++++++++++++---
+ 2 files changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/crates/gpui/src/elements/scaled.rs b/crates/gpui/src/elements/scaled.rs
+index bbcbc64f..5bd93f17 100644
+--- a/crates/gpui/src/elements/scaled.rs
++++ b/crates/gpui/src/elements/scaled.rs
+@@ -1,6 +1,6 @@
+ use crate::{
+-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
+-    LayoutId, Pixels, Point, Window, point,
++    AnyElement, App, Bounds, Edges, Element, ElementId, GlobalElementId, InspectorElementId,
++    IntoElement, LayoutId, Pixels, Point, Window, point,
+ };
+ 
+ /// Paint-space transform of a bounded element subtree.
+@@ -14,6 +14,9 @@ pub struct SubtreeTransform {
+     pub origin: Point<f32>,
+     /// Relative opacity applied to the painted primitives.
+     pub opacity: f32,
++    /// Optional clip insets in the subtree's original layout box.
++    /// The mask stays in that box while the child moves and clips hit testing.
++    pub clip_insets: Option<Edges<Pixels>>,
+ }
+ 
+ impl Default for SubtreeTransform {
+@@ -23,6 +26,7 @@ impl Default for SubtreeTransform {
+             scale: 1.0,
+             origin: point(0.5, 0.5),
+             opacity: 1.0,
++            clip_insets: None,
+         }
+     }
+ }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 6fed2237..9347e06d 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -6685,7 +6685,9 @@ impl Window {
+         } else {
+             1.0
+         };
+-        if factor == 1.0 && style.offset == Point::default() && style.opacity == 1.0 {
++        if factor == 1.0 && style.offset == Point::default() && style.opacity == 1.0
++            && style.clip_insets.is_none()
++        {
+             f(self);
+             return;
+         }
+@@ -6694,16 +6696,26 @@ impl Window {
+             bounds.origin.y + bounds.size.height * style.origin.y,
+         );
+         let mask = self.content_mask().bounds;
++        let clip = style.clip_insets.map_or(mask, |insets| {
++            let top_left = bounds.origin + point(insets.left, insets.top);
++            let bottom_right = bounds.bottom_right() - point(insets.right, insets.bottom);
++            let clipping_box = Bounds::from_corners(top_left, bottom_right.max(&top_left));
++            mask.intersect(&clipping_box)
++        });
++        if factor == 1.0 && style.offset == Point::default() && style.opacity == 1.0 {
++            self.with_content_mask(Some(ContentMask { bounds: clip }), f);
++            return;
++        }
+         let mut transform = VisualScale {
+             factor,
+             offset: pivot * (1.0 - factor) + style.offset,
+-            clip: mask,
++            clip,
+         };
+         let previous = self.visual_scale;
+         if let Some(parent) = previous {
+             transform.factor *= parent.factor;
+             transform.offset = transform.offset * parent.factor + parent.offset;
+-            transform.clip = parent.bounds(mask).intersect(&parent.clip);
++            transform.clip = parent.bounds(clip).intersect(&parent.clip);
+         }
+         self.visual_scale = Some(transform);
+         // A cached child recorded under a different transform cannot be reused.

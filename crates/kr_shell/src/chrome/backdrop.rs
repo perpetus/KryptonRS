@@ -1,10 +1,12 @@
 //! Window-aligned workspace backdrop combining base colour, off-thread dithered
 //! gradient bitmap, and hard-light grain texture (`theme_backdrop.cpp:99-214`).
 
+use std::time::Instant;
+
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Entity, ImageSource, IntoElement, ObjectFit, RenderOnce, Rgba, Window, canvas,
-    div, img, point, px, size,
+    App, Bounds, Entity, ImageSource, IntoElement, ObjectFit, RenderOnce, Rgba, WeakEntity, Window,
+    canvas, div, img, point, px, size,
 };
 use kr_core::{
     core::{
@@ -16,12 +18,22 @@ use kr_core::{
         ThemeGradient, make_linear_theme_gradient, workspace_theme_gradient,
     },
 };
-use kr_ui::ActiveTheme as _;
+use kr_ui::{
+    ActiveTheme as _,
+    compositor_backdrop::{BackdropBitmap, BackdropBlend},
+};
 
 /// Logical asset path served by [`kr_ui::KrAssets`] for the hard-light grain texture.
 const GRAIN_TEXTURE_PATH: &str = "textures/grain-bg.png";
 
-use crate::chrome::gradient_renderer::{GradientRequest, GradientSurface};
+use crate::{
+    ShellSession,
+    chrome::{
+        gradient_native,
+        gradient_renderer::{GradientCoverage, GradientRequest, GradientSurface, RenderedGradient},
+        workspace_backdrop_swipe::SwipeLayer,
+    },
+};
 
 /// Converts a `kr_core::core::color::Color` (0xAARRGGBB) to a GPUI `Rgba`.
 #[must_use]
@@ -80,7 +92,7 @@ pub(crate) fn sync_backdrop_surface(
 ) {
     surface.update(cx, |this, cx| {
         if high_contrast || region.is_empty() || client.is_empty() {
-            this.clear();
+            this.clear(cx);
             return;
         }
         let snap = |offset: f32| (offset * scale + 0.5).floor();
@@ -110,11 +122,11 @@ pub(crate) fn retain_backdrop_surface(
     high_contrast: bool,
     cx: &mut App,
 ) {
-    surface.update(cx, |this, _| {
+    surface.update(cx, |this, cx| {
         if high_contrast || scale <= 0.0 || gradient.layers().is_empty() {
-            this.clear();
+            this.clear(cx);
         } else {
-            this.retain_for_theme(gradient, scale);
+            this.retain_for_theme(gradient, scale, cx);
         }
     });
 }
@@ -128,6 +140,9 @@ pub(crate) struct ThemeBackdropView {
     region: Rect,
     client: Rect,
     texture: f32,
+    retained: bool,
+    swipe: Option<SwipeLayer>,
+    session: Option<WeakEntity<ShellSession>>,
 }
 
 impl ThemeBackdropView {
@@ -137,6 +152,7 @@ impl ThemeBackdropView {
         client: Rect,
         region: Rect,
         texture: f32,
+        retained: bool,
     ) -> Self {
         Self {
             surface,
@@ -144,7 +160,21 @@ impl ThemeBackdropView {
             region,
             client,
             texture,
+            retained,
+            swipe: None,
+            session: None,
         }
+    }
+
+    /// Adds the neighbouring workspace frame a swipe is fading in.
+    pub(crate) fn with_swipe(
+        mut self,
+        swipe: Option<SwipeLayer>,
+        session: WeakEntity<ShellSession>,
+    ) -> Self {
+        self.swipe = swipe;
+        self.session = Some(session);
+        self
     }
 }
 
@@ -158,67 +188,124 @@ impl RenderOnce for ThemeBackdropView {
             self.base
         };
 
-        let shown = (!high_contrast)
-            .then(|| self.surface.read(cx).shown().cloned())
+        let surface = self.surface.read(cx);
+        let animate = theme.animations_enabled(cx);
+        let now = Instant::now();
+        let blend = (animate && !high_contrast)
+            .then(|| surface.blend(now))
             .flatten();
+        let mut frames = [None, None];
+        let mut running = false;
+        if !high_contrast {
+            if let Some((previous, fraction, animated)) = blend {
+                frames = [
+                    Some((previous.clone(), 1.0)),
+                    surface.shown().map(|frame| (frame.clone(), fraction)),
+                ];
+                running = animated;
+            } else if let Some(shown) = surface.shown() {
+                frames[0] = Some((shown.clone(), 1.0));
+            }
+        }
         let scale = window.scale_factor();
         let snap = |offset: f32| (offset * scale + 0.5).floor();
         let req_origin_x = snap(self.region.x - self.client.x);
         let req_origin_y = snap(self.region.y - self.client.y);
         let req_client = self.client;
-        let texture = if high_contrast {
+        let viewport = window.viewport_size();
+        // A swipe preview is drawn in the scene over whichever frames show.
+        let swipe = self
+            .swipe
+            .filter(|layer| animate && !high_contrast && (layer.fraction > 0.0 || layer.running));
+        let native = if self.retained && running && swipe.is_none() {
+            let clock = surface.backdrop_clock();
+            if let ([Some((old, _)), Some((new, _))], Some((started, duration, from))) =
+                (&frames, clock)
+            {
+                let bounds = Bounds::new(point(px(0.0), px(0.0)), viewport);
+                let bitmap = |frame: &RenderedGradient| BackdropBitmap {
+                    image: frame.image.clone(),
+                    bounds: image_bounds(
+                        frame.coverage,
+                        bounds,
+                        req_client,
+                        req_origin_x,
+                        req_origin_y,
+                    ),
+                };
+                gradient_native::retain(
+                    self.surface.downgrade(),
+                    BackdropBlend {
+                        previous: bitmap(old),
+                        target: bitmap(new),
+                        viewport,
+                        started,
+                        duration,
+                        from,
+                    },
+                    window,
+                    cx,
+                )
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if running && !native {
+            window.request_animation_frame();
+            let weak = self.surface.downgrade();
+            window.on_next_frame(move |_, cx| {
+                drop(weak.update(cx, |state, _| {
+                    state.discard_completed_blend(Instant::now());
+                }));
+            });
+        }
+        if native {
+            frames = [None, None];
+        }
+        let mut texture = if high_contrast {
             0.0
         } else {
             self.texture.clamp(0.0, 1.0)
         };
+        let swipe_frame = swipe.map(|layer| {
+            let fraction = layer.fraction.clamp(0.0, 1.0);
+            texture += (layer.texture.clamp(0.0, 1.0) - texture) * fraction;
+            if layer.running {
+                window.request_animation_frame();
+                if let Some(session) = self.session.clone() {
+                    window.on_next_frame(move |_, cx| {
+                        drop(session.update(cx, |session, cx| {
+                            session.settle_swipe_backdrop(cx);
+                        }));
+                    });
+                }
+            }
+            (layer.frame, fraction)
+        });
 
         div()
             .absolute()
             .inset_0()
             .overflow_hidden()
-            .bg(bg)
-            .when_some(shown, |el, rendered| {
-                el.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds: Bounds<_>, (), window, _| {
-                            let cov = rendered.coverage;
-                            let dx = (cov.origin.x - req_origin_x) / cov.scale;
-                            let dy = (cov.origin.y - req_origin_y) / cov.scale;
-                            let img_w = cov.width as f32 / cov.scale;
-                            let img_h = cov.height as f32 / cov.scale;
-                            // Stretch the last rendered gradient to cover the full
-                            // surface while a client or sidebar resize raster is in
-                            // flight, avoiding a flat-colour flash along the new edge.
-                            let image_bounds = if cov.client != req_client
-                                || dx > 0.0
-                                || dy > 0.0
-                                || px(dx + img_w) < bounds.size.width
-                                || px(dy + img_h) < bounds.size.height
-                            {
-                                bounds
-                            } else {
-                                Bounds {
-                                    origin: point(
-                                        bounds.origin.x + px(dx),
-                                        bounds.origin.y + px(dy),
-                                    ),
-                                    size: size(px(img_w), px(img_h)),
-                                }
-                            };
-                            drop(window.paint_image(
-                                bounds,
-                                image_bounds,
-                                gpui::Corners::default(),
-                                rendered.image,
-                                0,
-                                false,
-                            ));
-                        },
-                    )
-                    .size_full(),
-                )
-            })
+            .when(!native, |el| el.bg(bg))
+            .children(
+                frames
+                    .into_iter()
+                    .flatten()
+                    .chain(swipe_frame)
+                    .filter(|(_, opacity)| *opacity > 0.0)
+                    .map(move |(rendered, opacity)| {
+                        render_gradient_frame(
+                            rendered,
+                            opacity,
+                            req_client,
+                            req_origin_x,
+                            req_origin_y,
+                        )
+                    }),
+            )
             .when(texture > 0.0, |el| {
                 el.child(
                     img(ImageSource::Resource(gpui::Resource::Embedded(
@@ -231,5 +318,65 @@ impl RenderOnce for ThemeBackdropView {
                     .opacity(texture),
                 )
             })
+    }
+}
+
+fn render_gradient_frame(
+    rendered: RenderedGradient,
+    opacity: f32,
+    client: Rect,
+    req_origin_x: f32,
+    req_origin_y: f32,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<_>, (), window, _| {
+            let image_bounds = image_bounds(
+                rendered.coverage,
+                bounds,
+                client,
+                req_origin_x,
+                req_origin_y,
+            );
+            window.with_element_opacity(Some(opacity), |window| {
+                drop(window.paint_image(
+                    bounds,
+                    image_bounds,
+                    gpui::Corners::default(),
+                    rendered.image,
+                    0,
+                    false,
+                ));
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn image_bounds(
+    cov: GradientCoverage,
+    bounds: Bounds<gpui::Pixels>,
+    client: Rect,
+    req_origin_x: f32,
+    req_origin_y: f32,
+) -> Bounds<gpui::Pixels> {
+    let dx = (cov.origin.x - req_origin_x) / cov.scale;
+    let dy = (cov.origin.y - req_origin_y) / cov.scale;
+    let img_w = cov.width as f32 / cov.scale;
+    let img_h = cov.height as f32 / cov.scale;
+    // Keep the last raster covering the backdrop during a resize.
+    if cov.client != client
+        || dx > 0.0
+        || dy > 0.0
+        || px(dx + img_w) < bounds.size.width
+        || px(dy + img_h) < bounds.size.height
+    {
+        bounds
+    } else {
+        Bounds {
+            origin: point(bounds.origin.x + px(dx), bounds.origin.y + px(dy)),
+            size: size(px(img_w), px(img_h)),
+        }
     }
 }

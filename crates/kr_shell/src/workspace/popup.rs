@@ -10,10 +10,7 @@
 //! - `ShellHost::popup_visibility_changed` on open and after `hide_anchored_popup`;
 //! - generation/lifecycle-safe external deactivation (`observe_window_activation`).
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::Cell, rc::Rc};
 
 use gpui::prelude::*;
 use gpui::{
@@ -43,6 +40,7 @@ use crate::{
 pub(crate) struct FlyoutGeometry {
     pub(crate) card_width_dip: f32,
     pub(crate) card_height_dip: f32,
+    scrolling: bool,
     pub(crate) corner_radius_dip: f32,
     pub(crate) border_thickness_dip: f32,
     pub(crate) shadow_insets: PopupShadowInsets,
@@ -77,8 +75,27 @@ impl FlyoutGeometry {
             }
         };
 
-        let card_w = card_width_dip.max(1.0);
-        let card_h = card_height_dip.max(1.0);
+        let visible_size = window
+            .display(cx)
+            .map(|display| display.visible_bounds().size);
+        let cap = |available: Option<Pixels>, shadow: Pixels, requested: f32| {
+            let physical = (requested * scale).ceil().max(1.0);
+            let available = available.map_or(physical, |extent| {
+                (f32::from(extent - shadow) * scale).round().max(1.0)
+            });
+            physical.min(available) / scale
+        };
+        let card_w = cap(
+            visible_size.map(|work| work.width),
+            shadow_insets.horizontal_dip(),
+            card_width_dip,
+        );
+        let card_h = cap(
+            visible_size.map(|work| work.height),
+            shadow_insets.vertical_dip(),
+            card_height_dip,
+        );
+        let scrolling = card_h < card_height_dip || card_w < card_width_dip;
         let left_dip = f32::from(shadow_insets.left_dip());
         let top_dip = f32::from(shadow_insets.top_dip());
         let right_dip = f32::from(shadow_insets.right_dip());
@@ -98,6 +115,7 @@ impl FlyoutGeometry {
         Self {
             card_width_dip: card_w,
             card_height_dip: card_h,
+            scrolling,
             corner_radius_dip,
             border_thickness_dip,
             shadow_insets,
@@ -177,6 +195,7 @@ pub(crate) struct AnchoredCardPopup {
     backdrop: Option<Box<dyn PopupBackdropHandle>>,
     backdrop_spec: Option<PopupBackdropSpec>,
     geometry: FlyoutGeometry,
+    placement: Option<PopupOptions>,
     builder: FlyoutContentBuilder,
     on_dismiss: FlyoutDismissCallback,
     on_escape: Option<FlyoutDismissCallback>,
@@ -201,8 +220,6 @@ impl AnchoredCardPopup {
         cx: &mut Context<Self>,
     ) -> Self {
         let surface_focus = cx.focus_handle();
-        surface_focus.focus(window, cx);
-        window.set_anchored_popup_hit_bounds(Some(geometry.card_bounds()));
 
         let (backdrop, backdrop_spec) = Self::attach_backdrop(&session, &geometry, window, cx);
         if let Some(handle) = backdrop.as_ref() {
@@ -229,12 +246,13 @@ impl AnchoredCardPopup {
             backdrop,
             backdrop_spec,
             geometry,
+            placement: None,
             builder,
             on_dismiss,
             on_escape: None,
             text_input_active: false,
-            hidden: false,
-            was_window_active: window.is_window_active(),
+            hidden: true,
+            was_window_active: false,
             programmatic_close,
             _subscriptions: subscriptions,
         }
@@ -252,24 +270,26 @@ impl AnchoredCardPopup {
         self.text_input_active = active;
     }
 
-    #[expect(
-        dead_code,
-        reason = "used by Phase 6 workspace editor and permission popups"
-    )]
     pub(crate) fn update_geometry(
         &mut self,
         geometry: FlyoutGeometry,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.geometry == geometry {
+        if self.hidden || self.geometry == geometry {
             return;
         }
         self.geometry = geometry;
-        window.resize(size(
-            px(geometry.window_width_dip),
-            px(geometry.window_height_dip),
-        ));
+        if let Some(placement) = &self.placement {
+            window.show_anchored_popup(
+                placement,
+                size(
+                    px(geometry.window_width_dip),
+                    px(geometry.window_height_dip),
+                ),
+                false,
+            );
+        }
         window.set_anchored_popup_hit_bounds(Some(geometry.card_bounds()));
         self.sync_backdrop(window, cx);
         cx.notify();
@@ -434,6 +454,14 @@ impl Render for AnchoredCardPopup {
         let radius = px(self.geometry.corner_radius_dip);
         let border_w = px(self.geometry.border_thickness_dip);
         let body = (self.builder)(window, cx);
+        let body = div()
+            .id("flyout-card-content")
+            .size_full()
+            .when(
+                self.geometry.scrolling,
+                StatefulInteractiveElement::overflow_y_scroll,
+            )
+            .child(body);
 
         let card = div()
             .id("flyout-popup-card")
@@ -473,11 +501,35 @@ impl Render for AnchoredCardPopup {
 pub(crate) struct FlyoutWindowController {
     session: WeakEntity<ShellSession>,
     host: Rc<dyn ShellHost>,
-    popup: Rc<RefCell<Option<WindowHandle<AnchoredCardPopup>>>>,
-    visible: Rc<Cell<bool>>,
+    state: Rc<FlyoutWindowState>,
+}
+
+#[derive(Default)]
+struct FlyoutWindowState {
+    popup: Cell<Option<WindowHandle<AnchoredCardPopup>>>,
+    pending: Cell<bool>,
+    shown: Cell<bool>,
     programmatic_close: Rc<Cell<bool>>,
-    allow_close: Rc<Cell<bool>>,
-    serial: Rc<Cell<u64>>,
+    allow_close: Cell<Option<Rc<Cell<bool>>>>,
+    serial: Cell<u64>,
+}
+
+impl FlyoutWindowState {
+    fn advance(&self) -> u64 {
+        let serial = self.serial.get().wrapping_add(1);
+        self.serial.set(serial);
+        self.pending.set(false);
+        serial
+    }
+}
+
+struct FlyoutOpen {
+    serial: u64,
+    placement: PopupOptions,
+    geometry: FlyoutGeometry,
+    builder: FlyoutContentBuilder,
+    on_dismiss: FlyoutDismissCallback,
+    after_open: Option<FlyoutAfterOpenHook>,
 }
 
 impl FlyoutWindowController {
@@ -486,57 +538,77 @@ impl FlyoutWindowController {
         Self {
             session,
             host,
-            popup: Rc::new(RefCell::new(None)),
-            visible: Rc::new(Cell::new(false)),
-            programmatic_close: Rc::new(Cell::new(false)),
-            allow_close: Rc::new(Cell::new(false)),
-            serial: Rc::new(Cell::new(0)),
+            state: Rc::new(FlyoutWindowState::default()),
         }
     }
 
     #[must_use]
     pub(crate) fn is_open(&self) -> bool {
-        self.visible.get()
+        self.state.pending.get() || self.state.shown.get()
     }
 
     pub(crate) fn notify_content(&self, cx: &mut App) {
-        if self.visible.get()
-            && let Some(popup) = *self.popup.borrow()
+        if self.state.shown.get()
+            && let Some(popup) = self.state.popup.get()
         {
             drop(popup.update(cx, |_, _, cx| cx.notify()));
         }
     }
 
-    pub(crate) fn hide(&self, cx: &mut App) {
-        self.serial.set(self.serial.get().wrapping_add(1));
-        let Some(popup) = *self.popup.borrow() else {
-            self.visible.set(false);
-            return;
-        };
-        if !self.visible.get() {
+    /// Resizes the open card to `card_height_dip`, keeping its width and corners.
+    pub(crate) fn resize_card(&self, card_height_dip: f32, cx: &mut App) {
+        if !self.state.shown.get() {
             return;
         }
-        self.visible.set(false);
-        self.programmatic_close.set(true);
+        let Some(popup) = self.state.popup.get() else {
+            return;
+        };
+        drop(popup.update(cx, |view, window, cx| {
+            let current = view.geometry;
+            let geometry = FlyoutGeometry::compute(
+                current.card_width_dip,
+                card_height_dip,
+                current.corner_radius_dip,
+                current.border_thickness_dip,
+                window,
+                cx,
+            );
+            view.update_geometry(geometry, window, cx);
+        }));
+    }
+
+    pub(crate) fn hide(&self, cx: &mut App) {
+        self.state.advance();
+        if !self.state.shown.get() {
+            return;
+        }
+        let Some(popup) = self.state.popup.get() else {
+            return;
+        };
+        self.state.programmatic_close.set(true);
         let host = Rc::clone(&self.host);
         let updated = popup.update(cx, |view, window, _| {
             view.prepare_hidden(window);
             window.hide_anchored_popup();
             host.popup_visibility_changed(window, false);
         });
+        self.state.shown.set(false);
         if updated.is_err() {
-            *self.popup.borrow_mut() = None;
+            self.state.popup.set(None);
+            self.state.allow_close.set(None);
         }
     }
 
     pub(crate) fn destroy(&self, cx: &mut App) {
-        self.serial.set(self.serial.get().wrapping_add(1));
-        self.visible.set(false);
-        let Some(popup) = self.popup.borrow_mut().take() else {
+        self.state.advance();
+        self.state.shown.set(false);
+        let Some(popup) = self.state.popup.take() else {
             return;
         };
-        self.programmatic_close.set(true);
-        self.allow_close.set(true);
+        self.state.programmatic_close.set(true);
+        if let Some(gate) = self.state.allow_close.take() {
+            gate.set(true);
+        }
         drop(popup.update(cx, |view, window, _| {
             view.prepare_hidden(window);
             window.hide_anchored_popup();
@@ -549,7 +621,7 @@ impl FlyoutWindowController {
         reason = "shared flyout open path forwards anchor, geometry, callbacks, and post-open hook"
     )]
     pub(crate) fn open(
-        &mut self,
+        &self,
         parent: gpui::AnyWindowHandle,
         anchor_rect: Rect,
         rtl: bool,
@@ -559,116 +631,178 @@ impl FlyoutWindowController {
         after_open: Option<FlyoutAfterOpenHook>,
         cx: &mut App,
     ) {
-        let popup_options = geometry.popup_options(parent, anchor_rect, rtl);
-        let window_size = size(
-            px(geometry.window_width_dip),
-            px(geometry.window_height_dip),
-        );
-        let expected_serial = self.serial.get().wrapping_add(1);
-        self.serial.set(expected_serial);
-
-        if let Some(popup) = *self.popup.borrow() {
-            self.programmatic_close.set(false);
-            let host = Rc::clone(&self.host);
-            let shown = popup.update(cx, |view, window, cx| {
-                view.builder = Rc::clone(&builder);
-                view.on_dismiss = Rc::clone(&on_dismiss);
-                view.prepare_show(geometry, window, cx);
-                if let Some(init) = after_open.as_ref() {
-                    init(view, window, cx);
+        let serial = self.state.advance();
+        self.state.pending.set(true);
+        let state = Rc::clone(&self.state);
+        let host = Rc::clone(&self.host);
+        let session = self.session.clone();
+        let on_dismiss = {
+            let state = Rc::downgrade(&state);
+            Rc::new(move |cx: &mut App| {
+                if state
+                    .upgrade()
+                    .is_some_and(|state| state.serial.get() == serial && state.shown.get())
+                {
+                    on_dismiss(cx);
                 }
-                window.show_anchored_popup(&popup_options, window_size, true);
-                host.popup_visibility_changed(window, true);
-            });
-            if shown.is_ok() {
-                self.visible.set(true);
+            })
+        };
+        let request = FlyoutOpen {
+            serial,
+            placement: geometry.popup_options(parent, anchor_rect, rtl),
+            geometry,
+            builder,
+            on_dismiss,
+            after_open,
+        };
+        // Both paths leave the caller's entity lease before the builder or
+        // focus hook can borrow that entity again.
+        cx.defer(move |cx| {
+            if state.serial.get() != serial {
                 return;
             }
-            *self.popup.borrow_mut() = None;
-            self.visible.set(false);
-        }
-
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                point(px(0.0), px(0.0)),
-                window_size,
-            ))),
-            titlebar: None,
-            focus: true,
-            show: true,
-            kind: WindowKind::AnchoredPopup(popup_options),
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            window_background: WindowBackgroundAppearance::Transparent,
-            topmost_direct_composition: true,
-            ..Default::default()
-        };
-
-        let session_weak = self.session.clone();
-        let programmatic_close = Rc::clone(&self.programmatic_close);
-        let allow_close = Rc::new(Cell::new(false));
-        self.allow_close = Rc::clone(&allow_close);
-        let host_open = Rc::clone(&self.host);
-        let dismiss_external = Rc::clone(&on_dismiss);
-        let allow_external = Rc::clone(&allow_close);
-
-        self.visible.set(true);
-        let open_task = cx.open_window(options, move |window, cx| {
-            host_open.popup_visibility_changed(window, true);
-            window.on_window_should_close(cx, move |_, cx| {
-                if allow_external.get() {
-                    return true;
+            if session.upgrade().is_none() {
+                state.pending.set(false);
+                return;
+            }
+            if let Some(popup) = state.popup.get() {
+                if present_flyout(popup, &request, &state, &*host, cx) {
+                    return;
                 }
-                let cb = Rc::clone(&dismiss_external);
-                cx.defer(move |cx| cb(cx));
-                false
-            });
-            cx.new(|cx| {
-                let mut view = AnchoredCardPopup::new(
-                    session_weak,
-                    geometry,
-                    builder,
-                    on_dismiss,
-                    programmatic_close,
-                    window,
-                    cx,
-                );
-                if let Some(init) = after_open.as_ref() {
-                    init(&mut view, window, cx);
-                }
-                view
-            })
+                state.popup.set(None);
+                state.allow_close.set(None);
+                state.shown.set(false);
+            }
+            open_flyout_window(request, state, session, host, cx);
         });
+    }
+}
 
-        let popup_slot = Rc::clone(&self.popup);
-        let visible_slot = Rc::clone(&self.visible);
-        let serial_slot = Rc::clone(&self.serial);
-        let close_gate = Rc::clone(&self.programmatic_close);
-        let allow_gate = Rc::clone(&self.allow_close);
-        cx.spawn(async move |cx| {
-            let Ok(popup) = open_task.await else {
-                if serial_slot.get() == expected_serial {
-                    visible_slot.set(false);
+impl FlyoutOpen {
+    fn window_size(&self) -> gpui::Size<Pixels> {
+        size(
+            px(self.geometry.window_width_dip),
+            px(self.geometry.window_height_dip),
+        )
+    }
+}
+
+fn present_flyout(
+    popup: WindowHandle<AnchoredCardPopup>,
+    request: &FlyoutOpen,
+    state: &FlyoutWindowState,
+    host: &dyn ShellHost,
+    cx: &mut App,
+) -> bool {
+    if state.serial.get() != request.serial || state.popup.get() != Some(popup) {
+        return false;
+    }
+    popup
+        .update(cx, |view, window, cx| {
+            state.programmatic_close.set(false);
+            view.builder = Rc::clone(&request.builder);
+            view.on_dismiss = Rc::clone(&request.on_dismiss);
+            view.on_escape = None;
+            view.text_input_active = false;
+            view.placement = Some(request.placement.clone());
+            view.prepare_show(request.geometry, window, cx);
+            if let Some(init) = &request.after_open {
+                init(view, window, cx);
+            }
+            if state.serial.get() == request.serial {
+                state.shown.set(true);
+                state.pending.set(false);
+                window.show_anchored_popup(&request.placement, request.window_size(), true);
+                host.popup_visibility_changed(window, true);
+            }
+        })
+        .is_ok()
+}
+
+fn open_flyout_window(
+    request: FlyoutOpen,
+    state: Rc<FlyoutWindowState>,
+    session: WeakEntity<ShellSession>,
+    host: Rc<dyn ShellHost>,
+    cx: &mut App,
+) {
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.0), px(0.0)),
+            request.window_size(),
+        ))),
+        titlebar: None,
+        focus: false,
+        show: false,
+        kind: WindowKind::AnchoredPopup(request.placement.clone()),
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        topmost_direct_composition: true,
+        ..Default::default()
+    };
+    let builder = Rc::clone(&request.builder);
+    let on_dismiss = Rc::clone(&request.on_dismiss);
+    let geometry = request.geometry;
+    let programmatic_close = Rc::clone(&state.programmatic_close);
+    let allow_close = Rc::new(Cell::new(false));
+    let allow_external = Rc::clone(&allow_close);
+    let session_check = session.clone();
+    let open_task = cx.open_window(options, move |window, cx| {
+        let popup = cx.new(|cx| {
+            AnchoredCardPopup::new(
+                session,
+                geometry,
+                builder,
+                on_dismiss,
+                programmatic_close,
+                window,
+                cx,
+            )
+        });
+        let weak = popup.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            if allow_external.get() {
+                return true;
+            }
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                if let Some(popup) = weak.upgrade() {
+                    let view = popup.read(cx);
+                    if !view.hidden && !view.programmatic_close.get() {
+                        let dismiss = Rc::clone(&view.on_dismiss);
+                        dismiss(cx);
+                    }
+                }
+            });
+            false
+        });
+        popup
+    });
+    cx.spawn(async move |cx| {
+        let opened = open_task.await;
+        cx.update(|cx| {
+            let Ok(popup) = opened else {
+                if state.serial.get() == request.serial {
+                    state.pending.set(false);
                 }
                 return;
             };
-            cx.update(|cx| {
-                if serial_slot.get() == expected_serial {
-                    *popup_slot.borrow_mut() = Some(popup);
-                    visible_slot.set(true);
-                } else {
-                    close_gate.set(true);
-                    allow_gate.set(true);
-                    drop(popup.update(cx, |view, window, _| {
-                        view.prepare_hidden(window);
-                        window.remove_window();
-                    }));
+            if state.serial.get() == request.serial && session_check.upgrade().is_some() {
+                state.popup.set(Some(popup));
+                state.allow_close.set(Some(Rc::clone(&allow_close)));
+                if present_flyout(popup, &request, &state, &*host, cx) {
+                    return;
                 }
-            });
-        })
-        .detach();
-    }
+                state.pending.set(false);
+                state.popup.set(None);
+            }
+            allow_close.set(true);
+            drop(popup.update(cx, |_, window, _| window.remove_window()));
+        });
+    })
+    .detach();
 }
 
 /// Computes font family for an arbitrary glyph or Unicode emoji cluster (`sidebar/chrome.rs:2301`).

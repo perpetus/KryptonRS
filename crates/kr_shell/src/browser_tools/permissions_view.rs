@@ -59,6 +59,7 @@ impl SitePermissionsView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::chrome::text_menu::install(window, session.clone(), cx);
         let focus = cx.focus_handle();
         let placeholder = kr_i18n::t!("browser-tools-search-permissions");
         let search_session = session.clone();
@@ -285,7 +286,7 @@ impl Render for SitePermissionsView {
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
-                    .rounded(MENU.radius)
+                    .rounded(cx.theme().resolve_radius(MENU.radius))
                     .border(MENU.border_width)
                     .border_color(border)
                     .overflow_hidden()
@@ -386,7 +387,7 @@ impl Render for SitePermissionsView {
                                                                     .w_full()
                                                                     .px(BROWSER_TOOLS.gap)
                                                                     .py(APP_MENU.row_padding_block)
-                                                                    .rounded(MENU.radius)
+                                                                    .rounded(cx.theme().resolve_radius(MENU.radius))
                                                                     .border(MENU.border_width)
                                                                     .border_color(border)
                                                                     .bg(pill)
@@ -423,7 +424,7 @@ impl Render for SitePermissionsView {
                                                                         .right_0()
                                                                         .mt(px(4.0))
                                                                         .p(MENU.padding)
-                                                                        .rounded(MENU.radius)
+                                                                        .rounded(cx.theme().resolve_radius(MENU.radius))
                                                                         .border(MENU.border_width)
                                                                         .border_color(border)
                                                                         .bg(surface)
@@ -442,7 +443,7 @@ impl Render for SitePermissionsView {
                                                                                     .aria_selected(active)
                                                                                     .px(APP_MENU.row_padding_inline)
                                                                                     .py(APP_MENU.row_padding_block)
-                                                                                    .rounded(MENU.radius)
+                                                                                    .rounded(cx.theme().resolve_radius(MENU.radius))
                                                                                     .when(active, |opt| opt.bg(selected_bg))
                                                                                     .hover(move |s| s.bg(pill_hover))
                                                                                     .cursor_pointer()
@@ -477,7 +478,7 @@ impl Render for SitePermissionsView {
                         .w_full()
                         .px(BROWSER_TOOLS.gap)
                         .py(APP_MENU.row_padding_block)
-                        .rounded(MENU.radius)
+                        .rounded(cx.theme().resolve_radius(MENU.radius))
                         .border(MENU.border_width)
                         .border_color(border)
                         .bg(surface)
@@ -501,7 +502,7 @@ impl Render for SitePermissionsView {
                                 .aria_label(reset_label.clone())
                                 .px(BROWSER_TOOLS.gap)
                                 .py(APP_MENU.row_padding_block)
-                                .rounded(MENU.radius)
+                                .rounded(cx.theme().resolve_radius(MENU.radius))
                                 .border(MENU.border_width)
                                 .border_color(border)
                                 .bg(pill)

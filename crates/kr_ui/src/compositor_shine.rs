@@ -41,7 +41,10 @@ pub fn address_text_shine_style(
         text_bounds,
         field_bounds,
         rtl,
-        foreground,
+        foreground: Rgba {
+            a: 1.0,
+            ..foreground
+        },
         band_opacity: TEXT_SHIMMER.band_opacity,
         angle_degrees: TEXT_SHIMMER.angle,
         wave_start: LOADING_PROGRESS.wave_start,

@@ -2,6 +2,9 @@
 
 mod card;
 mod deck;
+mod motion;
+mod native_notes;
+mod notes;
 mod slider;
 
 pub(crate) use deck::{MediaDeck, toolbar_button};

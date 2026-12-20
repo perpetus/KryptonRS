@@ -34,6 +34,7 @@ pub(crate) struct TabSwitcherHost {
     visible: bool,
     columns: usize,
     pending_serial: u64,
+    opening: Option<u64>,
     allow_close: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -58,6 +59,7 @@ impl TabSwitcherHost {
             visible: false,
             columns: TAB_SWITCHER_PAGE_SIZE,
             pending_serial: 0,
+            opening: None,
             allow_close: Rc::new(Cell::new(false)),
             _subscriptions: subscriptions,
         }
@@ -77,6 +79,7 @@ impl TabSwitcherHost {
 
     pub(crate) fn hide(&mut self, cx: &mut App) {
         self.pending_serial = self.pending_serial.wrapping_add(1);
+        self.opening = None;
         let Some(popup) = self.popup else {
             self.visible = false;
             return;
@@ -86,28 +89,34 @@ impl TabSwitcherHost {
         }
         self.visible = false;
         let host = Rc::clone(&self.host);
-        let updated = popup.update(cx, |view, window, cx| {
-            view.prepare_hidden(cx);
+        let updated = popup.update(cx, |view, window, _| {
+            view.prepare_hidden(window);
             window.hide_anchored_popup();
             host.popup_visibility_changed(window, false);
         });
         if updated.is_err() {
             self.popup = None;
+            retry_remove(popup, Rc::clone(&self.host), cx);
         }
     }
 
     pub(crate) fn destroy(&mut self, cx: &mut App) {
         self.pending_serial = self.pending_serial.wrapping_add(1);
+        self.opening = None;
         self.visible = false;
         let Some(popup) = self.popup.take() else {
             return;
         };
         self.allow_close.set(true);
-        drop(popup.update(cx, |view, window, cx| {
-            view.prepare_hidden(cx);
+        let result = popup.update(cx, |view, window, _| {
+            view.prepare_hidden(window);
             window.hide_anchored_popup();
+            self.host.popup_visibility_changed(window, false);
             window.remove_window();
-        }));
+        });
+        if result.is_err() {
+            retry_remove(popup, Rc::clone(&self.host), cx);
+        }
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
@@ -153,6 +162,9 @@ impl TabSwitcherHost {
             self.visible = false;
         }
 
+        if self.opening.is_some() {
+            return;
+        }
         self.pending_serial = self.pending_serial.wrapping_add(1);
         let serial = self.pending_serial;
         let weak = cx.weak_entity();
@@ -212,14 +224,15 @@ impl TabSwitcherHost {
             gravity: PopupGravity::BottomRight,
             constraint_adjustment: PopupConstraintAdjustment::empty(),
             offset: point(px(0.0), px(0.0)),
-            grab: true,
+            grab: false,
         };
 
         if let Some(popup) = self.popup {
             let host = Rc::clone(&self.host);
             let shown = popup.update(cx, |view, window, cx| {
                 view.sync_from_session(page_rect, metrics, window, cx);
-                window.show_anchored_popup(&popup_options, window_size, true);
+                view.prepare_shown(window, cx);
+                window.show_anchored_popup(&popup_options, window_size, false);
                 host.popup_visibility_changed(window, true);
             });
             if shown.is_ok() {
@@ -236,21 +249,23 @@ impl TabSwitcherHost {
                 window_size,
             ))),
             titlebar: None,
-            focus: true,
-            show: true,
-            kind: WindowKind::AnchoredPopup(popup_options),
+            focus: false,
+            show: false,
+            kind: WindowKind::AnchoredPopup(popup_options.clone()),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
             window_background: WindowBackgroundAppearance::Transparent,
+            // The menu backdrop takes the bottom composition slot.
+            topmost_direct_composition: true,
             ..WindowOptions::default()
         };
         let session_clone = self.session.clone();
         let browser = Rc::clone(&self.browser);
-        let host = Rc::clone(&self.host);
         let allow_close = Rc::clone(&self.allow_close);
+        self.opening = Some(serial);
         let opened = cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| {
+            cx.new(|cx| {
                 TabSwitcherView::new(
                     session_clone,
                     browser,
@@ -260,22 +275,64 @@ impl TabSwitcherHost {
                     window,
                     cx,
                 )
-            });
-            host.popup_visibility_changed(window, true);
-            view
+            })
         });
         let weak_self = cx.weak_entity();
-        cx.spawn(async move |_, cx: &mut AsyncApp| match opened.await {
-            Ok(window) => {
-                drop(weak_self.update(cx, |this, _| {
-                    this.popup = Some(window);
-                    this.visible = true;
-                }));
-            }
-            Err(error) => {
-                log::warn!("tab_switcher: failed to open popup window: {error:#}");
-            }
+        let host = Rc::clone(&self.host);
+        cx.spawn(async move |_, cx: &mut AsyncApp| {
+            let opened = opened.await;
+            cx.update(|cx| {
+                let shown = weak_self
+                    .update(cx, |this, cx| {
+                        if this.opening != Some(serial) {
+                            return false;
+                        }
+                        this.opening = None;
+                        let Ok(popup) = &opened else {
+                            if let Err(error) = &opened {
+                                log::warn!("tab_switcher: failed to open popup window: {error:#}");
+                            }
+                            return false;
+                        };
+                        if !this.session.upgrade().is_some_and(|session| {
+                            let model = session.read(cx);
+                            model.presented() && model.store().tab_switcher().open
+                        }) {
+                            return false;
+                        }
+                        this.popup = Some(*popup);
+                        this.visible = true;
+                        if popup
+                            .update(cx, |view, window, cx| {
+                                view.sync_from_session(page_rect, metrics, window, cx);
+                                view.prepare_shown(window, cx);
+                                host.popup_visibility_changed(window, true);
+                                window.show_anchored_popup(&popup_options, window_size, false);
+                            })
+                            .is_ok()
+                        {
+                            return true;
+                        }
+                        this.popup = None;
+                        this.visible = false;
+                        false
+                    })
+                    .unwrap_or(false);
+                if !shown && let Ok(popup) = opened {
+                    retry_remove(popup, host, cx);
+                }
+            });
         })
         .detach();
     }
+}
+
+fn retry_remove(popup: WindowHandle<TabSwitcherView>, host: Rc<dyn ShellHost>, cx: &mut App) {
+    cx.defer(move |cx| {
+        drop(cx.update_window(popup.into(), |_, window, _| {
+            window.hide_anchored_popup();
+            host.popup_visibility_changed(window, false);
+            window.remove_window();
+        }));
+    });
 }

@@ -1,13 +1,13 @@
 //! Command bar popup view: search/URL editor, backdrop, shadow, and results
 //! (`command_bar.cpp:259-826`).
 
-use std::{cell::Cell, num::NonZeroU32, ops::Range, rc::Rc, time::Duration};
+use std::{cell::Cell, num::NonZeroU32, ops::Range, rc::Rc};
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Bounds, Context, Entity,
-    EntityInputHandler as _, FocusHandle, Focusable, KeyDownEvent, Pixels, Render, Role,
-    SharedString, Subscription, WeakEntity, Window, canvas, div, px, rgba, size,
+    AnyElement, App, Bounds, Context, Entity, EntityInputHandler as _, FocusHandle, Focusable,
+    KeyDownEvent, Pixels, Render, Role, SharedString, Subscription, WeakEntity, Window, canvas,
+    div, px, rgba, size,
 };
 use kr_core::{
     core::{flags::Flags, geometry::Rect, ids::ActionId},
@@ -16,6 +16,7 @@ use kr_core::{
         address_key::{AddressKey, AddressKeyRoute, AddressModifier, route_address_key},
         appearance::MenuMaterialKind,
         navigation::Disposition,
+        suggestions::Suggestion,
     },
     presentation::{
         address::{CommandBarPlacement, present_command_bar},
@@ -30,6 +31,7 @@ use kr_ui::{
     tokens::search::OVERLAY,
 };
 
+use crate::chrome::content_fade::ContentFade;
 use crate::{
     Browser, ShellSession, TextInputSurface,
     address::effects::{
@@ -40,6 +42,7 @@ use crate::{
 };
 
 use super::{
+    edge_shimmer::EdgeShimmer,
     geometry::CommandBarGeometry,
     suggestion_list::{
         SuggestionListState, SuggestionRowSnapshot, render_suggestion_row,
@@ -52,12 +55,16 @@ pub(crate) struct CommandBarView {
     session: WeakEntity<ShellSession>,
     browser: Rc<dyn Browser>,
     input: Entity<TextInput>,
+    clipboard_link: Option<Rc<str>>,
+    clipboard_selected: bool,
     surface_focus: FocusHandle,
     suggestions: SuggestionListState,
     backdrop: Option<Box<dyn PopupBackdropHandle>>,
     backdrop_spec: Option<PopupBackdropSpec>,
     geometry: CommandBarGeometry,
     open_serial: u32,
+    motion: ContentFade,
+    edge_shimmer: EdgeShimmer,
     synced_edit_revision: u64,
     synced_open_serial: u32,
     syncing_editor: bool,
@@ -76,12 +83,17 @@ impl Focusable for CommandBarView {
 }
 
 impl CommandBarView {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "initial snapshot includes the local clipboard result"
+    )]
     pub(crate) fn new(
         session: WeakEntity<ShellSession>,
         browser: Rc<dyn Browser>,
         initial_geometry: CommandBarGeometry,
         open_serial: u32,
         programmatic_close: Rc<Cell<bool>>,
+        clipboard_link: Option<Rc<str>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -112,6 +124,7 @@ impl CommandBarView {
         });
 
         let mut subscriptions = Vec::new();
+        crate::chrome::text_menu::install(window, session.clone(), cx);
         let input_focus = input.focus_handle(cx);
         subscriptions.push(cx.on_focus_in(&input_focus, window, |this, _window, cx| {
             this.set_address_focused(true, cx);
@@ -125,8 +138,20 @@ impl CommandBarView {
                 }
             }),
         );
+        subscriptions.push(
+            cx.observe_global_in::<kr_ui::Theme>(window, |this, window, cx| {
+                if !cx.theme().animations_enabled(cx) {
+                    this.motion.stop(window);
+                    this.edge_shimmer.stop(window);
+                }
+                if !this.hidden {
+                    cx.notify();
+                }
+            }),
+        );
         subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| {
             this.sync_backdrop_bounds(window);
+            this.edge_shimmer.place(this.geometry, window, cx);
             if !this.hidden {
                 cx.notify();
             }
@@ -136,7 +161,15 @@ impl CommandBarView {
                 this.was_window_active = true;
                 return;
             }
-            if !this.hidden && this.was_window_active && !this.programmatic_close.get() {
+            if !this.hidden
+                && this.was_window_active
+                && !this.programmatic_close.get()
+                && !kr_ui::text_menu::is_open_for(
+                    window.window_handle().window_id(),
+                    this.input.entity_id(),
+                    cx,
+                )
+            {
                 this.request_dismiss(cx);
             }
         }));
@@ -146,16 +179,22 @@ impl CommandBarView {
         let (backdrop, backdrop_spec) =
             Self::build_backdrop(&session, &initial_geometry, window, cx);
 
+        let mut motion = ContentFade::new(window);
+        motion.start(window, cx);
         let mut view = Self {
             session,
             browser,
             input,
+            clipboard_selected: clipboard_link.is_some(),
+            clipboard_link,
             surface_focus,
             suggestions: SuggestionListState::default(),
             backdrop,
             backdrop_spec,
             geometry: initial_geometry,
             open_serial,
+            motion,
+            edge_shimmer: EdgeShimmer::default(),
             synced_edit_revision: 0,
             synced_open_serial: 0,
             syncing_editor: false,
@@ -177,6 +216,7 @@ impl CommandBarView {
         // Sync initial text/selection and claim keyboard focus immediately on
         // the popup's first frame (`command_bar.cpp:508-516, 571-594`).
         view.sync_from_store(window, cx);
+        view.start_edge_shimmer(window, cx);
         input_focus.focus(window, cx);
         view.set_address_focused(true, cx);
         view
@@ -238,11 +278,17 @@ impl CommandBarView {
         ));
         window.set_anchored_popup_hit_bounds(Some(geometry.local_card_bounds()));
         self.sync_backdrop_state(window, cx);
+        self.edge_shimmer.place(geometry, window, cx);
         cx.notify();
     }
 
     pub(crate) fn prepare_hidden(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.hidden = true;
+        self.motion.stop(window);
+        self.edge_shimmer.stop(window);
+        kr_ui::text_menu::close(window.window_handle().window_id(), cx);
+        self.clipboard_link = None;
+        self.clipboard_selected = false;
         self.was_window_active = false;
         self.suggestions.reset();
         window.set_anchored_popup_hit_bounds(None);
@@ -260,6 +306,7 @@ impl CommandBarView {
         &mut self,
         geometry: CommandBarGeometry,
         open_serial: u32,
+        clipboard_link: Option<Rc<str>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -278,9 +325,15 @@ impl CommandBarView {
             });
         }
         if was_hidden || serial_changed {
+            self.motion.start(window, cx);
             self.suggestions.reset();
+            self.clipboard_selected = clipboard_link.is_some();
         }
+        self.clipboard_link = clipboard_link;
         self.sync_from_store(window, cx);
+        if was_hidden || serial_changed {
+            self.start_edge_shimmer(window, cx);
+        }
         if was_hidden || serial_changed || !self.input.focus_handle(cx).is_focused(window) {
             self.input.focus_handle(cx).focus(window, cx);
             self.set_address_focused(true, cx);
@@ -298,7 +351,45 @@ impl CommandBarView {
             };
             self.suggestions.sync_selection(selected, count);
         }
+        if !self.edge_shimmer_enabled(cx) {
+            self.edge_shimmer.stop(window);
+        }
         cx.notify();
+    }
+
+    fn edge_shimmer_enabled(&self, cx: &App) -> bool {
+        !self.hidden
+            && cx.theme().animations_enabled(cx)
+            && self.session.upgrade().is_some_and(|session| {
+                let session = session.read(cx);
+                let store = session.store();
+                present_command_bar(
+                    store.command_bar(),
+                    store.navigation(),
+                    &session.layout(),
+                    store.settings().appearance(),
+                    store.actions(),
+                )
+                .show_glow
+            })
+    }
+
+    fn start_edge_shimmer(&mut self, window: &Window, cx: &Context<Self>) {
+        self.edge_shimmer.stop(window);
+        if self.edge_shimmer_enabled(cx) {
+            self.edge_shimmer
+                .start(self.motion.surface(), self.geometry, window, cx);
+        }
+    }
+
+    pub(super) fn advance_edge_shimmer(
+        &mut self,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edge_shimmer
+            .advance(generation, self.geometry, window, cx);
     }
 
     fn sync_backdrop_state(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -450,6 +541,10 @@ impl CommandBarView {
         let Some(session_entity) = self.session.upgrade() else {
             return;
         };
+        if !text.is_empty() {
+            self.clipboard_link = None;
+            self.clipboard_selected = false;
+        }
         let selection_utf16 = self.input.read(cx).selection_utf16();
         #[expect(
             clippy::cast_possible_truncation,
@@ -470,6 +565,19 @@ impl CommandBarView {
             session.apply_address_changes(effects.changes, cx);
             dispatch_address_effects(session, effects, cx);
         });
+    }
+
+    pub(super) fn show_edit_menu_at(
+        &self,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.hidden && window.is_window_active() {
+            self.input.update(cx, |input, cx| {
+                input.show_edit_menu_at(position, window, cx);
+            });
+        }
     }
 
     fn set_address_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
@@ -522,6 +630,50 @@ impl CommandBarView {
             session.apply_address_changes(effects.changes, cx);
             dispatch_address_effects(session, effects, cx);
         });
+    }
+
+    fn visit_clipboard(&mut self, disposition: Disposition, cx: &mut App) -> bool {
+        let Some(link) = self
+            .clipboard_link
+            .take()
+            .filter(|_| self.input.read(cx).value().is_empty())
+        else {
+            return false;
+        };
+        self.clipboard_selected = false;
+        self.request_dismiss(cx);
+        let browser = Rc::clone(&self.browser);
+        cx.defer(move |cx| browser.navigate(&link, disposition, cx));
+        true
+    }
+
+    fn move_clipboard_selection(&mut self, key: AddressKey, cx: &mut Context<Self>) -> bool {
+        if self.clipboard_link.is_none() || !self.input.read(cx).value().is_empty() {
+            return false;
+        }
+        let Some(session) = self.session.upgrade() else {
+            return false;
+        };
+        let bar = session.read(cx).store().command_bar();
+        let selected = bar.selected();
+        if self.clipboard_selected {
+            if bar.suggestions().is_empty() {
+                return true;
+            }
+            self.clipboard_selected = false;
+            cx.notify();
+            // The host's existing selection stays valid while the local row is highlighted.
+            return selected.is_some() && key == AddressKey::Down;
+        }
+        if key == AddressKey::Up && selected == Some(0) || selected.is_none() {
+            self.clipboard_selected = true;
+            self.suggestions
+                .scroll_handle
+                .scroll_to_item(0, gpui::ScrollStrategy::Nearest);
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     fn choose_suggestion(&self, index: usize, disposition: Disposition, cx: &mut App) {
@@ -666,7 +818,9 @@ impl CommandBarView {
                 let _ = self
                     .browser
                     .forward_address_key(AddressKey::Control, address_mods, cx);
-                self.accept_command(disposition, cx);
+                if !self.clipboard_selected || !self.visit_clipboard(disposition, cx) {
+                    self.accept_command(disposition, cx);
+                }
                 cx.stop_propagation();
             }
             "escape" => {
@@ -685,6 +839,10 @@ impl CommandBarView {
                     AddressKey::Up
                 };
                 if route_address_key(key, address_mods) != AddressKeyRoute::Address {
+                    return;
+                }
+                if self.move_clipboard_selection(key, cx) {
+                    cx.stop_propagation();
                     return;
                 }
                 if !self.handle_address_key(key, address_mods, cx)
@@ -772,12 +930,34 @@ impl CommandBarView {
                 store.actions(),
             );
             self.suggestions.images.reconcile(store.images());
-            let count = bar.suggestions.len();
+            let clipboard_link = self.clipboard_link.as_ref().filter(|_| bar.text.is_empty());
+            let prefix = usize::from(clipboard_link.is_some());
+            let count = bar.suggestions.len() + prefix;
             let hovered_row = self.suggestions.hovered_row;
             let mut rows = Vec::with_capacity(range.len());
 
             for index in range {
-                let Some(row) = bar.suggestions.get(index) else {
+                if index == 0
+                    && let Some(url) = clipboard_link
+                {
+                    rows.push(SuggestionRowSnapshot {
+                        index,
+                        count,
+                        row: Suggestion {
+                            description: (*url).to_string(),
+                            ..Suggestion::default()
+                        },
+                        selected: self.clipboard_selected,
+                        hovered: hovered_row == Some(index),
+                        request: None,
+                        generation: 0,
+                        bitmap: None,
+                        can_remove: false,
+                        clipboard: true,
+                    });
+                    continue;
+                }
+                let Some(row) = bar.suggestions.get(index - prefix) else {
                     continue;
                 };
                 let bitmap = row
@@ -787,12 +967,13 @@ impl CommandBarView {
                     index,
                     count,
                     row: row.clone(),
-                    selected: bar.selected == Some(index),
+                    selected: !self.clipboard_selected && bar.selected == Some(index - prefix),
                     hovered: hovered_row == Some(index),
                     request: bar.suggestion_request,
                     generation: bar.suggestion_generation,
                     bitmap,
                     can_remove,
+                    clipboard: false,
                 });
             }
             rows
@@ -800,6 +981,10 @@ impl CommandBarView {
 
         let mut out = Vec::with_capacity(snapshots.len());
         for snap in &snapshots {
+            let clipboard = snap.clipboard;
+            let host_index = snap
+                .index
+                .saturating_sub(usize::from(self.clipboard_link.is_some()));
             out.push(render_suggestion_row(
                 snap,
                 cx,
@@ -808,14 +993,19 @@ impl CommandBarView {
                         cx.notify();
                     }
                 },
-                |this, idx, disposition, cx| {
-                    this.choose_suggestion(idx, disposition, cx);
+                move |this, _, disposition, cx| {
+                    if clipboard {
+                        this.visit_clipboard(disposition, cx);
+                    } else {
+                        this.choose_suggestion(host_index, disposition, cx);
+                    }
                 },
-                |this, idx, req, generation| {
-                    this.suggestions.set_pressed_remove(idx, req, generation);
+                move |this, _, req, generation| {
+                    this.suggestions
+                        .set_pressed_remove(host_index, req, generation);
                 },
-                |this, req, generation, idx, cx| {
-                    this.remove_suggestion(req, generation, idx, cx);
+                move |this, req, generation, _, cx| {
+                    this.remove_suggestion(req, generation, host_index, cx);
                 },
             ));
         }
@@ -871,6 +1061,7 @@ impl Render for CommandBarView {
                 0
             } else {
                 bar.suggestions.len()
+                    + usize::from(self.clipboard_link.is_some() && bar.text.is_empty())
             };
             (bar.menu_backdrop, bar.address_only, count, mic)
         };
@@ -1006,22 +1197,10 @@ impl Render for CommandBarView {
                 .child(results_element);
         }
 
-        let animate_fade = !self.hidden
-            && theme.motion.enabled
-            && !theme.system.high_contrast
-            && theme.motion.fast_ms > 0.0;
-        let fade_duration = Duration::from_secs_f32((theme.motion.fast_ms / 1000.0).max(0.01));
-        let inner_animated: AnyElement = if animate_fade {
-            inner
-                .with_animation(
-                    gpui::ElementId::Name(format!("command-bar-fade-{}", self.open_serial).into()),
-                    Animation::new(fade_duration),
-                    Styled::opacity,
-                )
-                .into_any_element()
-        } else {
-            inner.into_any_element()
-        };
+        let inner = inner.when_some(self.edge_shimmer.fallback_layer(), |inner, layer| {
+            inner.child(layer)
+        });
+        let inner_animated = self.motion.wrap(inner, u64::from(self.open_serial));
 
         let card = div()
             .id("command-bar-card")
@@ -1041,6 +1220,12 @@ impl Render for CommandBarView {
         div()
             .id("command-bar-popup-root")
             .track_focus(&self.surface_focus)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                kr_ui::text_menu::close(window.window_handle().window_id(), cx);
+            })
+            .on_scroll(|_, window, cx| {
+                kr_ui::text_menu::close(window.window_handle().window_id(), cx);
+            })
             .capture_key_down(cx.listener(Self::on_preview_key_down))
             .on_key_down(cx.listener(Self::on_unhandled_key_down))
             .relative()

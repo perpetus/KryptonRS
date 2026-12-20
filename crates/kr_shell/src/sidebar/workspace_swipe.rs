@@ -16,7 +16,7 @@ use kr_ui::{Theme, tokens::motion::curves};
 const MAX_VISUAL_SLIDE_DIP: f32 = 42.0;
 
 /// Ease-out snap-back duration in milliseconds after a swipe ends or switches.
-const SNAP_BACK_MS: f32 = 160.0;
+pub(crate) const SNAP_BACK_MS: f32 = 160.0;
 
 /// Smooth snap-back animation for the sidebar swipe translation.
 #[derive(Clone, Copy, Debug)]
@@ -174,6 +174,15 @@ impl WorkspaceSwipeController {
             horizontal: 0.0,
             vertical: 0.0,
         })
+    }
+
+    /// The strip offset while a gesture is tracking, `None` otherwise.
+    pub(crate) const fn tracking_offset(&self) -> Option<f32> {
+        if self.tracking {
+            Some(self.visual_offset_x)
+        } else {
+            None
+        }
     }
 
     /// Returns `(visual_offset_x, animating)` for rendering the sidebar slide.

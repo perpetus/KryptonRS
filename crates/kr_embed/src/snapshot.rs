@@ -103,6 +103,7 @@ pub(super) struct ShellSnapshot {
     pub(super) editor_open: bool,
     pub(super) modal_open: bool,
     pub(super) menu_id: Option<NonZeroU32>,
+    pub(super) folder_menu_serial: Option<u32>,
     pub(super) menu_kind: Option<MenuKind>,
     pub(super) theme_dark: bool,
     pub(super) theme_high_contrast: bool,
@@ -192,12 +193,14 @@ impl ShellSnapshot {
         self.tab_count = store.tabs().tabs().len();
         self.presented = session.presented();
         self.command_bar_open = store.command_bar().open;
-        self.editor_open = store.tab_switcher().open
+        self.switcher_open = store.tab_switcher().open;
+        self.editor_open = self.switcher_open
             || store.workspace_editor().sidebar_creation.is_some()
             || store.workspace_editor().open
             || store.themes().editor().is_some();
         self.modal_open = store.settings().open;
         self.menu_id = session.menu().map(|open| open.request.id);
+        self.folder_menu_serial = session.folder_menu_serial();
         self.menu_kind = session.menu().map(|open| open.request.kind);
         self.refresh_drag_regions();
     }

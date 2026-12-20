@@ -7,6 +7,7 @@
 
 mod cascade;
 mod geometry;
+mod live_options;
 mod panel;
 mod rows;
 mod view;
@@ -33,6 +34,7 @@ use self::{
 pub(crate) struct LocalFolderMenuRequest {
     pub(crate) folder_id: FolderId,
     pub(crate) anchor: Rect,
+    pub(crate) icon_anchor: Rect,
     pub(crate) serial: u32,
 }
 
@@ -91,6 +93,10 @@ impl MenuHost {
             allow_close: Rc::new(Cell::new(false)),
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(crate) fn is_presenting(&self) -> bool {
+        self.visible || self.pending_open_key.is_some()
     }
 
     pub(crate) fn hide(&mut self, cx: &mut App) {
@@ -191,6 +197,10 @@ impl MenuHost {
 
         let Some((key, payload)) = snapshot else {
             self.hide(cx);
+            let session = self.session.clone();
+            cx.defer(move |cx| {
+                drop(session.update(cx, |session, cx| session.defer_inline_rename(cx)));
+            });
             return;
         };
 
@@ -305,7 +315,8 @@ impl MenuHost {
                 px(geometry.window_width_dip),
                 px(geometry.window_height_dip),
             );
-            window.show_anchored_popup(&options, window_size, true);
+            window.show_anchored_popup(&options, window_size, false);
+            view.set_placement(options);
             host.popup_visibility_changed(window, true);
         }));
     }
@@ -395,8 +406,10 @@ impl MenuHost {
             self.popup_programmatic_close.set(false);
             let host = Rc::clone(&self.host);
             let shown = popup.update(cx, |view, window, cx| {
-                view.prepare_show(payload.clone(), chain_generation, rtl, window, cx);
+                view.prepare_show(payload.clone(), chain_generation, rtl, geometry, window, cx);
+                view.set_placement(popup_options.clone());
                 window.show_anchored_popup(&popup_options, window_size, true);
+                view.play_entry(window, cx);
                 host.popup_visibility_changed(window, true);
             });
             if shown.is_ok() {
@@ -418,9 +431,9 @@ impl MenuHost {
                 window_size,
             ))),
             titlebar: None,
-            focus: true,
-            show: true,
-            kind: WindowKind::AnchoredPopup(popup_options),
+            focus: false,
+            show: false,
+            kind: WindowKind::AnchoredPopup(popup_options.clone()),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
@@ -441,12 +454,9 @@ impl MenuHost {
         self.allow_close = Rc::clone(&allow_close);
         let release_allow = Rc::clone(&allow_close);
         let weak_host_release = cx.weak_entity();
-        let host_open = Rc::clone(&self.host);
-
         let programmatic_close_view = Rc::clone(&programmatic_close);
         let open_task = cx.open_window(options, move |window, cx| {
-            host_open.popup_visibility_changed(window, true);
-
+            let window_id = window.window_handle().window_id();
             let allow_close_should = Rc::clone(&allow_close);
             window.on_window_should_close(cx, move |_, cx| {
                 if allow_close_should.get() {
@@ -462,7 +472,7 @@ impl MenuHost {
             });
 
             cx.new(|cx| {
-                let view = MenuPopupView::new(
+                let mut view = MenuPopupView::new(
                     session_weak.clone(),
                     browser,
                     cascade_weak,
@@ -474,18 +484,30 @@ impl MenuHost {
                     window,
                     cx,
                 );
+                view.set_placement(popup_options);
                 cx.on_release(move |_, cx| {
                     let was_programmatic = release_close.get();
                     let was_allowed = release_allow.get();
-                    drop(cascade_release.update(cx, |cascade, cx| {
-                        cascade.on_root_released(cx);
-                    }));
-                    drop(weak_host_release.update(cx, |host, _| {
-                        host.popup = None;
-                        host.visible = false;
-                        host.active_key = None;
-                        host.active_anchor = None;
-                    }));
+                    let released_current = weak_host_release
+                        .update(cx, |host, _| {
+                            if host
+                                .popup
+                                .is_none_or(|popup| popup.window_id() != window_id)
+                            {
+                                return false;
+                            }
+                            host.popup = None;
+                            host.visible = false;
+                            host.active_key = None;
+                            host.active_anchor = None;
+                            true
+                        })
+                        .unwrap_or(false);
+                    if released_current {
+                        drop(cascade_release.update(cx, |cascade, cx| {
+                            cascade.on_root_released(cx);
+                        }));
+                    }
                     if !was_programmatic && !was_allowed {
                         let session_ref = session_weak.clone();
                         cx.defer(move |cx| {
@@ -550,6 +572,17 @@ impl MenuHost {
 
         match result {
             Ok(popup) if still_valid => {
+                let shown = popup.update(cx, |view, window, _| {
+                    view.place_at_current_size(window, true);
+                    self.host.popup_visibility_changed(window, true);
+                });
+                if shown.is_err() {
+                    let session = session_entity;
+                    cx.defer(move |cx| {
+                        session.update(cx, |session, cx| dismiss_key(session, expected_key, cx));
+                    });
+                    return;
+                }
                 self.popup = Some(popup);
                 self.visible = true;
                 self.active_key = Some(expected_key);

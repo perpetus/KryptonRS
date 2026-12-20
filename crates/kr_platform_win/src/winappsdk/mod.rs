@@ -16,6 +16,8 @@ pub(crate) mod xaml_bindings;
 #[cfg(windows)]
 mod backdrop;
 #[cfg(windows)]
+mod backdrop_motion;
+#[cfg(windows)]
 mod runtime;
 
 #[cfg(windows)]
@@ -115,6 +117,46 @@ pub struct BackdropSurface {
 }
 
 impl BackdropSurface {
+    /// Starts the native portion of an anchored popup entrance.
+    #[must_use]
+    pub fn play_anchor_entrance(&self, motion: kr_ui::tokens::motion::PopupEntranceMotion) -> bool {
+        #[cfg(windows)]
+        if let Some(target) = self
+            .inner
+            .as_ref()
+            .and_then(backdrop::BackdropSurfaceHandle::motion_target)
+        {
+            return match target.play(motion) {
+                Ok(()) => true,
+                Err(error) => {
+                    static LOGGED: std::sync::Once = std::sync::Once::new();
+                    LOGGED.call_once(|| {
+                        log::warn!(
+                            "winappsdk: popup backdrop entrance uses a static brush: {error}"
+                        );
+                    });
+                    drop(target.stop());
+                    false
+                }
+            };
+        }
+        #[cfg(not(windows))]
+        let _ = motion;
+        false
+    }
+
+    /// Restores native material placement before an owned popup is hidden.
+    pub fn stop_anchor_entrance(&self) {
+        #[cfg(windows)]
+        if let Some(target) = self
+            .inner
+            .as_ref()
+            .and_then(backdrop::BackdropSurfaceHandle::motion_target)
+        {
+            drop(target.stop());
+        }
+    }
+
     /// Returns whether a live WinAppSDK Acrylic or Mica controller is currently
     /// painting behind this popup (i.e. not Solid, not High Contrast, and
     /// runtime available).
@@ -216,6 +258,13 @@ impl Drop for BackdropSurface {
     }
 }
 
+/// Prepares the system dispatcher for the opt-in compositor probe on the
+/// current UI STA, before a native caption or chrome window is opened.
+#[cfg(windows)]
+pub fn prepare_system_composition_probe(cx: &mut App) {
+    runtime::prepare_system_composition_probe(cx);
+}
+
 /// Schedules dedicated-thread COM-initialized `MddBootstrapInitialize2` +
 /// UI-thread idle `Compositor` warm-up when `material` is non-Solid and High
 /// Contrast is off.
@@ -265,6 +314,14 @@ pub fn is_xaml_dll_loaded() -> bool {
     {
         false
     }
+}
+
+/// The directory holding this binary (`krypton_ui.dll` when embedded), where
+/// its runtime files such as `fonts/` sit.
+#[cfg(windows)]
+#[must_use]
+pub fn module_directory() -> Option<std::path::PathBuf> {
+    runtime::runtime_directory()
 }
 
 /// Pushes live light/dark and high-contrast changes to every currently open

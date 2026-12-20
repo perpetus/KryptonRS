@@ -997,8 +997,32 @@ impl InputState {
     }
 
     #[cfg(feature = "embed-shell")]
+    pub(super) fn has_visible_grabbing_popup(&self) -> bool {
+        self.has_grabbing_popup()
+            && ROUTER.with_borrow(|router| {
+                router.surfaces.iter().any(|(hwnd, surface)| {
+                    surface.kind == SurfaceKind::GrabbingPopup
+                        && surface.visible
+                        && surface.owner.upgrade().is_some_and(|owner| owner.id == self.id)
+                        // SAFETY: Registered HWNDs remain on the current UI thread.
+                        && unsafe { IsWindowVisible(HWND(ptr::without_provenance_mut(hwnd.0))) }
+                            .as_bool()
+                })
+            })
+    }
+
+    #[cfg(feature = "embed-shell")]
+    pub(super) fn download_drag_active(&self) -> bool {
+        self.download_drag.borrow().is_some()
+    }
+
+    #[cfg(feature = "embed-shell")]
     pub(super) fn pointer_down(&self) -> bool {
         self.pointer_down.get()
+            && [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+                .into_iter()
+                // SAFETY: Read-only query of mouse button state on this thread.
+                .any(|key| unsafe { GetKeyState(i32::from(key.0)) } < 0)
     }
 
     #[cfg(feature = "embed-shell")]
@@ -1092,6 +1116,12 @@ impl InputState {
                 self.queue_hover_refresh();
             }
         }
+    }
+
+    #[cfg(feature = "embed-shell")]
+    fn folder_menu_serial(&self) -> Option<u32> {
+        let slot = self.snapshot.try_borrow().ok()?;
+        slot.as_ref()?.try_borrow().ok()?.folder_menu_serial
     }
 
     #[cfg(feature = "embed-shell")]
@@ -1908,15 +1938,38 @@ fn dispatch_removed(message: &mut MSG) {
     {
         crate::spike::dismiss_command_bar_from_input(owner.id);
     }
+    #[cfg(feature = "embed-shell")]
+    if matches!(event, InputEvent::Press | InputEvent::NcPress)
+        && surface != Some(SurfaceKind::GrabbingPopup)
+        && owner.switcher_keys.replace(false)
+    {
+        crate::spike::dismiss_tab_switcher_from_input(owner.id);
+    }
+
+    #[cfg(feature = "embed-shell")]
+    if matches!(
+        event,
+        InputEvent::Press | InputEvent::NcPress | InputEvent::Wheel
+    ) && surface != Some(SurfaceKind::GrabbingPopup)
+        && let Some(serial) = owner.folder_menu_serial()
+        && owner.has_visible_grabbing_popup()
+    {
+        crate::spike::dismiss_folder_menu_from_input(owner.id, serial);
+    }
+
     match (event, surface) {
         (InputEvent::Press, Some(SurfaceKind::Chrome)) => {
             owner.note_interaction();
             owner.pointer_down.set(true);
             #[cfg(feature = "embed-shell")]
             owner.pending_popup_focus.set(None);
-            owner.focus.borrow_mut().enter(FocusOwner::PointerChrome);
             // SAFETY: Read-only focus query on this UI thread (`shell_view.cpp:2676-2679`).
             let current = unsafe { GetFocus() };
+            // A press inside the focused field's own child HWND stays with the
+            // field. Otherwise the next key is retargeted to the page.
+            if current != message.hwnd || owner.focus.borrow().owner() != FocusOwner::Text {
+                owner.focus.borrow_mut().enter(FocusOwner::PointerChrome);
+            }
             if let Some(host) = owner.host_focus(current) {
                 owner.page_target.set(Some(host));
             } else if owner.page_target.get().is_none() {
@@ -1933,6 +1986,10 @@ fn dispatch_removed(message: &mut MSG) {
         }
         (InputEvent::Press, None) => {
             owner.note_interaction();
+            #[cfg(feature = "embed-shell")]
+            if owner.text_input_active.get() {
+                crate::spike::cancel_inline_rename_from_input(owner.id);
+            }
             // Only chrome presses hold reveals and focus returns open
             // (`shell_view.cpp:2183`). A page press's release can land on a
             // window this hook never routes, such as a page's own popup, and
@@ -2059,12 +2116,16 @@ fn dispatch_removed(message: &mut MSG) {
         }
         #[cfg(feature = "embed-shell")]
         (InputEvent::Wheel, _) => {
+            let over_popup = point_over_grabbing_popup(message.pt);
+            if !over_popup && owner.command_bar_open() {
+                crate::spike::dismiss_address_edit_menu_from_input(owner.id);
+            }
             if let Some(menu_id) = owner.scroll_dismissible_menu_id()
                 && !owner.composing.get()
                 && !owner.pointer_down.get()
                 && !owner.size_move.get()
                 && !owner.menu_loop.get()
-                && !point_over_grabbing_popup(message.pt)
+                && !over_popup
             {
                 owner.queue_menu_dismiss(PendingMenuDismiss {
                     id: menu_id,
@@ -2172,13 +2233,26 @@ unsafe extern "system" fn removed_message(code: i32, wparam: WPARAM, lparam: LPA
     if code >= 0 && wparam.0 == PM_REMOVE.0 as usize && lparam.0 != 0 {
         // SAFETY: WH_GETMESSAGE passes a writable LPMSG for this nonnegative notification.
         let message = unsafe { &mut *(lparam.0 as *mut MSG) };
-        dispatch_removed(message);
         #[cfg(feature = "embed-shell")]
         if try_handle_switcher_key(message) {
             message.message = WM_NULL;
             // SAFETY: Forward consumed switcher message as WM_NULL.
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         }
+        #[cfg(feature = "embed-shell")]
+        if message.message == WM_KEYDOWN
+            && message.wParam.0 == usize::from(VK_ESCAPE.0)
+            && let Some(Route { owner, .. }) = route(message.hwnd)
+            && owner.text_input_active.get()
+            && !owner.composing.get()
+            && !owner.has_grabbing_popup()
+            && crate::spike::try_cancel_inline_rename_key(owner.id)
+        {
+            message.message = WM_NULL;
+            // SAFETY: Forward the consumed rename key as WM_NULL.
+            return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+        }
+        dispatch_removed(message);
         if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN)
             && let Some(Route {
                 owner,
@@ -2472,6 +2546,10 @@ unsafe extern "system" fn frame_proc(
                     owner.last_key.set(None);
                     owner.key_forwarded.set(false);
                     owner.reset_focus();
+                    #[cfg(feature = "embed-shell")]
+                    if owner.switcher_keys.replace(false) {
+                        crate::spike::dismiss_tab_switcher_from_input(owner.id);
+                    }
                     #[cfg(feature = "embed-shell")]
                     if let Some(menu_id) = owner.open_menu_id() {
                         crate::spike::dismiss_menu_from_input(owner.id, menu_id);

@@ -343,6 +343,7 @@ pub(crate) struct SuggestionRowSnapshot {
     pub(crate) generation: u64,
     pub(crate) bitmap: Option<Arc<RenderImage>>,
     pub(crate) can_remove: bool,
+    pub(crate) clipboard: bool,
 }
 
 /// Renders one visible suggestion row using [`cx.listener`] directly on view `V`.
@@ -364,7 +365,9 @@ pub(crate) fn render_suggestion_row<V: 'static>(
         generation,
         bitmap,
         can_remove,
+        clipboard,
     } = snap;
+    let clipboard = *clipboard;
     let index = *index;
     let count = *count;
     let selected = *selected;
@@ -404,14 +407,20 @@ pub(crate) fn render_suggestion_row<V: 'static>(
             .object_fit(ObjectFit::Contain)
             .into_any_element()
     } else {
-        IconView::new(Icon::Role(suggestion_icon_role(row.kind)))
-            .size(theme.spacing.icon_size)
-            .color(foreground)
-            .surface(IconSurface::Menu)
-            .into_any_element()
+        IconView::new(Icon::Role(if clipboard {
+            IconRole::ClipboardPaste
+        } else {
+            suggestion_icon_role(row.kind)
+        }))
+        .size(theme.spacing.icon_size)
+        .color(foreground)
+        .surface(IconSurface::Menu)
+        .into_any_element()
     };
 
-    let accessible_name: SharedString = if row.tab_switch && !row.description.is_empty() {
+    let accessible_name: SharedString = if clipboard {
+        format!("{} {}", kr_i18n::t!("clipboard-visit"), row.description).into()
+    } else if row.tab_switch && !row.description.is_empty() {
         format!("{}, {}", row.contents, row.description).into()
     } else {
         row.contents.clone().into()
@@ -475,12 +484,29 @@ pub(crate) fn render_suggestion_row<V: 'static>(
                 .flex_shrink_0()
                 .child(icon_child),
         )
-        .child(
+        .child(div().flex_1().min_w_0().child(if clipboard {
             div()
-                .flex_1()
+                .flex()
+                .flex_col()
                 .min_w_0()
-                .child(render_suggestion_text(row, selected, cx)),
-        );
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(theme.scale_font(theme.typography.size))
+                        .text_color(foreground)
+                        .child(kr_i18n::t!("clipboard-visit")),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(theme.scale_font(theme.typography.size_small))
+                        .text_color(detail_color)
+                        .child(row.description.clone()),
+                )
+                .into_any_element()
+        } else {
+            render_suggestion_text(row, selected, cx)
+        }));
 
     if row.tab_switch {
         item = item.child(

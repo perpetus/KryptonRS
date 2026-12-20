@@ -20,3 +20,16 @@
 0018-windows-compose-external-text-and-URL-drop-fallback-.patch
 0019-windows-play-keyframe-motion-on-retained-compositor-.patch
 0020-windows-show-the-move-cursor-for-a-closed-hand-drag.patch
+0021-Scale-bounded-element-subtrees-with-matching-hitboxe.patch
+0022-Render-horizontal-glyph-fades-at-pixel-precision.patch
+0023-windows-preserve-popup-focus-hand-back-when-repositi.patch
+0024-Paint-color-glyphs-with-affine-transformations.patch
+0025-Expose-scoped-opacity-for-custom-painting.patch
+0026-Share-glyph-coverage-with-fallback-effects-and-prese.patch
+0027-Move-retained-compositor-surfaces-without-submitting.patch
+0028-Support-bounded-subtree-translation-and-opacity-with.patch
+0029-Clip-bounded-subtree-painting-and-input-in-its-layou.patch
+0030-windows-lend-the-system-compositor-visual-as-a-COM-h.patch
+0031-windows-expose-the-anchor-relative-to-the-placed-pop.patch
+0032-windows-blur-bounded-subtrees-with-pooled-Direct3D-t.patch
+0033-windows-lend-the-retained-compositor-graphics-device.patch

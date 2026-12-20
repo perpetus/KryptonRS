@@ -1,11 +1,9 @@
 //! Multi-pack chrome icons, standalone SVGs, and two-tone accent overlays
 //! (ported from `icon_view.cpp` and `icon_accent_win.cpp`).
 
-use gpui::prelude::*;
-use gpui::{
-    App, IntoElement, Pixels, Radians, RenderOnce, Rgba, SharedString, Transformation, Window, div,
-    px, svg,
-};
+mod swap;
+
+use gpui::{App, IntoElement, Pixels, Radians, RenderOnce, Rgba, SharedString, Window, px};
 
 use crate::assets::{IconPack, icon_pack_accent_path, icon_pack_asset_path};
 use crate::color::{icon_accent, layer_over};
@@ -179,6 +177,7 @@ pub struct IconView {
     enabled: bool,
     two_tone_override: Option<bool>,
     rotation: Option<Radians>,
+    swap_motion: bool,
 }
 
 impl IconView {
@@ -196,6 +195,7 @@ impl IconView {
             enabled: true,
             two_tone_override: None,
             rotation: None,
+            swap_motion: false,
         }
     }
 
@@ -255,10 +255,17 @@ impl IconView {
         self.rotation = Some(angle);
         self
     }
+
+    /// Enables artwork swap motion for an icon with a stable parent element ID.
+    #[must_use]
+    pub(crate) const fn animate_artwork_changes(mut self) -> Self {
+        self.swap_motion = true;
+        self
+    }
 }
 
 impl RenderOnce for IconView {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let ink = self.color.unwrap_or(theme.chrome_ink.icon);
         let pack = match self.pack_override {
@@ -296,44 +303,12 @@ impl RenderOnce for IconView {
             None
         };
 
-        let size = self.size;
-        let rotation = self.rotation;
-        div()
-            .relative()
-            .flex_none()
-            .size(size)
-            .flex()
-            .items_center()
-            .justify_center()
-            .when_some(base_path, |el, path| {
-                el.child(
-                    svg()
-                        .path(path)
-                        .size(size)
-                        .text_color(ink)
-                        .when_some(rotation, |s, angle| {
-                            s.with_transformation(Transformation::rotate(angle))
-                        }),
-                )
-            })
-            .when_some(accent_path.zip(accent_color), |el, (path, accent)| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            svg()
-                                .path(path)
-                                .size(size)
-                                .text_color(accent)
-                                .when_some(rotation, |s, angle| {
-                                    s.with_transformation(Transformation::rotate(angle))
-                                }),
-                        ),
-                )
-            })
+        swap::Artwork {
+            base: base_path,
+            accent: accent_path.zip(accent_color),
+            ink,
+            rotation: self.rotation,
+        }
+        .render(self.size, self.swap_motion, window, cx)
     }
 }

@@ -25,6 +25,7 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, IconRole, IconSurface, IconView, Theme,
+    layout_rounding::round_layout,
     tokens::menus::{APP_MENU, MENU_LINE_HEIGHT, SITE_DATA_MENU, TRANSLATION},
 };
 
@@ -34,7 +35,7 @@ use crate::{
     toolbar::ExtensionReorder,
 };
 
-use super::rows::{ActionCallback, MenuRowAction, map_icon_role};
+use super::rows::{ActionCallback, MenuRowAction, RowBoundsMap, map_icon_role};
 
 /// Panel flavour flags derived from `MenuKind` (`app_menu.cpp`, `geometry.rs:407-409`).
 #[derive(Clone, Copy, Debug)]
@@ -73,9 +74,13 @@ pub(super) struct PanelContext<'a> {
     pub(super) can_move_extension_action: bool,
     pub(super) extension_reorder: &'a Rc<ExtensionReorder>,
     pub(super) focused_index: Option<usize>,
+    pub(super) open_submenu_row: Option<usize>,
+    pub(super) row_bounds: &'a RowBoundsMap,
     pub(super) focus_targets: &'a mut Vec<PanelFocusTarget>,
     pub(super) shortcut_buf: String,
     pub(super) theme: &'a Theme,
+    /// A 1 DIP panel line rounded to physical pixels like XAML layout.
+    pub(super) hairline: Pixels,
 }
 
 impl PanelContext<'_> {
@@ -111,6 +116,8 @@ pub(crate) struct PanelRenderParams<'a> {
     pub(crate) shortcut_symbols: bool,
     pub(crate) rtl: bool,
     pub(crate) focused_index: Option<usize>,
+    pub(crate) open_submenu_row: Option<usize>,
+    pub(crate) row_bounds: &'a RowBoundsMap,
     pub(crate) session: &'a WeakEntity<ShellSession>,
     pub(crate) can_move_extension_action: bool,
     pub(crate) extension_reorder: &'a Rc<ExtensionReorder>,
@@ -161,9 +168,12 @@ pub(crate) fn render_panel_items(
         can_move_extension_action: params.can_move_extension_action,
         extension_reorder: params.extension_reorder,
         focused_index: params.focused_index,
+        open_submenu_row: params.open_submenu_row,
+        row_bounds: params.row_bounds,
         focus_targets: params.focus_targets,
         shortcut_buf: String::new(),
         theme,
+        hairline: round_layout(APP_MENU.separator_width, window),
     };
 
     let mut out = Vec::with_capacity(items.len() + 3);
@@ -175,14 +185,14 @@ pub(crate) fn render_panel_items(
 
     if site_header && let Some(first) = items.first() {
         out.push(render_site_header(first, ctx.on_action, ctx.theme));
-        out.push(render_separator(ctx.theme));
+        out.push(render_separator(ctx.theme, ctx.hairline));
     }
 
     if params.path_len > 1 {
         let back_title = params.submenu_title.unwrap_or("");
         out.push(render_back_button(&mut ctx));
         out.push(render_submenu_title(back_title, ctx.theme));
-        out.push(render_separator(ctx.theme));
+        out.push(render_separator(ctx.theme, ctx.hairline));
     }
 
     for (idx, item) in items.iter().enumerate() {
@@ -193,7 +203,7 @@ pub(crate) fn render_panel_items(
             continue;
         }
         match item.kind {
-            MenuItemType::Separator => out.push(render_separator(ctx.theme)),
+            MenuItemType::Separator => out.push(render_separator(ctx.theme, ctx.hairline)),
             MenuItemType::Header | MenuItemType::Controls => {
                 out.push(controls::render_controls(item, params.level, idx, &mut ctx));
             }
@@ -225,10 +235,13 @@ pub(crate) fn render_panel_items(
 }
 
 /// Horizontal hairline divider matching `AppMenuPresenter::Separator` (`app_menu.cpp:199-207`).
-pub(super) fn render_separator(theme: &Theme) -> AnyElement {
+///
+/// It stretches across the panel inside its margins, and never shrinks: an
+/// empty flex item would collapse to nothing in a scrolling panel.
+pub(super) fn render_separator(theme: &Theme, hairline: Pixels) -> AnyElement {
     div()
-        .w_full()
-        .h(APP_MENU.separator_width)
+        .flex_none()
+        .h(hairline)
         .my(APP_MENU.separator_margin_block)
         .mx(APP_MENU.separator_margin_inline)
         .bg(theme.menu.border)
@@ -294,7 +307,7 @@ pub(super) fn resolve_item_icon(
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family(theme.typography.icon_family.clone())
+                .font_family(kr_ui::menu_row::menu_glyph_family(&item.glyph, theme))
                 .text_size(size)
                 .text_color(glyph_color)
                 .child(SharedString::from(item.glyph.clone()))

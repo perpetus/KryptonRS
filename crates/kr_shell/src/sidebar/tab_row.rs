@@ -6,8 +6,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Corners, IntoElement, MouseButton, MouseDownEvent,
-    ObjectFit, Pixels, Point, RenderImage, RenderOnce, Rgba, Role, SharedString, Window, canvas,
-    div, img, px,
+    ObjectFit, Pixels, Point, RenderImage, RenderOnce, Rgba, Role, ShapedLine, SharedString,
+    Window, canvas, div, img, px,
 };
 use kr_core::{
     core::{geometry::Rect, ids::TabId},
@@ -15,12 +15,12 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, ContainerMarker, ContainerMarkerOrientation, Icon, IconButton, IconRole,
-    IconSurface, IconView,
+    ActiveTheme as _, ChromeInk, ContainerMarker, ContainerMarkerOrientation, FadeText, Icon,
+    IconButton, IconRole, IconSurface, IconView,
     tokens::chrome::{ICON_PACKS, SLEEPING_TAB_OPACITY},
 };
 
-use crate::sidebar::tab_drag::{DragSlotRecorder, gpui_bounds_to_rect};
+use crate::sidebar::tab_drag::{DragSlotKey, DragSlotRecorder, gpui_bounds_to_rect};
 
 /// Hover group shared by a row and its close button.
 const GROUP: &str = "tab-row";
@@ -74,7 +74,7 @@ pub(crate) struct SplitPaneView {
     pub(crate) title: SharedString,
     pub(crate) favicon: Option<Arc<RenderImage>>,
     pub(crate) active: bool,
-    pub(crate) on_activate: ClickHandler,
+    pub(crate) on_activate: Option<ClickHandler>,
     pub(crate) on_hover: Option<HoverHandler>,
 }
 
@@ -87,9 +87,11 @@ pub(crate) struct TabRow {
     id: TabId,
     slot_index: usize,
     title: SharedString,
-    display_title: SharedString,
+    title_line: Option<(ShapedLine, f32, f32)>,
+    rename: Option<gpui::Entity<crate::session::rename::RenameEditor>>,
     favicon: Option<Arc<RenderImage>>,
     active: bool,
+    chrome_ink: Option<ChromeInk>,
     sleeping: bool,
     crashed: bool,
     attention: bool,
@@ -101,6 +103,7 @@ pub(crate) struct TabRow {
     count: usize,
     split_panes: Vec<SplitPaneView>,
     recorder: Option<Rc<RefCell<DragSlotRecorder>>>,
+    decorative: bool,
     on_activate: Option<ClickHandler>,
     on_close: Option<ClickHandler>,
     on_drag_press: Option<DragPressHandler>,
@@ -114,15 +117,17 @@ impl TabRow {
         id: TabId,
         slot_index: usize,
         title: SharedString,
-        display_title: SharedString,
+        title_line: Option<(ShapedLine, f32, f32)>,
     ) -> Self {
         Self {
             id,
             slot_index,
             title,
-            display_title,
+            title_line,
+            rename: None,
             favicon: None,
             active: false,
+            chrome_ink: None,
             sleeping: false,
             crashed: false,
             attention: false,
@@ -134,6 +139,7 @@ impl TabRow {
             count: 1,
             split_panes: Vec::new(),
             recorder: None,
+            decorative: false,
             on_activate: None,
             on_close: None,
             on_drag_press: None,
@@ -145,6 +151,19 @@ impl TabRow {
 
     pub(crate) const fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    pub(crate) const fn chrome_ink(mut self, ink: ChromeInk) -> Self {
+        self.chrome_ink = Some(ink);
+        self
+    }
+
+    pub(crate) fn rename(
+        mut self,
+        editor: Option<gpui::Entity<crate::session::rename::RenameEditor>>,
+    ) -> Self {
+        self.rename = editor;
         self
     }
 
@@ -194,6 +213,40 @@ impl TabRow {
     pub(crate) fn split_panes(mut self, panes: Vec<SplitPaneView>) -> Self {
         self.split_panes = panes;
         self
+    }
+
+    /// Preserves artwork and text without retaining a model lease, editor, or input.
+    pub(super) fn frozen_copy(&self) -> Self {
+        Self {
+            decorative: true,
+            chrome_ink: self.chrome_ink,
+            split_panes: self
+                .split_panes
+                .iter()
+                .map(|pane| SplitPaneView {
+                    id: pane.id,
+                    title: pane.title.clone(),
+                    favicon: pane.favicon.clone(),
+                    active: pane.active,
+                    on_activate: None,
+                    on_hover: None,
+                })
+                .collect(),
+            ..Self::new(
+                self.id,
+                self.slot_index,
+                self.title.clone(),
+                self.title_line.clone(),
+            )
+            .favicon(self.favicon.clone())
+            .active(self.active)
+            .sleeping(self.sleeping)
+            .crashed(self.crashed)
+            .attention(self.attention)
+            .icon_only(self.icon_only, self.narrow_rail)
+            .depth_inset(self.depth_inset)
+            .container_color(self.container_color)
+        }
     }
 
     pub(crate) fn recorder(mut self, recorder: Rc<RefCell<DragSlotRecorder>>) -> Self {
@@ -256,21 +309,23 @@ impl RenderOnce for TabRow {
         let theme = cx.theme();
         let hover = theme.palette.tab_hover;
         let raw_id = self.id.get();
+        let interactive = !self.decorative;
         let row_height = if self.narrow_rail && self.icon_only {
             px(kr_core::metrics::sidebar::NARROW_RAIL_TILE)
         } else {
             theme.resolve_row_height(theme.spacing.tab_height)
         };
         let radius = theme.resolve_radius(theme.radii.tab);
+        let ink = self.chrome_ink.unwrap_or(theme.chrome_ink);
         let text_color = if self.active {
             theme.palette.text
         } else {
-            theme.chrome_ink.text
+            ink.text
         };
         let icon_color = if self.active {
             theme.palette.icon
         } else {
-            theme.chrome_ink.icon
+            ink.icon
         };
         let content_opacity = if self.sleeping && !self.active && !theme.system.high_contrast {
             SLEEPING_TAB_OPACITY
@@ -284,18 +339,22 @@ impl RenderOnce for TabRow {
         });
 
         let row_bounds_cell: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::new(RefCell::new(None));
+        let logical_row_bounds = Rc::new(std::cell::Cell::new(None));
+        let logical_row_probe = Rc::clone(&logical_row_bounds);
         let pane_bounds_cell: PaneBoundsCell = Rc::new(RefCell::new([None; MAX_SPLIT_MEMBERS]));
         let slot_index = self.slot_index;
+        let slot_key = DragSlotKey::Tab(self.id);
         let recorder_for_paint = self.recorder.clone();
         let row_bounds_paint = Rc::clone(&row_bounds_cell);
         let pane_bounds_paint = Rc::clone(&pane_bounds_cell);
         let bounds_probe = canvas(
-            move |bounds, _, _| {
-                *row_bounds_paint.borrow_mut() = Some(bounds);
+            move |bounds, window, _| {
+                logical_row_probe.set(Some(bounds));
+                *row_bounds_paint.borrow_mut() = Some(window.visual_bounds(bounds));
                 if let Some(rec) = &recorder_for_paint {
                     let panes = *pane_bounds_paint.borrow();
                     rec.borrow_mut()
-                        .record_slot(slot_index, bounds, false, panes);
+                        .record_slot(slot_index, slot_key, bounds, false, panes);
                 }
             },
             |_, (), _, _| {},
@@ -320,19 +379,19 @@ impl RenderOnce for TabRow {
                     let pane_cell_paint = Rc::clone(&pane_cell);
                     let pane_bounds_sink = Rc::clone(&pane_bounds_cell);
                     let recorder_pane = self.recorder.clone();
-                    let row_bounds_for_pane = Rc::clone(&row_bounds_cell);
+                    let row_bounds_for_pane = Rc::clone(&logical_row_bounds);
                     let pane_probe = canvas(
-                        move |bounds, _, _| {
-                            *pane_cell_paint.borrow_mut() = Some(bounds);
+                        move |bounds, window, _| {
+                            *pane_cell_paint.borrow_mut() = Some(window.visual_bounds(bounds));
                             let mut panes = pane_bounds_sink.borrow_mut();
                             if let Some(slot) = panes.get_mut(pane_idx) {
                                 *slot = Some((pane_id, gpui_bounds_to_rect(bounds)));
                             }
                             if let Some(rec) = &recorder_pane
-                                && let Some(row_b) = *row_bounds_for_pane.borrow()
+                                && let Some(row_b) = row_bounds_for_pane.get()
                             {
                                 rec.borrow_mut()
-                                    .record_slot(slot_index, row_b, false, *panes);
+                                    .record_slot(slot_index, slot_key, row_b, false, *panes);
                             }
                         },
                         |_, (), _, _| {},
@@ -355,9 +414,11 @@ impl RenderOnce for TabRow {
                     };
                     div()
                         .id(("split-pane", pane_id.get()))
-                        .role(Role::Tab)
-                        .aria_label(pane.title.clone())
-                        .aria_selected(pane.active)
+                        .when(interactive, |el| {
+                            el.role(Role::Tab)
+                                .aria_label(pane.title.clone())
+                                .aria_selected(pane.active)
+                        })
                         .relative()
                         .flex_1()
                         .min_w_0()
@@ -365,12 +426,12 @@ impl RenderOnce for TabRow {
                         .px(px(6.0))
                         .rounded(radius)
                         .bg(pane_bg)
-                        .hover(move |s| s.bg(hover))
+                        .when(interactive, |el| el.hover(move |s| s.bg(hover)))
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                            if let Some(handler) = &pane_drag {
+                        .when_some(pane_drag, |el, handler| {
+                            el.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                                 let (origin, w, h) = pane_cell_down.borrow().map_or(
                                     (event.position, 120.0, 32.0),
                                     |b| {
@@ -382,16 +443,16 @@ impl RenderOnce for TabRow {
                                     },
                                 );
                                 handler(Some(pane_id), event.position, origin, w, h, window, cx);
-                            }
+                            })
                         })
-                        .on_click(pane.on_activate)
+                        .when_some(pane.on_activate, |el, handler| el.on_click(handler))
                         .when_some(pane.on_hover, move |el, handler| {
                             el.on_hover(move |hovered, window, cx| {
                                 let bounds = *pane_cell_hover.borrow();
                                 handler(*hovered, bounds, window, cx);
                             })
                         })
-                        .child(pane_probe)
+                        .when(interactive, |el| el.child(pane_probe))
                         .child(render_site_icon(
                             pane.favicon,
                             icon_color,
@@ -413,11 +474,13 @@ impl RenderOnce for TabRow {
 
             div()
                 .id(("tab", raw_id))
-                .role(Role::Tab)
-                .aria_label(self.title)
-                .aria_selected(self.active)
-                .aria_position_in_set(self.position)
-                .aria_size_of_set(self.count)
+                .when(interactive, |el| {
+                    el.role(Role::Tab)
+                        .aria_label(self.title)
+                        .aria_selected(self.active)
+                        .aria_position_in_set(self.position)
+                        .aria_size_of_set(self.count)
+                })
                 .relative()
                 .h(row_height)
                 .w_full()
@@ -432,7 +495,7 @@ impl RenderOnce for TabRow {
                 .when_some(self.on_context_menu, |el, handler| {
                     el.on_mouse_down(MouseButton::Right, handler)
                 })
-                .child(bounds_probe)
+                .when(interactive, |el| el.child(bounds_probe))
                 .children(container_marker)
                 .children(pane_elements)
         } else if self.icon_only {
@@ -448,11 +511,13 @@ impl RenderOnce for TabRow {
 
             div()
                 .id(("tab", raw_id))
-                .role(Role::Tab)
-                .aria_label(self.title)
-                .aria_selected(self.active)
-                .aria_position_in_set(self.position)
-                .aria_size_of_set(self.count)
+                .when(interactive, |el| {
+                    el.role(Role::Tab)
+                        .aria_label(self.title)
+                        .aria_selected(self.active)
+                        .aria_position_in_set(self.position)
+                        .aria_size_of_set(self.count)
+                })
                 .relative()
                 .h(row_height)
                 .w_full()
@@ -461,7 +526,9 @@ impl RenderOnce for TabRow {
                 .justify_center()
                 .rounded(radius)
                 .when(self.active, |el| el.bg(theme.palette.tab_active))
-                .when(!self.active, |el| el.hover(move |style| style.bg(hover)))
+                .when(interactive && !self.active, |el| {
+                    el.hover(move |style| style.bg(hover))
+                })
                 .when_some(self.on_hover, move |el, handler| {
                     el.on_hover(move |hovered, window, cx| {
                         let bounds = *hover_cell.borrow();
@@ -485,7 +552,7 @@ impl RenderOnce for TabRow {
                     el.on_mouse_down(MouseButton::Right, handler)
                 })
                 .when_some(self.on_activate, |el, handler| el.on_click(handler))
-                .child(bounds_probe)
+                .when(interactive, |el| el.child(bounds_probe))
                 .children(container_marker)
                 .child(div().opacity(content_opacity).child(favicon))
         } else {
@@ -501,12 +568,16 @@ impl RenderOnce for TabRow {
                 } else {
                     IconRole::Pin
                 };
-                div().flex_none().opacity(content_opacity).child(
-                    IconView::new(Icon::Role(role))
-                        .size(theme.spacing.icon_size)
-                        .color(icon_color)
-                        .surface(IconSurface::Chrome),
-                )
+                div()
+                    .flex_none()
+                    .ml(theme.spacing.tab_icon_gap)
+                    .opacity(content_opacity)
+                    .child(
+                        IconView::new(Icon::Role(role))
+                            .size(theme.spacing.icon_size)
+                            .color(icon_color)
+                            .surface(IconSurface::Chrome),
+                    )
             });
             let close =
                 IconButton::new(("close-tab", raw_id), Icon::Close, t!("sidebar-close-tab"))
@@ -521,10 +592,22 @@ impl RenderOnce for TabRow {
                             handler(event, window, cx);
                         })
                     });
+            // C++ reserves a fixed close column at the row's trailing edge
+            // (`tab_list.cpp`, column 6), with the title's star column directly before it.
             let close_wrap = div()
                 .flex_none()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(close);
+                .w(theme.spacing.close_button_size)
+                .when(interactive, |el| {
+                    el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(close)
+                })
+                .when(!interactive && self.active, |el| {
+                    el.flex().items_center().justify_center().child(
+                        IconView::new(Icon::Close)
+                            .size(ICON_PACKS.tab_close_size)
+                            .color(icon_color),
+                    )
+                });
             let drag_cell = Rc::clone(&row_bounds_cell);
             let hover_cell = Rc::clone(&row_bounds_cell);
             let drag_handler = on_drag_press_shared;
@@ -536,26 +619,28 @@ impl RenderOnce for TabRow {
 
             div()
                 .id(("tab", raw_id))
-                .role(Role::Tab)
-                .aria_label(self.title)
-                .aria_selected(self.active)
-                .aria_position_in_set(self.position)
-                .aria_size_of_set(self.count)
-                .group(GROUP)
+                .when(interactive, |el| {
+                    el.role(Role::Tab)
+                        .aria_label(self.title)
+                        .aria_selected(self.active)
+                        .aria_position_in_set(self.position)
+                        .aria_size_of_set(self.count)
+                })
+                .when(interactive, |el| el.group(GROUP))
                 .relative()
                 .h(row_height)
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(theme.spacing.tab_icon_gap)
                 .pl(leading_pad)
-                .pr(theme.spacing.tab_padding / 2.0)
                 .rounded(radius)
                 .text_color(text_color)
                 .font_family(theme.typography.family.clone())
                 .text_size(theme.scale_font(theme.typography.size))
                 .when(self.active, |el| el.bg(theme.palette.tab_active))
-                .when(!self.active, |el| el.hover(move |style| style.bg(hover)))
+                .when(interactive && !self.active, |el| {
+                    el.hover(move |style| style.bg(hover))
+                })
                 .when_some(self.on_hover, move |el, handler| {
                     el.on_hover(move |hovered, window, cx| {
                         let bounds = *hover_cell.borrow();
@@ -579,24 +664,43 @@ impl RenderOnce for TabRow {
                     el.on_mouse_down(MouseButton::Right, handler)
                 })
                 .when_some(self.on_activate, |el, handler| el.on_click(handler))
-                .child(bounds_probe)
+                .when(interactive, |el| el.child(bounds_probe))
                 .children(container_marker)
-                .child(div().flex_none().opacity(content_opacity).child(favicon))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(theme.spacing.icon_size + theme.spacing.tab_icon_gap)
+                        .opacity(content_opacity)
+                        .child(favicon),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
-                        .whitespace_nowrap()
-                        .opacity(content_opacity)
-                        .child(self.display_title),
+                        .when_some(self.rename.clone(), ParentElement::child)
+                        .when(self.rename.is_none(), |title| {
+                            title.children(self.title_line.map(
+                                |(line, three_chars, four_chars)| {
+                                    FadeText::new(
+                                        line,
+                                        text_color,
+                                        theme.scale_font(theme.typography.size),
+                                        row_height,
+                                        three_chars,
+                                        four_chars,
+                                    )
+                                    .opacity(content_opacity)
+                                },
+                            ))
+                        }),
                 )
                 .children(status_icon)
                 .child(close_wrap)
         };
 
         div()
-            .id(("tab-slot", raw_id))
+            .id((if interactive { "tab-slot" } else { "tab-exit" }, raw_id))
             .h(row_height + theme.spacing.tab_gap)
             .pb(theme.spacing.tab_gap)
             .child(row)

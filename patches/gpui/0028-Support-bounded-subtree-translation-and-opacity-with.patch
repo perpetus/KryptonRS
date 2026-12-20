@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 16:08:31 +0530
+Subject: [PATCH 28/33] Support bounded subtree translation and opacity with
+ aligned hitboxes
+
+---
+ crates/gpui/src/elements/scaled.rs | 67 +++++++++++++++++++++++-------
+ crates/gpui/src/window.rs          | 31 ++++++++++----
+ 2 files changed, 75 insertions(+), 23 deletions(-)
+
+diff --git a/crates/gpui/src/elements/scaled.rs b/crates/gpui/src/elements/scaled.rs
+index aa054193..bbcbc64f 100644
+--- a/crates/gpui/src/elements/scaled.rs
++++ b/crates/gpui/src/elements/scaled.rs
+@@ -1,29 +1,66 @@
+ use crate::{
+     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
+-    LayoutId, Pixels, Point, Window,
++    LayoutId, Pixels, Point, Window, point,
+ };
+ 
++/// Paint-space transform of a bounded element subtree.
++#[derive(Clone, Copy, Debug)]
++pub struct SubtreeTransform {
++    /// Translation in logical pixels.
++    pub offset: Point<Pixels>,
++    /// Positive uniform scale.
++    pub scale: f32,
++    /// Fractional pivot in the laid-out bounds.
++    pub origin: Point<f32>,
++    /// Relative opacity applied to the painted primitives.
++    pub opacity: f32,
++}
++
++impl Default for SubtreeTransform {
++    fn default() -> Self {
++        Self {
++            offset: Point::default(),
++            scale: 1.0,
++            origin: point(0.5, 0.5),
++            opacity: 1.0,
++        }
++    }
++}
++
+ /// Uniformly scales a painted subtree about a fractional point in its bounds.
+-///
+-/// Layout takes the child's original size. Painting and hit testing share
+-/// the transform. Use this with bounded GPUI content, without native views
+-/// or deferred overlays.
+ pub fn scaled(child: impl IntoElement, factor: f32, origin: Point<f32>) -> Scaled {
+-    Scaled {
++    transformed(
++        child,
++        SubtreeTransform {
++            scale: factor,
++            origin,
++            ..Default::default()
++        },
++    )
++}
++
++/// Transforms a bounded subtree's painting and hitboxes in the same scene.
++///
++/// The child keeps its original layout size. The transform is clipped to the
++/// surrounding content mask. Native views and deferred overlays are outside
++/// the scope.
++pub fn transformed(child: impl IntoElement, transform: SubtreeTransform) -> Transformed {
++    Transformed {
+         child: child.into_any_element(),
+-        factor,
+-        origin,
++        transform,
+     }
+ }
+ 
+-/// The element returned by [`scaled`].
+-pub struct Scaled {
++/// Element returned by [`scaled`].
++pub type Scaled = Transformed;
++
++/// Element returned by [`transformed`].
++pub struct Transformed {
+     child: AnyElement,
+-    factor: f32,
+-    origin: Point<f32>,
++    transform: SubtreeTransform,
+ }
+ 
+-impl Element for Scaled {
++impl Element for Transformed {
+     type RequestLayoutState = ();
+     type PrepaintState = ();
+ 
+@@ -53,7 +90,7 @@ impl Element for Scaled {
+         window: &mut Window,
+         cx: &mut App,
+     ) {
+-        window.with_visual_scale(bounds, self.factor, self.origin, |window| {
++        window.with_visual_transform(bounds, self.transform, |window| {
+             self.child.prepaint(window, cx);
+         });
+     }
+@@ -68,7 +105,7 @@ impl Element for Scaled {
+         window: &mut Window,
+         cx: &mut App,
+     ) {
+-        window.with_visual_scale(bounds, self.factor, self.origin, |window| {
++        window.with_visual_transform(bounds, self.transform, |window| {
+             self.child.paint(window, cx);
+         });
+     }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index f4de794e..6fed2237 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -6663,27 +6663,40 @@ impl Window {
+         hitbox
+     }
+ 
+-    pub(crate) fn with_visual_scale(
++    /// Maps layout bounds through the current bounded subtree transform.
++    ///
++    /// Use in prepaint when recording geometry for pointer interaction.
++    /// The returned rectangle is in window coordinates and keeps its full
++    /// extent even when the viewport clips it.
++    pub fn visual_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
++        self.visual_scale.map_or(bounds, |state| state.bounds(bounds))
++    }
++
++    pub(crate) fn with_visual_transform(
+         &mut self,
+         bounds: Bounds<Pixels>,
+-        factor: f32,
+-        origin: Point<f32>,
++        style: crate::SubtreeTransform,
+         f: impl FnOnce(&mut Self),
+     ) {
+         use crate::visual_scale::VisualScale;
+ 
+-        if factor == 1.0 || factor <= 0.0 || !factor.is_finite() {
++        let factor = if style.scale > 0.0 && style.scale.is_finite() {
++            style.scale
++        } else {
++            1.0
++        };
++        if factor == 1.0 && style.offset == Point::default() && style.opacity == 1.0 {
+             f(self);
+             return;
+         }
+         let pivot = point(
+-            bounds.origin.x + bounds.size.width * origin.x,
+-            bounds.origin.y + bounds.size.height * origin.y,
++            bounds.origin.x + bounds.size.width * style.origin.x,
++            bounds.origin.y + bounds.size.height * style.origin.y,
+         );
+         let mask = self.content_mask().bounds;
+         let mut transform = VisualScale {
+             factor,
+-            offset: pivot * (1.0 - factor),
++            offset: pivot * (1.0 - factor) + style.offset,
+             clip: mask,
+         };
+         let previous = self.visual_scale;
+@@ -6693,9 +6706,11 @@ impl Window {
+             transform.clip = parent.bounds(mask).intersect(&parent.clip);
+         }
+         self.visual_scale = Some(transform);
++        // A cached child recorded under a different transform cannot be reused.
++        // The retained list can still cache other rows outside this scope.
+         let refreshing = std::mem::replace(&mut self.refreshing, true);
+         self.next_frame.scene.visual_scale = Some(transform.device(self.scale_factor()));
+-        f(self);
++        self.with_element_opacity(Some(style.opacity), f);
+         self.refreshing = refreshing;
+         self.visual_scale = previous;
+         self.next_frame.scene.visual_scale =

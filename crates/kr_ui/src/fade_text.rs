@@ -2,17 +2,16 @@
 //! `RenderText::ApplyFadeEffects` (`ui/gfx/render_text.cc:72-80, 107-125,
 //! 1943-1981`) with zero `…` ellipsis and zero per-frame allocation.
 //!
-//! Unlike an opaque background-colour overlay, per-glyph alpha modulation with
-//! a clip mask works identically over transparent, hovered, active, acrylic,
-//! mica, and gradient tab backgrounds.
+//! The glyph shader evaluates opacity at each pixel, including colour glyphs
+//! such as emoji. The same ramp works over solid and translucent tab surfaces.
 //!
 //! Shaped lines are cached in [`FadeTextCache`] keyed by `(text, font_size,
 //! font)` so animating tab widths never re-shape text.
 
 use gpui::{
-    App, Bounds, ContentMask, Element, ElementId, Font, GlobalElementId, Hsla, InspectorElementId,
-    LayoutId, Pixels, Point, Rgba, ShapedLine, SharedString, Style, TextRun, Window, point, px,
-    size,
+    App, Bounds, ContentMask, DevicePixels, Element, ElementId, Font, FontId, GlobalElementId,
+    GlyphId, Hsla, InspectorElementId, LayoutId, Pixels, Rgba, ShapedLine, SharedString, Style,
+    TextRun, Window, point, px,
 };
 
 /// Minimum fade target alpha at zero width (`kAlphaAtZeroWidth = 51 / 255.0`,
@@ -184,6 +183,7 @@ fn min_fade_alpha(display_width: f32, expected_four_chars: f32) -> f32 {
 
 /// Single-line text element that clips cleanly and fades its tail alpha on the
 /// GPU without inserting `…`.
+#[derive(Clone)]
 pub struct FadeText {
     line: ShapedLine,
     color: Hsla,
@@ -228,6 +228,153 @@ impl FadeText {
     pub fn opacity(mut self, opacity: f32) -> Self {
         self.color.a *= opacity.clamp(0.0, 1.0);
         self
+    }
+
+    fn visit_visible_glyphs(
+        &self,
+        bounds: Bounds<Pixels>,
+        mut visit: impl FnMut(gpui::Point<Pixels>, FontId, GlyphId, bool),
+    ) {
+        let baseline = bounds.origin.y
+            + ((bounds.size.height - self.line.ascent - self.line.descent) / 2.0)
+            + self.line.ascent;
+        let x0 = if self.rtl && self.line.width > bounds.size.width {
+            bounds.right() - self.line.width
+        } else {
+            bounds.left()
+        };
+        for run in &self.line.runs {
+            for (index, glyph) in run.glyphs.iter().enumerate() {
+                let x = x0 + glyph.position.x;
+                let right = run
+                    .glyphs
+                    .get(index + 1)
+                    .map_or(x0 + self.line.width, |next| x0 + next.position.x);
+                if right < bounds.left() - px(1.0) || x > bounds.right() + px(1.0) {
+                    continue;
+                }
+                visit(
+                    point(x, baseline + glyph.position.y),
+                    run.font_id,
+                    glyph.id,
+                    glyph.is_emoji,
+                );
+            }
+        }
+    }
+
+    /// Whether the bitmap from another instance has the same glyph geometry.
+    #[must_use]
+    pub fn same_mask_as(&self, other: &Self) -> bool {
+        std::ptr::eq(&raw const *self.line, &raw const *other.line)
+            && self.color == other.color
+            && self.font_size == other.font_size
+            && self.line_height == other.line_height
+            && self.rtl == other.rtl
+            && self.expected_three_chars.to_bits() == other.expected_three_chars.to_bits()
+            && self.expected_four_chars.to_bits() == other.expected_four_chars.to_bits()
+    }
+
+    /// Rasterizes the clipped line into a reusable grayscale mask for an
+    /// effect that composites over this text when the compositor is unavailable.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "finite logical glyph bounds are snapped and sampled in device pixels"
+    )]
+    pub fn rasterize_mask(
+        &self,
+        bounds: Bounds<Pixels>,
+        buffer: &mut Vec<u8>,
+        window: &Window,
+    ) -> Bounds<DevicePixels> {
+        let scale = window.scale_factor();
+        let snap = |value: Pixels| {
+            let position = f32::from(value) * scale;
+            let whole = position.abs().floor();
+            let fraction = position.abs() - whole;
+            (whole + if fraction > 0.5 { 1.0 } else { 0.0 }).copysign(position) as i32
+        };
+        let (left, top) = (snap(bounds.left()), snap(bounds.top()));
+        let (right, bottom) = (
+            snap(bounds.right()).max(left),
+            snap(bounds.bottom()).max(top),
+        );
+        let width = (right - left) as usize;
+        let height = (bottom - top) as usize;
+        buffer.resize(width * height, 0);
+        buffer.fill(0);
+        let device = Bounds::from_corners(
+            point(DevicePixels(left), DevicePixels(top)),
+            point(DevicePixels(right), DevicePixels(bottom)),
+        );
+        if width == 0 || height == 0 {
+            return device;
+        }
+
+        let max_width = f32::from(bounds.size.width);
+        let fade_width = fade_gradient_width(max_width, self.expected_three_chars);
+        let floor = min_fade_alpha(max_width, self.expected_four_chars);
+        let tail_fades = f32::from(self.line.width) > max_width + 0.5;
+        self.visit_visible_glyphs(bounds, |origin, font, glyph, emoji| {
+            let Ok((glyph_bounds, glyph_mask)) =
+                window.rasterize_glyph_mask(origin, font, glyph, self.font_size, emoji)
+            else {
+                return;
+            };
+            let stride = glyph_bounds.size.width.0 as usize;
+            if stride == 0 {
+                return;
+            }
+            let glyph_x = glyph_bounds.origin.x.0;
+            let glyph_y = glyph_bounds.origin.y.0;
+            let clipped_left = left.max(glyph_x);
+            let clipped_right = right.min(glyph_x + glyph_bounds.size.width.0);
+            if clipped_left >= clipped_right {
+                return;
+            }
+            let src_start = (clipped_left - glyph_x) as usize;
+            let dst_start = (clipped_left - left) as usize;
+            let columns = (clipped_right - clipped_left) as usize;
+            let first_row = top.max(glyph_y);
+            let last_row = bottom.min(glyph_y + glyph_bounds.size.height.0);
+            if first_row >= last_row {
+                return;
+            }
+            let rows = (last_row - first_row) as usize;
+            let src = glyph_mask
+                .chunks_exact(stride)
+                .skip((first_row - glyph_y) as usize)
+                .take(rows);
+            let dst = buffer
+                .chunks_exact_mut(width)
+                .skip((first_row - top) as usize)
+                .take(rows);
+            for (src, dst) in src.zip(dst) {
+                let src = src.iter().skip(src_start).take(columns);
+                let dst = dst.iter_mut().skip(dst_start).take(columns);
+                for (column, (&glyph_alpha, dst)) in src.zip(dst).enumerate() {
+                    let fade = if tail_fades && fade_width > 0.0 {
+                        let x = (clipped_left as f32 + column as f32 + 0.5) / scale;
+                        let distance = if self.rtl {
+                            x - f32::from(bounds.left())
+                        } else {
+                            f32::from(bounds.right()) - x
+                        };
+                        floor + (1.0 - floor) * (distance / fade_width).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let alpha = (f32::from(glyph_alpha) / 255.0)
+                        * fade
+                        * if emoji { 1.0 } else { self.color.a };
+                    *dst = (f32::from(*dst) * (1.0 - alpha) + 255.0 * alpha).round() as u8;
+                }
+            }
+        });
+        device
     }
 }
 
@@ -284,138 +431,37 @@ impl Element for FadeText {
         }
 
         let line_w = f32::from(self.line.width);
-        let baseline_y = bounds.origin.y
-            + ((bounds.size.height - self.line.ascent - self.line.descent) / 2.0)
-            + self.line.ascent;
-        let line_origin_x = if self.rtl && line_w > width {
-            bounds.origin.x + bounds.size.width - self.line.width
-        } else {
-            bounds.origin.x
-        };
-
-        let overflow = line_w > width + 0.5;
-        let grad_w = if overflow {
-            fade_gradient_width(width, self.expected_three_chars)
-        } else {
-            0.0
-        };
-        let target_min_alpha = if overflow {
-            min_fade_alpha(width, self.expected_four_chars)
-        } else {
-            1.0
-        };
-
-        let bounds_left = f32::from(bounds.origin.x);
-        let bounds_right = bounds_left + width;
-        let fade_start = if self.rtl {
-            bounds_left + grad_w
-        } else {
-            bounds_right - grad_w
-        };
-        let base_color = self.color;
-
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for run in &self.line.runs {
-                let glyphs = &run.glyphs[..];
-                for (i, glyph) in glyphs.iter().enumerate() {
-                    let gx = f32::from(line_origin_x + glyph.position.x);
-                    let gy = baseline_y + glyph.position.y;
-                    let glyph_right = if let Some(next) = glyphs.get(i + 1) {
-                        f32::from(line_origin_x + next.position.x)
-                    } else {
-                        f32::from(line_origin_x) + line_w
-                    };
-                    if glyph_right < bounds_left - 1.0 || gx > bounds_right + 1.0 {
-                        continue;
-                    }
-                    let center = f32::midpoint(gx, glyph_right);
-                    let fade_factor = if grad_w <= 0.0 {
-                        1.0
-                    } else if self.rtl {
-                        if center >= fade_start {
-                            1.0
-                        } else {
-                            let t = ((center - bounds_left) / grad_w).clamp(0.0, 1.0);
-                            target_min_alpha + (1.0 - target_min_alpha) * t
-                        }
-                    } else if center <= fade_start {
-                        1.0
-                    } else {
-                        let t = ((bounds_right - center) / grad_w).clamp(0.0, 1.0);
-                        target_min_alpha + (1.0 - target_min_alpha) * t
-                    };
-
-                    let in_fade = grad_w > 0.0
-                        && if self.rtl {
-                            gx < fade_start && glyph_right > bounds_left
-                        } else {
-                            glyph_right > fade_start && gx < bounds_right
-                        };
-
-                    if glyph.is_emoji {
-                        drop(window.paint_emoji(
-                            point(px(gx), gy),
-                            run.font_id,
-                            glyph.id,
-                            self.font_size,
-                        ));
-                        continue;
-                    }
-
-                    // For very wide glyphs spanning a large share of the fade
-                    // zone, split into thin clipped slices so the tail ramp
-                    // stays smooth without allocating or building textures.
-                    let glyph_w = (glyph_right - gx).max(0.0);
-                    if in_fade && glyph_w > grad_w * 0.35 && glyph_w > 4.0 {
-                        const SLICES: usize = 4;
-                        let slice_w = glyph_w / SLICES as f32;
-                        for s in 0..SLICES {
-                            let sx0 = (gx + s as f32 * slice_w).max(bounds_left);
-                            let sx1 = (gx + (s + 1) as f32 * slice_w).min(bounds_right);
-                            if sx1 <= sx0 {
-                                continue;
-                            }
-                            let sc = f32::midpoint(sx0, sx1);
-                            let sf = if self.rtl {
-                                let t = ((sc - bounds_left) / grad_w).clamp(0.0, 1.0);
-                                target_min_alpha + (1.0 - target_min_alpha) * t
-                            } else {
-                                let t = ((bounds_right - sc) / grad_w).clamp(0.0, 1.0);
-                                target_min_alpha + (1.0 - target_min_alpha) * t
-                            };
-                            let mut color = base_color;
-                            color.a *= sf;
-                            let slice_bounds = Bounds::new(
-                                point(px(sx0), bounds.origin.y),
-                                size(px(sx1 - sx0), bounds.size.height),
-                            );
-                            window.with_content_mask(
-                                Some(ContentMask {
-                                    bounds: slice_bounds,
-                                }),
-                                |window| {
-                                    drop(window.paint_glyph(
-                                        Point::new(px(gx), gy),
-                                        run.font_id,
-                                        glyph.id,
-                                        self.font_size,
-                                        color,
-                                    ));
-                                },
-                            );
-                        }
-                    } else {
-                        let mut color = base_color;
-                        color.a *= fade_factor;
-                        drop(window.paint_glyph(
-                            Point::new(px(gx), gy),
-                            run.font_id,
-                            glyph.id,
-                            self.font_size,
-                            color,
-                        ));
-                    }
+        let bounds_right = f32::from(bounds.right());
+        let paint_line = |window: &mut Window| {
+            self.visit_visible_glyphs(bounds, |origin, font, glyph, emoji| {
+                if emoji {
+                    drop(window.paint_emoji(origin, font, glyph, self.font_size));
+                } else {
+                    drop(window.paint_glyph(origin, font, glyph, self.font_size, self.color));
                 }
+            });
+        };
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if line_w <= width + 0.5 {
+                paint_line(window);
+                return;
+            }
+            let fade_width = fade_gradient_width(width, self.expected_three_chars);
+            let minimum_alpha = min_fade_alpha(width, self.expected_four_chars);
+            if self.rtl {
+                window.with_glyph_fade(
+                    bounds.origin.x..bounds.origin.x + px(fade_width),
+                    minimum_alpha,
+                    1.0,
+                    paint_line,
+                );
+            } else {
+                window.with_glyph_fade(
+                    px(bounds_right - fade_width)..px(bounds_right),
+                    1.0,
+                    minimum_alpha,
+                    paint_line,
+                );
             }
         });
     }

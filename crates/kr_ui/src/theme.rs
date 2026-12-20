@@ -138,6 +138,10 @@ pub struct Theme {
     pub spacing: Spacing,
     pub motion: MotionTokens,
     pub customization: AppearanceSettings,
+    /// Active workspace accent and opacity, kept across rebuilds.
+    pub workspace_surface: Option<(Rgba, f32)>,
+    /// Whether the window shows a native material (`IsNativeWindowMaterial`).
+    pub native_window_material: bool,
 }
 
 impl Global for Theme {}
@@ -157,7 +161,8 @@ impl Theme {
     }
 
     /// Rebuilds the theme with updated [`Appearance`] (light or dark),
-    /// preserving platform system colours, customization, and typography.
+    /// preserving platform system colours, customization, typography, and the
+    /// workspace surface.
     #[must_use]
     pub fn with_appearance(self, appearance: Appearance) -> Self {
         Self::build(
@@ -165,13 +170,14 @@ impl Theme {
             self.system,
             self.customization,
             self.typography,
-            None,
-            false,
+            self.workspace_surface,
+            self.native_window_material,
         )
     }
 
     /// Rebuilds the theme with updated platform [`SystemColors`] (high contrast
-    /// and Windows accent colour), preserving customization and typography.
+    /// and Windows accent colour), preserving customization, typography, and
+    /// the workspace surface.
     #[must_use]
     pub fn with_system_colors(self, system: SystemColors) -> Self {
         Self::build(
@@ -179,8 +185,8 @@ impl Theme {
             system,
             self.customization,
             self.typography,
-            None,
-            false,
+            self.workspace_surface,
+            self.native_window_material,
         )
     }
 
@@ -210,8 +216,8 @@ impl Theme {
             self.system,
             customization,
             self.typography,
-            None,
-            false,
+            self.workspace_surface,
+            self.native_window_material,
         )
     }
 
@@ -292,6 +298,7 @@ impl Theme {
             menu = MenuPalette {
                 background: palette.pill,
                 border: palette.text,
+                separator: palette.text,
             };
             search = SearchPalette {
                 background: palette.pill,
@@ -360,6 +367,8 @@ impl Theme {
             spacing: Spacing::KRYPTON,
             motion: MotionTokens::KRYPTON,
             customization,
+            workspace_surface: workspace_theme,
+            native_window_material,
         }
     }
 

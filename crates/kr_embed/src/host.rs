@@ -22,7 +22,8 @@ use kr_shell::{PopupAnchorCallback, ShellHost, TextInputSurface, ToolWindowKind}
 use log::Level;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::{
-    Foundation::{COLORREF, HWND},
+    Foundation::{COLORREF, HWND, POINT},
+    Graphics::Gdi::{ClientToScreen, ScreenToClient},
     UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
         SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
@@ -72,6 +73,7 @@ pub(super) struct EmbedHost {
     popups: RefCell<HashMap<usize, SurfaceRegistration>>,
     tool_windows: RefCell<HashMap<ToolWindowKind, ToolWindowHandle>>,
     active_popup: Cell<Option<HWND>>,
+    page_share: RefCell<Option<kr_platform_win::PageShare>>,
     alive: Rc<Cell<bool>>,
     popup_anchor: Rc<RefCell<PopupAnchorState>>,
 }
@@ -95,6 +97,7 @@ impl EmbedHost {
             popups: RefCell::new(HashMap::new()),
             tool_windows: RefCell::new(HashMap::new()),
             active_popup: Cell::new(None),
+            page_share: RefCell::new(None),
             alive,
             popup_anchor: Rc::new(RefCell::new(PopupAnchorState::default())),
         }
@@ -199,6 +202,8 @@ impl EmbedHost {
     }
 
     pub(super) fn close(&self, cx: &mut App) {
+        let share = self.page_share.take();
+        drop(share);
         self.active_popup.set(None);
         for (_, handle) in self.tool_windows.borrow_mut().drain() {
             handle.hide();
@@ -269,6 +274,49 @@ fn place_and_show_anchor(
 }
 
 impl ShellHost for EmbedHost {
+    fn new_clipboard_link(&self) -> Option<String> {
+        kr_platform_win::new_clipboard_link()
+    }
+
+    fn can_share_page(&self) -> bool {
+        self.alive.get() && kr_platform_win::PageShare::is_supported()
+    }
+
+    fn share_page(&self, url: &str, title: &str) {
+        let previous = self.page_share.take();
+        drop(previous);
+        if self.alive.get() {
+            match kr_platform_win::PageShare::show(self.frame, url, title) {
+                Ok(share) if self.alive.get() => *self.page_share.borrow_mut() = Some(share),
+                Ok(_) => {}
+                Err(error) => log::warn!("notification: Windows Share failed: {error}"),
+            }
+        }
+    }
+
+    fn drives_compact_reveals(&self) -> bool {
+        true
+    }
+
+    fn popup_parent_origin(&self, parent: AnyWindowHandle, cx: &mut App) -> Option<(f32, f32)> {
+        let frame = self.input.frame();
+        cx.update_window(parent, |_, window, _| {
+            let hwnd = native_handle(window)?;
+            let mut origin = POINT::default();
+            // SAFETY: Both windows belong to this UI thread and the point is writable.
+            if !unsafe { ClientToScreen(hwnd, &raw mut origin) }.as_bool() {
+                return None;
+            }
+            // SAFETY: The registered frame is live and origin is writable.
+            if !unsafe { ScreenToClient(frame, &raw mut origin) }.as_bool() {
+                return None;
+            }
+            let scale = window.scale_factor();
+            Some((origin.x as f32 / scale, origin.y as f32 / scale))
+        })
+        .ok()?
+    }
+
     fn download_file_drag(&self, window: &Window) -> Option<gpui::ExternalFileDrag> {
         let source = native_handle(window)?;
         self.alive
@@ -461,6 +509,10 @@ impl ShellHost for EmbedHost {
     }
 
     fn configure_passive_popup(&self, window: &Window) {
+        self.configure_notification_popup(window, false);
+    }
+
+    fn configure_notification_popup(&self, window: &Window, interactive: bool) {
         let Some(hwnd) = native_handle(window) else {
             return;
         };
@@ -469,12 +521,17 @@ impl ShellHost for EmbedHost {
         // below (`fast/popup_host/panel.rs:6`, `tab_preview_surface.cpp:31-33`).
         // SAFETY: Reads extended window styles on a popup owned by this UI thread.
         let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
-        let Ok(ex_flags) =
-            isize::try_from(WS_EX_NOACTIVATE.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0)
-        else {
+        let (Ok(ex_flags), Ok(transparent)) = (
+            isize::try_from(WS_EX_NOACTIVATE.0 | WS_EX_LAYERED.0),
+            isize::try_from(WS_EX_TRANSPARENT.0),
+        ) else {
             return;
         };
-        let next = ex | ex_flags;
+        let next = if interactive {
+            (ex | ex_flags) & !transparent
+        } else {
+            ex | ex_flags | transparent
+        };
         // SAFETY: Updates extended window styles on a popup owned by this UI thread.
         let _prev = unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next) };
         // A layered DirectComposition window draws nothing until given an alpha
@@ -543,6 +600,10 @@ impl ShellHost for EmbedHost {
                 );
             }
         }
+    }
+
+    fn deactivated_by_outside_press(&self, window: &Window) -> bool {
+        native_handle(window).is_some_and(crate::settings_window::outside_press)
     }
 
     fn tool_window_visibility_changed(&self, kind: ToolWindowKind, window: &Window, visible: bool) {

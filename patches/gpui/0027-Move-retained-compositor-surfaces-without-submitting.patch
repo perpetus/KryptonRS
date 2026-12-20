@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 15:45:55 +0530
+Subject: [PATCH 27/33] Move retained compositor surfaces without submitting a
+ scene
+
+---
+ crates/gpui/src/fast/composition.rs           | 14 ++++++++
+ crates/gpui/src/fast/keyframe_motion.rs       |  2 ++
+ .../src/fast/system_composition.rs            | 32 +++++++++++++------
+ 3 files changed, 38 insertions(+), 10 deletions(-)
+
+diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
+index 577f7872..d5d24f09 100644
+--- a/crates/gpui/src/fast/composition.rs
++++ b/crates/gpui/src/fast/composition.rs
+@@ -972,6 +972,20 @@ impl WindowComposition<'_> {
+         })
+     }
+ 
++    /// Moves a retained surface in logical pixels without invalidating its scene.
++    ///
++    /// An active keyframe motion is canceled. Pointer geometry is unchanged.
++    pub fn set_compositor_offset(
++        &self,
++        surface: CompositionSurfaceId,
++        offset: crate::Point<Pixels>,
++    ) -> Result<()> {
++        self.platform_window
++            .apply_compositor_motion(surface, crate::PlatformMotion::SetOffset(offset))?;
++        self.record_system_visual_update();
++        Ok(())
++    }
++
+     /// Stops keyframes and restores the retained surface's original transform.
+     pub fn stop_compositor_motion(&self, surface: CompositionSurfaceId) -> Result<()> {
+         self.platform_window
+diff --git a/crates/gpui/src/fast/keyframe_motion.rs b/crates/gpui/src/fast/keyframe_motion.rs
+index 0a65b0ae..60bf7d25 100644
+--- a/crates/gpui/src/fast/keyframe_motion.rs
++++ b/crates/gpui/src/fast/keyframe_motion.rs
+@@ -39,6 +39,8 @@ pub enum PlatformMotion<'a> {
+         /// Called at natural compositor completion.
+         complete: Box<dyn FnOnce() + Send>,
+     },
++    /// Moves a retained surface without submitting a new scene.
++    SetOffset(Point<Pixels>),
+     /// Stops active animations and restores the surface transform.
+     Stop,
+ }
+diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+index 739b2a84..560b0be4 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+@@ -168,16 +168,28 @@ impl SystemComposition {
+                 .get_mut(&id)
+                 .context("system compositor layer is missing")?
+         };
+-        layer.motion = None;
+-        reset_motion(&layer.content)?;
+-        if let gpui::PlatformMotion::Play { motion, complete } = command {
+-            layer.motion = Some(KeyframeMotion::start(
+-                &self.compositor,
+-                &layer.content,
+-                scale,
+-                motion,
+-                complete,
+-            )?);
++        use gpui::PlatformMotion;
++        if layer.motion.take().is_some() || !matches!(command, PlatformMotion::SetOffset(_)) {
++            reset_motion(&layer.content)?;
++        }
++        match command {
++            PlatformMotion::Play { motion, complete } => {
++                layer.motion = Some(KeyframeMotion::start(
++                    &self.compositor,
++                    &layer.content,
++                    scale,
++                    motion,
++                    complete,
++                )?);
++            }
++            PlatformMotion::SetOffset(offset) => {
++                layer.content.SetOffset(Vector3::new(
++                    f32::from(offset.x) * scale,
++                    f32::from(offset.y) * scale,
++                    0.0,
++                ))?;
++            }
++            PlatformMotion::Stop => {}
+         }
+         Ok(())
+     }

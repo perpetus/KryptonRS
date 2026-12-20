@@ -4,8 +4,8 @@ use std::{cell::Cell, sync::Arc, time::Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    Context, ImageSource, ObjectFit, Render, RenderImage, SharedString, WeakEntity, Window, div,
-    img, px,
+    App, Context, ImageSource, ObjectFit, Render, RenderImage, SharedString, WeakEntity, Window,
+    canvas, div, img, px,
 };
 use kr_core::{
     model::ui_text::tab_preview::TabPreviewText,
@@ -48,7 +48,11 @@ pub(super) struct TabPreviewView {
     fade_start: Option<Instant>,
     fade_running: bool,
     snapshot: Option<PreviewSnapshot>,
+    measured_height: std::rc::Rc<Cell<f32>>,
+    on_measure: Option<MeasureHandler>,
 }
+
+type MeasureHandler = std::rc::Rc<dyn Fn(f32, &mut App)>;
 
 impl TabPreviewView {
     pub(super) fn new(
@@ -69,9 +73,15 @@ impl TabPreviewView {
             fade_start: None,
             fade_running: false,
             snapshot: None,
+            measured_height: std::rc::Rc::default(),
+            on_measure: None,
         };
         this.sync_from_session(card_width, thumbnail_height, cx);
         this
+    }
+
+    pub(super) fn on_measure(&mut self, handler: impl Fn(f32, &mut App) + 'static) {
+        self.on_measure = Some(std::rc::Rc::new(handler));
     }
 
     pub(super) fn clear(&mut self, cx: &mut Context<Self>) {
@@ -223,19 +233,24 @@ impl Render for TabPreviewView {
         let detail_size = theme.scale_font(TAB_HOVER.detail_size);
         let favicon_size = theme.spacing.icon_size;
         let has_footer = !snap.memory.is_empty() || !snap.status.is_empty();
+        let measured_height = self.measured_height.clone();
 
-        div()
+        // The card keeps its content height inside the popup window so the
+        // measurement below reports the content, not the window it sizes.
+        let card = div()
             .id("tab-hover-card")
+            .flex_none()
             .role(gpui::Role::Tooltip)
             .aria_label(snap.title.clone())
             .w(px(self.card_width.max(1.0)))
+            .relative()
             .flex()
             .flex_col()
             .overflow_hidden()
             .bg(bg)
             .border(TAB_HOVER.border_width)
             .border_color(border)
-            .rounded(TAB_HOVER.radius)
+            .rounded(cx.theme().resolve_radius(TAB_HOVER.radius))
             .opacity(opacity)
             .font_family(font_family)
             .child(
@@ -332,6 +347,29 @@ impl Render for TabPreviewView {
                         }),
                 )
             })
+            .when_some(self.on_measure.clone(), |el, handler| {
+                el.child(
+                    canvas(
+                        move |bounds, window, _| {
+                            let height = f32::from(bounds.size.height)
+                                + 2.0 * f32::from(TAB_HOVER.border_width);
+                            if measured_height.replace(height).to_bits() != height.to_bits() {
+                                window.on_next_frame(move |_, cx| {
+                                    cx.defer(move |cx| handler(height, cx));
+                                });
+                            }
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(card)
             .into_any_element()
     }
 }

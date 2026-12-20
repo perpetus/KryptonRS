@@ -400,6 +400,7 @@ pub struct NotificationTokens {
     pub duration_ms: f32,
     pub fade_ms: f32,
     pub contrast_border: Pixels,
+    pub share_width: Pixels,
 }
 
 /// Default `notification` tokens.
@@ -413,6 +414,7 @@ pub const NOTIFICATION: NotificationTokens = NotificationTokens {
     duration_ms: 2000.0,
     fade_ms: 200.0,
     contrast_border: px(1.0),
+    share_width: px(84.0),
 };
 
 /// Inline tab rename field geometry (`tabRename`).

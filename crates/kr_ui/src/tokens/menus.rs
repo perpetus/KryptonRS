@@ -40,6 +40,9 @@ pub const SUBMENU_SHOW_DELAY_MS: u64 = 400;
 pub struct MenuPalette {
     pub background: Rgba,
     pub border: Rgba,
+    /// Flyout separators (`MenuFlyoutSeparatorBackground`, WinUI's
+    /// `DividerStrokeColorDefault`).
+    pub separator: Rgba,
 }
 
 impl MenuPalette {
@@ -47,12 +50,14 @@ impl MenuPalette {
     pub const LIGHT: Self = Self {
         background: argb(0xFFF4_F4F4),
         border: argb(0x1A00_0000),
+        separator: argb(0x0F00_0000),
     };
 
     /// Dark-mode menu palette.
     pub const DARK: Self = Self {
         background: argb(0xFF1F_1F1F),
         border: argb(0x26FF_FFFF),
+        separator: argb(0x15FF_FFFF),
     };
 }
 
@@ -79,6 +84,16 @@ pub struct MenuDensityMetrics {
     pub icon_gap: Pixels,
     pub separator_padding_inline: Pixels,
     pub separator_padding_block: Pixels,
+}
+
+impl MenuDensityMetrics {
+    /// Height of the row itself. The reserved icon and trailing mark share
+    /// the text's line box, so the tallest of them controls the row.
+    #[must_use]
+    pub fn row_height(&self, font_size: Pixels) -> Pixels {
+        let content = (font_size * MENU_LINE_HEIGHT).round().max(self.icon_size);
+        (content + self.row_padding_top + self.row_padding_bottom).max(self.row_min_height)
+    }
 }
 
 impl MenuDensity {

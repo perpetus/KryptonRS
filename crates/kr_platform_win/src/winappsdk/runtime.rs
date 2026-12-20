@@ -233,34 +233,32 @@ impl WinAppSdkRuntime {
             return true;
         }
 
-        // Create a `Windows.System.DispatcherQueue` on the UI thread if none exists yet.
-        // `DesktopAcrylicController` and `MicaController` use `Windows.UI.Composition`
-        // brushes and require `Windows.System.DispatcherQueue` (from `CoreMessaging.dll`).
-        // Use `DQTAT_COM_NONE` because GPUI's UI thread already initialized OLE/STA.
-        let has_queue = DispatcherQueue::GetForCurrentThread().is_ok();
-        if !has_queue && self.dispatcher_queue_controller.is_none() {
+        if let Err(error) = self.install_system_dispatcher() {
+            trip_session_fallback_solid(&format!(
+                "CreateDispatcherQueueController failed with HRESULT 0x{:08x} ({error})",
+                error.code().0.cast_unsigned()
+            ));
+            return false;
+        }
+        self.dispatcher_ready = true;
+        true
+    }
+
+    fn install_system_dispatcher(&mut self) -> windows::core::Result<()> {
+        // Use the current STA and retain only a controller this runtime created.
+        if DispatcherQueue::GetForCurrentThread().is_err()
+            && self.dispatcher_queue_controller.is_none()
+        {
             let options = DispatcherQueueOptions {
                 dwSize: u32::try_from(size_of::<DispatcherQueueOptions>()).unwrap_or(0),
                 threadType: DQTYPE_THREAD_CURRENT,
                 apartmentType: DQTAT_COM_NONE,
             };
-            // SAFETY: Called on the UI thread with a properly sized `DispatcherQueueOptions`.
-            match unsafe { CreateDispatcherQueueController(options) } {
-                Ok(controller) => {
-                    self.dispatcher_queue_controller = Some(controller);
-                }
-                Err(error) => {
-                    trip_session_fallback_solid(&format!(
-                        "CreateDispatcherQueueController failed with HRESULT 0x{:08x} ({error})",
-                        error.code().0.cast_unsigned()
-                    ));
-                    return false;
-                }
-            }
+            // SAFETY: Runs on the UI thread with initialized STA and the exact native struct.
+            self.dispatcher_queue_controller =
+                Some(unsafe { CreateDispatcherQueueController(options) }?);
         }
-
-        self.dispatcher_ready = true;
-        true
+        Ok(())
     }
 
     fn ensure_mui_dispatcher(&mut self) -> bool {
@@ -447,6 +445,31 @@ pub(crate) fn ensure_dispatcher_ready(cx: &mut App) -> bool {
     }
 
     cx.global_mut::<WinAppSdkRuntime>().ensure_ui_dispatcher()
+}
+
+pub(crate) fn prepare_system_composition_probe(cx: &mut App) {
+    if std::env::var_os("GPUI_SYSTEM_COMPOSITION_PROBE").as_deref() != Some(OsStr::new("1")) {
+        return;
+    }
+
+    ensure_global(cx);
+    let runtime = cx.global_mut::<WinAppSdkRuntime>();
+    if runtime.shut_down || runtime.dispatcher_ready {
+        return;
+    }
+
+    // The embedder calls before opening its native caption or chrome. A host
+    // that already owns a queue retains ownership. A Microsoft.UI dispatcher
+    // without a system queue must provision that queue through its controller.
+    if DispatcherQueue::GetForCurrentThread().is_err() && runtime.mui_dispatcher_ready {
+        log::warn!(
+            "winappsdk: compositor probe skipped because the existing UI dispatcher has no system queue"
+        );
+        return;
+    }
+    if let Err(error) = runtime.install_system_dispatcher() {
+        log::warn!("winappsdk: compositor probe will use the legacy fallback: {error}");
+    }
 }
 
 /// Ensures WinAppSDK bootstrap and the UI-thread `Microsoft.UI.Dispatching`
@@ -662,7 +685,7 @@ fn initialize_bootstrap_once() -> bool {
     true
 }
 
-fn runtime_directory() -> Option<PathBuf> {
+pub(super) fn runtime_directory() -> Option<PathBuf> {
     let mut module = HMODULE::default();
     // SAFETY: `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | UNCHANGED_REFCOUNT`
     // accepts a code address inside this binary and does not alter refcounts.

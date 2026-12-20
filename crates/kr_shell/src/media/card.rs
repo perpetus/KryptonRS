@@ -1,4 +1,4 @@
-use std::{rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
 
 use gpui::prelude::*;
 use gpui::{
@@ -13,13 +13,64 @@ use kr_core::{
     },
     presentation::library::{media::MediaCard, palette::LibraryPalette},
 };
-use kr_ui::{ActiveTheme as _, IconRole, IconView, Theme, tokens::library::MEDIA_CONTROLS};
+use kr_ui::{
+    ActiveTheme as _, IconRole, IconView, Theme,
+    tokens::{library::MEDIA_CONTROLS, motion::MEDIA_ARTWORK_FADE_MS},
+};
 
 use crate::{ShellSession, chrome::backdrop::core_color_to_rgba};
 
 use super::slider::{MediaSlider, Scrub, time_text};
 
-#[derive(IntoElement)]
+#[derive(Default)]
+struct ArtworkState {
+    captured: bool,
+    current: Option<Arc<RenderImage>>,
+    previous: Option<Arc<RenderImage>>,
+    started: Option<Instant>,
+}
+
+struct ArtworkFade {
+    previous: Option<Arc<RenderImage>>,
+    fraction: f32,
+}
+
+impl ArtworkState {
+    fn sample(
+        &mut self,
+        next: Option<&Arc<RenderImage>>,
+        theme: &Theme,
+        animate: bool,
+    ) -> Option<ArtworkFade> {
+        let changed = match (&self.current, next) {
+            (Some(current), Some(next)) => !Arc::ptr_eq(current, next),
+            (None, None) => false,
+            (None, Some(_)) | (Some(_), None) => true,
+        };
+        if changed {
+            self.previous = self.current.take();
+            self.current = next.cloned();
+            self.started = (self.captured && animate).then(Instant::now);
+        }
+        self.captured = true;
+        let duration = theme.duration(MEDIA_ARTWORK_FADE_MS);
+        if !animate
+            || self
+                .started
+                .is_some_and(|start| start.elapsed() >= duration)
+        {
+            self.started = None;
+            self.previous = None;
+        }
+        let start = self.started?;
+        Some(ArtworkFade {
+            previous: self.previous.clone(),
+            fraction: (start.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0),
+        })
+    }
+}
+
+#[derive(Clone, IntoElement)]
 pub(super) struct MediaCardView {
     id: MediaId,
     title: SharedString,
@@ -30,6 +81,9 @@ pub(super) struct MediaCardView {
     duration: f64,
     position_visible: bool,
     expanded: bool,
+    reveal: f32,
+    notes_visible: bool,
+    interactive: bool,
     palette: LibraryPalette,
     session: WeakEntity<ShellSession>,
 }
@@ -54,6 +108,9 @@ impl MediaCardView {
             duration: value.duration,
             position_visible: card.position_visible,
             expanded,
+            reveal: 1.0,
+            notes_visible: false,
+            interactive: true,
             palette,
             session,
         }
@@ -77,16 +134,18 @@ impl MediaCardView {
         };
         div()
             .id(("media-command", command as u64))
-            .role(Role::Button)
-            .aria_label(kr_i18n::text(label.fluent_id()))
-            .aria_disabled(!enabled)
+            .when(self.interactive, |el| {
+                el.role(Role::Button)
+                    .aria_label(kr_i18n::text(label.fluent_id()))
+                    .aria_disabled(!enabled)
+            })
             .size(t.button_size)
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .rounded(theme.resolve_radius(t.button_radius))
-            .when(enabled, |el| {
+            .when(self.interactive && enabled, |el| {
                 el.hover(|s| s.bg(theme.palette.button_hover))
                     .active(|s| s.bg(theme.palette.button_pressed))
             })
@@ -96,15 +155,15 @@ impl MediaCardView {
                     .color(ink)
                     .size(theme.spacing.icon_size),
             )
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                if enabled {
+            .when(self.interactive && enabled, |el| {
+                el.on_click(move |_, _, cx| {
+                    cx.stop_propagation();
                     send_command(&session, id, command, cx);
-                }
+                })
             })
     }
 
-    fn controls(&self, theme: &Theme) -> impl IntoElement + use<> {
+    fn controls(&self, theme: &Theme, artwork: Option<ArtworkFade>) -> impl IntoElement + use<> {
         use MediaCommand as Command;
         use MediaFlag as Flag;
         use MediaText as Label;
@@ -117,55 +176,79 @@ impl MediaCardView {
         let muted = self.flags.has(Flag::Muted);
         let mic_off = self.flags.has(Flag::MicrophoneMuted);
         let camera_off = self.flags.has(Flag::CameraMuted);
-        let focus = self.button(
-            Command::Focus,
-            IconRole::Screen,
-            Label::MediaFocus,
-            true,
-            theme,
-        );
         let icon_size = theme.spacing.icon_size;
-        let focus = self.icon.as_ref().map_or_else(
-            || focus.into_any_element(),
-            |image| {
-                let session = self.session.clone();
-                let id = self.id;
+        let has_image =
+            self.icon.is_some() || artwork.as_ref().is_some_and(|fade| fade.previous.is_some());
+        let id = self.id;
+        let session = self.session.clone();
+        let fallback = || {
+            IconView::new(IconRole::Screen)
+                .size(icon_size)
+                .color(theme.chrome_ink.icon)
+        };
+        let icon = |image: Option<&Arc<RenderImage>>| {
+            image.map_or_else(
+                || fallback().into_any_element(),
+                |image| {
+                    img(image.clone())
+                        .size(icon_size)
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element()
+                },
+            )
+        };
+        let opacity = artwork.as_ref().map_or(1.0, |fade| fade.fraction);
+        let face = div()
+            .relative()
+            .size(icon_size)
+            .when(self.interactive && has_image, |el| {
+                el.group_hover("media-focus", |el| el.opacity(0.0))
+            })
+            .child(
                 div()
-                    .id("media-focus-icon")
-                    .role(Role::Button)
+                    .absolute()
+                    .inset_0()
+                    .opacity(opacity)
+                    .child(icon(self.icon.as_ref())),
+            )
+            .when_some(artwork, |el, fade| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(1.0 - fade.fraction)
+                        .child(icon(fade.previous.as_ref())),
+                )
+            });
+        let focus = div()
+            .id("media-focus-icon")
+            .when(self.interactive, |el| {
+                el.role(Role::Button)
                     .aria_label(kr_i18n::text(Label::MediaFocus.fluent_id()))
                     .group("media-focus")
-                    .relative()
-                    .size(t.button_size)
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(theme.resolve_radius(t.button_radius))
                     .hover(|el| el.bg(theme.palette.button_hover))
-                    .child(
-                        div()
-                            .group_hover("media-focus", |el| el.opacity(0.0))
-                            .child(
-                                img(image.clone())
-                                    .size(icon_size)
-                                    .object_fit(ObjectFit::Contain),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .opacity(0.0)
-                            .group_hover("media-focus", |el| el.opacity(1.0))
-                            .child(IconView::new(IconRole::Screen).size(icon_size)),
-                    )
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         send_command(&session, id, Command::Focus, cx);
                     })
-                    .into_any_element()
-            },
-        );
+            })
+            .relative()
+            .size(t.button_size)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme.resolve_radius(t.button_radius))
+            .child(face)
+            .when(self.interactive && has_image, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .opacity(0.0)
+                        .group_hover("media-focus", |el| el.opacity(1.0))
+                        .child(fallback()),
+                )
+            });
         div()
             .w_full()
             .flex()
@@ -260,11 +343,44 @@ impl RenderOnce for MediaCardView {
             .use_keyed_state(key, cx, |_, _| Scrub::default())
             .read(cx)
             .clone();
+        let notes = if self.notes_visible {
+            let ink = cx.theme().palette.text;
+            super::notes::playback_notes(
+                self.id,
+                self.flags.has(MediaFlag::Playing) && !self.flags.has(MediaFlag::Muted),
+                ink,
+                window,
+                cx,
+            )
+        } else {
+            None
+        };
+        let artwork = if self.interactive {
+            let state = window.use_keyed_state(("media-artwork", self.id.get()), cx, |_, _| {
+                RefCell::new(ArtworkState::default())
+            });
+            let theme = cx.theme();
+            state.read(cx).borrow_mut().sample(
+                self.icon.as_ref(),
+                theme,
+                theme.animations_enabled(cx),
+            )
+        } else {
+            None
+        };
+        if artwork.is_some() {
+            window.request_animation_frame();
+        }
         let theme = cx.theme();
         let t = MEDIA_CONTROLS;
-        let controls = self.controls(theme);
+        let row_motion = |row: gpui::Div| {
+            row.relative()
+                .top(t.reveal_offset * (1.0 - self.reveal))
+                .opacity(self.reveal)
+        };
+        let controls = self.controls(theme, artwork);
         let info = self.expanded.then(|| {
-            div()
+            row_motion(div())
                 .w_full()
                 .flex()
                 .items_start()
@@ -322,6 +438,9 @@ impl RenderOnce for MediaCardView {
         });
         let id = self.id;
         let session = self.session.clone();
+        let rtl = session
+            .upgrade()
+            .is_some_and(|session| session.read(cx).store().window().right_to_left);
         let time = |seconds| {
             div()
                 .flex_none()
@@ -331,7 +450,7 @@ impl RenderOnce for MediaCardView {
                 .child(time_text(seconds))
         };
         let progress = (self.expanded && self.position_visible).then(|| {
-            div()
+            row_motion(div())
                 .w_full()
                 .h(t.progress_row_height)
                 .flex()
@@ -344,14 +463,18 @@ impl RenderOnce for MediaCardView {
                     position: self.position,
                     duration: self.duration,
                     enabled: self.flags.has(MediaFlag::CanSeek),
+                    interactive: self.interactive,
+                    rtl,
                     fill: core_color_to_rgba(self.palette.progress),
                 })
                 .child(time(self.duration))
         });
         div()
             .id(key)
-            .role(Role::Group)
-            .aria_label(self.title)
+            .when(self.interactive, |el| {
+                el.role(Role::Group).aria_label(self.title)
+            })
+            .relative()
             .w_full()
             .flex()
             .flex_col()
@@ -361,10 +484,33 @@ impl RenderOnce for MediaCardView {
             .border_1()
             .border_color(core_color_to_rgba(self.palette.card_outline))
             .rounded(theme.resolve_radius(t.card_radius))
-            .on_click(move |_, _, cx| send_command(&session, id, MediaCommand::Focus, cx))
+            .when(self.interactive, |el| {
+                el.on_click(move |_, _, cx| send_command(&session, id, MediaCommand::Focus, cx))
+            })
             .children(info)
             .children(progress)
             .child(controls)
+            .children(notes)
+    }
+}
+
+impl MediaCardView {
+    pub(super) const fn id(&self) -> MediaId {
+        self.id
+    }
+
+    pub(super) fn decorative(&self) -> Self {
+        Self {
+            interactive: false,
+            notes_visible: false,
+            ..self.clone()
+        }
+    }
+
+    pub(super) const fn motion(mut self, fraction: f32, notes_visible: bool) -> Self {
+        self.reveal = fraction;
+        self.notes_visible = notes_visible;
+        self
     }
 }
 

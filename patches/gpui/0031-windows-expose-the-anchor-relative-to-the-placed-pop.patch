@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 21:04:39 +0530
+Subject: [PATCH 31/33] windows: expose the anchor relative to the placed popup
+
+---
+ crates/gpui/src/platform.rs                   |  4 ++++
+ crates/gpui/src/window.rs                     |  6 +++++
+ crates/gpui_platform_windows/src/window.rs    | 22 +++++++++++++++++++
+ .../src/window/anchored_popup.rs              |  6 +++--
+ 4 files changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 3386d9d3..33f6af7b 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1424,6 +1424,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     }
+     fn hide_anchored_popup(&self) {}
+     fn set_anchored_popup_hit_bounds(&self, _bounds: Option<Bounds<Pixels>>) {}
++    /// Anchor expressed in the placed popup's logical client coordinates.
++    fn anchored_popup_anchor_bounds(&self) -> Option<Bounds<Pixels>> {
++        None
++    }
+     fn show_anchored_popup(
+         &self,
+         _options: &popup::PopupOptions,
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 9347e06d..96d3f1f5 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -3716,6 +3716,12 @@ impl Window {
+         self.platform_window.set_anchored_popup_hit_bounds(bounds);
+     }
+ 
++    /// Returns the anchor relative to the resolved popup position after applying
++    /// the monitor work-area constraints, in logical client coordinates.
++    pub fn anchored_popup_anchor_bounds(&self) -> Option<Bounds<Pixels>> {
++        self.platform_window.anchored_popup_anchor_bounds()
++    }
++
+     /// Reposition, resize, present, and show a retained [`WindowKind::AnchoredPopup`].
+     pub fn show_anchored_popup(
+         &mut self,
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index bb51de7b..272fa077 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -774,6 +774,7 @@ impl WindowsWindow {
+                 Some(anchored_popup::AnchoredPopupState::new(
+                     placement.owner,
+                     options.grab,
++                    placement.anchor_bounds,
+                 )),
+             )
+         } else {
+@@ -1461,6 +1462,13 @@ impl PlatformWindow for WindowsWindow {
+         }
+     }
+ 
++    fn anchored_popup_anchor_bounds(&self) -> Option<Bounds<Pixels>> {
++        self.inner
++            .anchored_popup
++            .as_ref()
++            .map(|popup| popup.anchor_bounds.get())
++    }
++
+     fn hide_anchored_popup(&self) {
+         if self.inner.anchored_popup.is_none() || self.inner.destroyed.get() {
+             return;
+@@ -1498,6 +1506,7 @@ impl PlatformWindow for WindowsWindow {
+         if !same_visible_popup {
+             popup.update(placement.owner, options.grab);
+         }
++        popup.anchor_bounds.set(placement.anchor_bounds);
+         let show = if options.grab && focus {
+             SW_SHOW
+         } else {
+@@ -2191,6 +2200,7 @@ struct AnchoredPopupPlacement {
+     display: WindowsDisplay,
+     rect: RECT,
+     bounds: Bounds<DevicePixels>,
++    anchor_bounds: Bounds<Pixels>,
+ }
+ 
+ fn resolve_anchored_popup_placement(
+@@ -2244,11 +2254,23 @@ fn resolve_anchored_popup_placement(
+             (rect.bottom - rect.top).into(),
+         ),
+     );
++    let anchor_bounds = Bounds::<DevicePixels> {
++        origin: point(
++            (anchor.left - rect.left).into(),
++            (anchor.top - rect.top).into(),
++        ),
++        size: size(
++            (anchor.right - anchor.left).into(),
++            (anchor.bottom - anchor.top).into(),
++        ),
++    }
++    .to_pixels(display.scale_factor());
+     Ok(AnchoredPopupPlacement {
+         owner,
+         display,
+         rect,
+         bounds,
++        anchor_bounds,
+     })
+ }
+ 
+diff --git a/crates/gpui_platform_windows/src/window/anchored_popup.rs b/crates/gpui_platform_windows/src/window/anchored_popup.rs
+index 22a96e9b..aafa73e9 100644
+--- a/crates/gpui_platform_windows/src/window/anchored_popup.rs
++++ b/crates/gpui_platform_windows/src/window/anchored_popup.rs
+@@ -1,7 +1,7 @@
+ use std::cell::Cell;
+ 
+ use gpui::{
+-    DevicePixels, Pixels, Size,
++    Bounds, DevicePixels, Pixels, Size,
+     popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
+ };
+ use windows::Win32::{
+@@ -128,6 +128,7 @@ pub(crate) struct AnchoredPopupState {
+     pub(crate) grab: Cell<bool>,
+     /// Logical client rectangle, read by Win32 without leasing the GPUI window.
+     pub(crate) hit_bounds: Cell<Option<gpui::Bounds<Pixels>>>,
++    pub(crate) anchor_bounds: Cell<Bounds<Pixels>>,
+     /// Registry focus generation captured when this grabbing popup became active.
+     pub(crate) activated_generation: Cell<Option<u64>>,
+     /// Ensures focus is handed back to the owner at most once.
+@@ -135,11 +136,12 @@ pub(crate) struct AnchoredPopupState {
+ }
+ 
+ impl AnchoredPopupState {
+-    pub(crate) fn new(owner_hwnd: HWND, grab: bool) -> Self {
++    pub(crate) fn new(owner_hwnd: HWND, grab: bool, anchor_bounds: Bounds<Pixels>) -> Self {
+         Self {
+             owner_hwnd: Cell::new(owner_hwnd),
+             grab: Cell::new(grab),
+             hit_bounds: Cell::new(None),
++            anchor_bounds: Cell::new(anchor_bounds),
+             activated_generation: Cell::new(None),
+             focus_returned: Cell::new(false),
+         }

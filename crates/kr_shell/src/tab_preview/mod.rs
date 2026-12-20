@@ -24,7 +24,10 @@ use gpui::{
     px, size,
 };
 use kr_core::{
-    core::{geometry::Rect, ids::TabId},
+    core::{
+        geometry::{Point, Rect},
+        ids::TabId,
+    },
     model::layout::TabLayout,
     presentation::tab_preview::{
         measure_tab_preview, place_horizontal_tab_preview, place_tab_preview, present_tab_preview,
@@ -57,6 +60,9 @@ pub(crate) struct TabPreviewHost {
     pending_tab: Option<TabId>,
     pending_anchor: Rect,
     pending_pointer: bool,
+    suppressed_anchor: Rect,
+    opening: bool,
+    measured_height: Option<f32>,
     delay_serial: u64,
     delay_task: Option<Task<()>>,
     allow_close: Rc<Cell<bool>>,
@@ -91,6 +97,9 @@ impl TabPreviewHost {
             pending_tab: None,
             pending_anchor: Rect::default(),
             pending_pointer: false,
+            suppressed_anchor: Rect::default(),
+            opening: false,
+            measured_height: None,
             delay_serial: 0,
             delay_task: None,
             allow_close: Rc::new(Cell::new(false)),
@@ -125,6 +134,9 @@ impl TabPreviewHost {
             return;
         }
         if self.active_tab != Some(tab) && self.active_request != 0 {
+            if self.visible && self.pointer_preview {
+                self.last_exit = Some(Instant::now());
+            }
             self.dismiss(false, cx);
         }
         self.pending_tab = Some(tab);
@@ -170,6 +182,37 @@ impl TabPreviewHost {
         }
     }
 
+    pub(crate) const fn has_pointer_target(&self) -> bool {
+        self.pointer_preview || self.pending_tab.is_some() || self.suppressed_tab.is_some()
+    }
+
+    pub(crate) fn refresh_pointer(
+        &mut self,
+        point: Point,
+        owns_pointer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let outside = |rect: Rect| !owns_pointer || !rect.contains(point);
+        if let Some(tab) = self
+            .suppressed_tab
+            .filter(|_| outside(self.suppressed_anchor))
+        {
+            self.note_exit(tab, cx);
+        }
+        if self.pending_pointer
+            && outside(self.pending_anchor)
+            && let Some(tab) = self.pending_tab
+        {
+            self.note_exit(tab, cx);
+        }
+        if self.pointer_preview
+            && outside(self.active_anchor)
+            && let Some(tab) = self.active_tab
+        {
+            self.note_exit(tab, cx);
+        }
+    }
+
     /// Dismisses any open or pending hover card. When `suppress_reopen` is true
     /// (focus rule 7, e.g. menu or editor opening), the same stationary tab
     /// trigger will not reopen until [`Self::note_exit`] runs.
@@ -178,6 +221,11 @@ impl TabPreviewHost {
         self.delay_serial = self.delay_serial.wrapping_add(1);
         if suppress_reopen {
             self.suppressed_tab = self.active_tab.or(self.pending_tab);
+            self.suppressed_anchor = if self.active_tab.is_some() {
+                self.active_anchor
+            } else {
+                self.pending_anchor
+            };
         }
         self.pending_tab = None;
         let request = std::mem::take(&mut self.active_request);
@@ -205,10 +253,10 @@ impl TabPreviewHost {
         self.active_tab = None;
         self.pending_tab = None;
         self.visible = false;
+        self.allow_close.set(true);
         let Some(popup) = self.popup.take() else {
             return;
         };
-        self.allow_close.set(true);
         drop(popup.update(cx, |view, window, cx| {
             view.clear(cx);
             window.hide_anchored_popup();
@@ -316,6 +364,7 @@ impl TabPreviewHost {
             let matches = preview.is_some_and(|p| {
                 Some(p.tab) == self.active_tab && p.request_id == self.active_request
             });
+            let height = self.measured_height.unwrap_or(client.height);
             let area = if !anchor_visible {
                 Rect::default()
             } else if horizontal {
@@ -323,7 +372,7 @@ impl TabPreviewHost {
                     client,
                     layout.toolbar,
                     anchor,
-                    client.height,
+                    height,
                     store.window().right_to_left,
                 )
             } else {
@@ -331,7 +380,7 @@ impl TabPreviewHost {
                     client,
                     layout.sidebar,
                     anchor,
-                    client.height,
+                    height,
                     layout.sidebar_on_right,
                 )
             };
@@ -388,16 +437,24 @@ impl TabPreviewHost {
         let Some(session_entity) = self.session.upgrade() else {
             return;
         };
-        let parent_offset = {
-            let guard = session_entity.read(cx);
-            guard.parent_offset_in_frame(parent.window_id(), &guard.layout(), client)
-        };
-        // Conservative height estimate until the card wraps its text lines.
-        let estimated_height = (thumb_height + 120.0).clamp(1.0, area.height.max(1.0));
+        let parent_offset = self
+            .host
+            .popup_parent_origin(parent, cx)
+            .unwrap_or_else(|| {
+                let guard = session_entity.read(cx);
+                guard.parent_offset_in_frame(parent.window_id(), &guard.layout(), client)
+            });
+        let estimated_height = self
+            .measured_height
+            .unwrap_or(thumb_height + 120.0)
+            .clamp(1.0, area.height.max(1.0));
         let frame = if area.width > 0.0 {
-            let y = area
-                .y
-                .clamp(client.y, (client.bottom() - estimated_height).max(client.y));
+            let y = if session_entity.read(cx).layout().tabs == TabLayout::Vertical {
+                self.active_anchor.y
+            } else {
+                area.y
+            };
+            let y = y.clamp(client.y, (client.bottom() - estimated_height).max(client.y));
             Rect {
                 x: area.x,
                 y,
@@ -435,6 +492,11 @@ impl TabPreviewHost {
             self.visible = false;
         }
 
+        if self.opening {
+            return;
+        }
+        self.opening = true;
+        let request = self.active_request;
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 point(px(0.0), px(0.0)),
@@ -442,7 +504,7 @@ impl TabPreviewHost {
             ))),
             titlebar: None,
             focus: false,
-            show: true,
+            show: false,
             kind: WindowKind::AnchoredPopup(popup_options),
             is_movable: false,
             is_resizable: false,
@@ -453,30 +515,57 @@ impl TabPreviewHost {
         let session_clone = self.session.clone();
         let host = Rc::clone(&self.host);
         let allow_close = Rc::clone(&self.allow_close);
+        let teardown = Rc::clone(&self.allow_close);
+        let measure_target = cx.weak_entity();
         let opened = cx.open_window(options, move |window, cx| {
             host.configure_passive_popup(window);
             cx.new(|cx| {
-                TabPreviewView::new(
+                let mut view = TabPreviewView::new(
                     session_clone,
                     card_width,
                     thumb_height,
                     allow_close,
                     window,
                     cx,
-                )
+                );
+                view.on_measure(move |height, cx| {
+                    let _measured = measure_target.update(cx, |this, cx| {
+                        if this.measured_height != Some(height) && this.active_request != 0 {
+                            this.measured_height = Some(height);
+                            this.sync(cx);
+                        }
+                    });
+                });
+                view
             })
         });
         let weak_self = cx.weak_entity();
-        cx.spawn(async move |_, cx: &mut AsyncApp| match opened.await {
-            Ok(window) => {
-                drop(weak_self.update(cx, |this, _| {
-                    this.popup = Some(window);
-                    this.visible = true;
-                }));
+        cx.spawn(async move |_, cx: &mut AsyncApp| {
+            let result = opened.await;
+            if let Ok(window) = result
+                && (teardown.get() || weak_self.upgrade().is_none())
+            {
+                teardown.set(true);
+                let _closed = window.update(cx, |_, window, _| window.remove_window());
+                return;
             }
-            Err(error) => {
-                log::warn!("tab_preview: failed to open hover card window: {error:#}");
-            }
+            drop(weak_self.update(cx, |this, cx| {
+                this.opening = false;
+                match result {
+                    Ok(window) => {
+                        this.popup = Some(window);
+                        if this.active_request != 0 {
+                            this.sync(cx);
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!("tab_preview: failed to open hover card window: {error:#}");
+                        if this.active_request == request {
+                            this.dismiss(false, cx);
+                        }
+                    }
+                }
+            }));
         })
         .detach();
     }

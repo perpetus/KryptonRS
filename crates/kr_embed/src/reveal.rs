@@ -173,10 +173,11 @@ impl RevealController {
                 store.command_bar().open,
                 store.tab_switcher().open,
                 store.permissions().prompt().is_some(),
-                input.has_grabbing_popup(),
+                input.has_visible_grabbing_popup(),
                 input.pointer_down(),
                 input.composing(),
                 capture_owned,
+                input.download_drag_active(),
             ]
             .into_iter()
             .enumerate()
@@ -229,6 +230,8 @@ impl RevealController {
                 matches!(layout.tabs, TabLayout::Vertical),
             )
         };
+
+        ShellSession::refresh_tab_preview_pointer(session, hover_input.point, owns_pointer, cx);
 
         let (decision, saved_interaction) = {
             let mut tracker = self.tracker.borrow_mut();
@@ -323,7 +326,7 @@ impl RevealController {
     /// With `KR_UI_LOG=debug`, records what holds the toolbar reveal whenever
     /// the keep-open terms or the toolbar target change, never per move.
     /// Bits: size/move, SDK move, menu loop, menu, command bar, tab switcher,
-    /// permission prompt, popup, chrome press, IME, capture.
+    /// permission prompt, popup, chrome press, IME, capture, download drag.
     fn trace(&self, input: &RevealHoverInput, keep_open: u16, current: bool, next: bool) {
         if !log::log_enabled!(log::Level::Debug) {
             return;

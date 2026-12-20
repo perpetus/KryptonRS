@@ -36,6 +36,7 @@ pub(crate) struct PermissionPromptHost {
     active_request: u64,
     active_revision: u64,
     pending_serial: u64,
+    opening: Option<u64>,
     allow_close: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -61,6 +62,7 @@ impl PermissionPromptHost {
             active_request: 0,
             active_revision: u64::MAX,
             pending_serial: 0,
+            opening: None,
             allow_close: Rc::new(Cell::new(false)),
             _subscriptions: subscriptions,
         }
@@ -73,6 +75,7 @@ impl PermissionPromptHost {
     pub(crate) fn hide(&mut self, cx: &mut App) {
         self.pending_serial = self.pending_serial.wrapping_add(1);
         self.active_request = 0;
+        self.opening = None;
         let Some(popup) = self.popup else {
             self.visible = false;
             return;
@@ -83,25 +86,27 @@ impl PermissionPromptHost {
         self.visible = false;
         let host = Rc::clone(&self.host);
         let updated = popup.update(cx, |view, window, cx| {
-            view.prepare_hidden(cx);
+            view.prepare_hidden(window, cx);
             window.hide_anchored_popup();
             host.popup_visibility_changed(window, false);
         });
         if updated.is_err() {
             self.popup = None;
+            remove_late_popup(popup, Rc::clone(&self.host), cx);
         }
     }
 
     pub(crate) fn destroy(&mut self, cx: &mut App) {
         self.pending_serial = self.pending_serial.wrapping_add(1);
         self.active_request = 0;
+        self.opening = None;
         self.visible = false;
         let Some(popup) = self.popup.take() else {
             return;
         };
         self.allow_close.set(true);
         drop(popup.update(cx, |view, window, cx| {
-            view.prepare_hidden(cx);
+            view.prepare_hidden(window, cx);
             window.hide_anchored_popup();
             window.remove_window();
         }));
@@ -138,7 +143,10 @@ impl PermissionPromptHost {
             self.hide(cx);
             return;
         };
-        if self.visible && self.active_request == id && self.active_revision == revision {
+        if (self.visible || self.opening.is_some())
+            && self.active_request == id
+            && self.active_revision == revision
+        {
             return;
         }
         if self.visible && self.active_request != id {
@@ -213,8 +221,12 @@ impl PermissionPromptHost {
 
         if let Some(popup) = self.popup {
             let host = Rc::clone(&self.host);
+            let entering = !self.visible;
             let shown = popup.update(cx, |view, window, cx| {
                 view.sync_from_session(frame, window, cx);
+                if entering {
+                    view.prepare_shown(window, cx);
+                }
                 window.show_anchored_popup(&popup_options, window_size, true);
                 host.popup_visibility_changed(window, true);
             });
@@ -232,48 +244,99 @@ impl PermissionPromptHost {
                 window_size,
             ))),
             titlebar: None,
-            focus: true,
-            show: true,
-            kind: WindowKind::AnchoredPopup(popup_options),
+            focus: false,
+            show: false,
+            kind: WindowKind::AnchoredPopup(popup_options.clone()),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
             window_background: WindowBackgroundAppearance::Transparent,
+            // The menu backdrop takes the bottom composition slot.
+            topmost_direct_composition: true,
             ..WindowOptions::default()
         };
         let session_clone = self.session.clone();
         let browser = Rc::clone(&self.browser);
         let host = Rc::clone(&self.host);
+        let view_host = Rc::clone(&host);
         let allow_close = Rc::clone(&self.allow_close);
+        self.opening = Some(serial);
         let opened = cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| {
+            cx.new(|cx| {
                 PermissionPromptView::new(
                     session_clone,
                     browser,
-                    Rc::clone(&host),
+                    view_host,
                     frame,
                     allow_close,
                     window,
                     cx,
                 )
-            });
-            host.popup_visibility_changed(window, true);
-            view
+            })
         });
         let weak_self = cx.weak_entity();
-        cx.spawn(async move |_, cx: &mut AsyncApp| match opened.await {
-            Ok(window) => {
-                drop(weak_self.update(cx, |this, _| {
-                    this.popup = Some(window);
-                    this.visible = true;
-                }));
-            }
-            Err(error) => {
-                log::warn!("permission_prompt: failed to open popup window: {error:#}");
-            }
+        cx.spawn(async move |_, cx: &mut AsyncApp| {
+            let opened = opened.await;
+            cx.update(|cx| {
+                let shown = weak_self
+                    .update(cx, |this, cx| {
+                        if this.opening != Some(serial) || this.pending_serial != serial {
+                            return false;
+                        }
+                        this.opening = None;
+                        let Ok(popup) = &opened else {
+                            if let Err(error) = &opened {
+                                log::warn!("permission_prompt: failed to open window: {error:#}");
+                            }
+                            return false;
+                        };
+                        if !this.session.upgrade().is_some_and(|session| {
+                            let session = session.read(cx);
+                            session.presented()
+                                && session
+                                    .store()
+                                    .permissions()
+                                    .prompt()
+                                    .is_some_and(|prompt| prompt.id == request_id)
+                        }) {
+                            return false;
+                        }
+                        if popup
+                            .update(cx, |view, window, cx| {
+                                view.prepare_shown(window, cx);
+                                window.show_anchored_popup(&popup_options, window_size, true);
+                                host.popup_visibility_changed(window, true);
+                            })
+                            .is_err()
+                        {
+                            return false;
+                        }
+                        this.popup = Some(*popup);
+                        this.visible = true;
+                        true
+                    })
+                    .unwrap_or(false);
+                if !shown && let Ok(popup) = opened {
+                    remove_late_popup(popup, host, cx);
+                }
+            });
         })
         .detach();
     }
+}
+
+fn remove_late_popup(
+    popup: WindowHandle<PermissionPromptView>,
+    host: Rc<dyn ShellHost>,
+    cx: &mut App,
+) {
+    cx.defer(move |cx| {
+        drop(cx.update_window(popup.into(), |_, window, _| {
+            window.hide_anchored_popup();
+            host.popup_visibility_changed(window, false);
+            window.remove_window();
+        }));
+    });
 }
 
 fn estimate_prompt_size(

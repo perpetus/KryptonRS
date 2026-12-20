@@ -105,11 +105,11 @@ impl SettingsCard {
 }
 
 impl RenderOnce for SettingsCard {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let border = self.border;
         let mut container = div()
             .w_full()
-            .rounded(SETTINGS.card_radius)
+            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
             .border(SETTINGS.border_width)
             .border_color(border)
             .bg(self.surface)
@@ -371,7 +371,7 @@ impl RenderOnce for SettingsExpander {
 
         let mut container = div()
             .w_full()
-            .rounded(SETTINGS.card_radius)
+            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
             .border(SETTINGS.border_width)
             .border_color(border)
             .bg(self.surface)

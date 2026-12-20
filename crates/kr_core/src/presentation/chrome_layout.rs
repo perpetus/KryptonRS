@@ -156,14 +156,12 @@ enum ActionPriority {
     SiteSetting,
     Page,
     Other,
-    Hidden,
 }
 
-fn priority(kind: ActionKind, single_sidebar: bool) -> ActionPriority {
+fn priority(kind: ActionKind) -> ActionPriority {
     match kind {
         ActionKind::SiteTools => ActionPriority::SiteTools,
         ActionKind::Translate => ActionPriority::Translate,
-        ActionKind::ZoomReset if single_sidebar => ActionPriority::Hidden,
         ActionKind::ZoomReset => ActionPriority::ZoomReset,
         ActionKind::CopyLink | ActionKind::SiteSetting => ActionPriority::SiteSetting,
         ActionKind::Page => ActionPriority::Page,
@@ -176,19 +174,17 @@ fn priority(kind: ActionKind, single_sidebar: bool) -> ActionPriority {
 
 /// Mark address actions in priority order, preserving their original order
 /// within each priority. The caller supplies reusable output storage.
-pub fn place_address_actions(
-    kinds: &[ActionKind],
-    capacity: usize,
-    visible: &mut [bool],
-    single_sidebar: bool,
-) {
+pub fn place_address_actions(kinds: &[ActionKind], capacity: usize, visible: &mut [bool]) {
     visible.fill(false);
     let mandatory = kinds
         .iter()
         .filter(|&&kind| {
             matches!(
                 kind,
-                ActionKind::SiteTools | ActionKind::CopyLink | ActionKind::Translate
+                ActionKind::SiteTools
+                    | ActionKind::CopyLink
+                    | ActionKind::Translate
+                    | ActionKind::ZoomReset
             )
         })
         .count();
@@ -205,7 +201,7 @@ pub fn place_address_actions(
             return;
         }
         for (&kind, slot) in kinds.iter().zip(visible.iter_mut()) {
-            if priority(kind, single_sidebar) == rank {
+            if priority(kind) == rank {
                 *slot = true;
                 remaining -= 1;
                 if remaining == 0 {

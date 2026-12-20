@@ -232,15 +232,19 @@ mod target_impl {
                     };
 
                     if let Err(err) = apply_brush_on_own_compositor(&mut state, sys_brush) {
+                        // A target failure belongs to this popup's window (for
+                        // example a composition slot already taken), so only
+                        // this surface falls back to its solid fill.
                         state.failed = true;
                         state.release_host();
                         drop(state);
-                        runtime::trip_session_fallback_solid(&format!(
-                            "SpriteBackdropTarget::SetSystemBackdrop -> {} failed with HRESULT 0x{:08x} ({})",
+                        log::error!(
+                            "winappsdk: SpriteBackdropTarget::SetSystemBackdrop -> {} failed with HRESULT 0x{:08x} ({}); this popup falls back to Solid",
                             err.step,
                             err.error.code().0.cast_unsigned(),
                             err.error
-                        ));
+                        );
+                        crate::system_theme::notify_backdrop_state_changed();
                         return;
                     }
 
@@ -336,6 +340,20 @@ pub(crate) struct BackdropSurfaceHandle {
 }
 
 impl BackdropSurfaceHandle {
+    pub(super) fn motion_target(&self) -> Option<super::backdrop_motion::Target> {
+        let inner = self.inner.borrow();
+        let state = inner
+            .target_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let host = state.host.as_ref()?;
+        state.brush_applied.then(|| super::backdrop_motion::Target {
+            visual: host.visual.clone(),
+            origin: state.visual_offset_px,
+            dpi: state.scale_factor,
+        })
+    }
+
     pub(crate) fn is_backdrop_active(&self) -> bool {
         self.inner.borrow().is_backdrop_active()
     }

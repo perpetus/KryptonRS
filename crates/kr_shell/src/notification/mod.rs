@@ -20,11 +20,25 @@ use kr_core::{
     core::geometry::Rect,
     layout::popup_layout::{PopupExtent, place_notification},
 };
+use kr_ui::ActiveTheme as _;
 use kr_ui::tokens::chrome::NOTIFICATION;
 
 use crate::{DirtySignal, ShellHost, ShellSession};
 
 use self::view::NotificationView;
+
+struct PageLink {
+    title: std::sync::Arc<str>,
+    url: String,
+}
+
+type ShareAction = Rc<dyn Fn(&mut App)>;
+
+struct Toast {
+    text: String,
+    page_link: Option<PageLink>,
+    copied: bool,
+}
 
 /// Coordinates lazy creation, placement, fade-in, and timed auto-hide for the
 /// transient notification toast of one [`ShellSession`].
@@ -104,14 +118,38 @@ impl NotificationHost {
             let guard = session_entity.read(cx);
             (
                 guard.presented(),
-                guard
-                    .notification()
-                    .map(|(serial, text)| (serial, text.to_owned())),
+                guard.notification().map(|(serial, text)| {
+                    let tabs = guard.store().tabs();
+                    // The v2 callback has only its localized message.
+                    let copied = text == kr_i18n::t!("notification-copy-confirmation").as_ref();
+                    let page_link = copied
+                        .then(|| {
+                            let tab = tabs.active().and_then(|id| tabs.find(id))?;
+                            if !kr_core::model::url_drop::is_dropped_web_url(&tab.url)
+                                || !self.host.can_share_page()
+                            {
+                                return None;
+                            }
+                            Some(PageLink {
+                                title: tab.title.clone(),
+                                url: tab.url.clone(),
+                            })
+                        })
+                        .flatten();
+                    (
+                        serial,
+                        Toast {
+                            text: text.to_owned(),
+                            page_link,
+                            copied,
+                        },
+                    )
+                }),
                 guard.window_state().client,
                 guard.layout().sidebar_on_right,
             )
         };
-        let Some((serial, text)) = notification.filter(|_| presented && !client.is_empty()) else {
+        let Some((serial, toast)) = notification.filter(|_| presented && !client.is_empty()) else {
             self.hide(cx);
             return;
         };
@@ -124,7 +162,7 @@ impl NotificationHost {
         self.host.with_popup_anchor(
             Box::new(move |parent, cx| {
                 drop(weak_host.update(cx, |this, cx| {
-                    this.show_for_parent(parent, serial, text, client, sidebar_on_right, cx);
+                    this.show_for_parent(parent, serial, toast, client, sidebar_on_right, cx);
                 }));
             }),
             cx,
@@ -135,7 +173,7 @@ impl NotificationHost {
         &mut self,
         parent: AnyWindowHandle,
         serial: u64,
-        text: String,
+        toast: Toast,
         client: Rect,
         sidebar_on_right: bool,
         cx: &mut Context<Self>,
@@ -159,7 +197,20 @@ impl NotificationHost {
         }
 
         let width_limit = (client.width - 2.0 * f32::from(NOTIFICATION.margin)).max(0.0);
-        let estimated_width = measure_toast_width(&text, width_limit);
+        let interactive = toast.page_link.is_some();
+        let action_width = if interactive {
+            f32::from(NOTIFICATION.share_width)
+        } else {
+            0.0
+        };
+        let icon_width = if toast.copied {
+            f32::from(cx.theme().spacing.icon_size + NOTIFICATION.label_margin)
+        } else {
+            0.0
+        };
+        let extras = action_width + icon_width;
+        let estimated_width =
+            measure_toast_width(&toast.text, (width_limit - extras).max(0.0)) + extras;
         let desired = PopupExtent {
             width: estimated_width,
             height: f32::from(NOTIFICATION.height),
@@ -182,10 +233,33 @@ impl NotificationHost {
             offset: point(px(0.0), px(0.0)),
             grab: false,
         };
+        let weak = cx.weak_entity();
+        let action: Option<ShareAction> = toast.page_link.map(|page| {
+            let run: ShareAction = Rc::new(move |cx| {
+                drop(weak.update(cx, |this, cx| {
+                    if this.active_serial == serial && this.visible {
+                        let host = Rc::clone(&this.host);
+                        this.hide(cx);
+                        let title = page.title.clone();
+                        let url = page.url.clone();
+                        cx.defer(move |_| host.share_page(&url, &title));
+                    }
+                }));
+            });
+            run
+        });
 
         if let Some(popup) = self.popup {
+            let host = Rc::clone(&self.host);
             let shown = popup.update(cx, |view, window, cx| {
-                view.set_content(text.clone(), gradient, window, cx);
+                host.configure_notification_popup(window, interactive);
+                view.set_content(
+                    toast.text.clone(),
+                    gradient,
+                    action.clone(),
+                    toast.copied,
+                    cx,
+                );
                 window.show_anchored_popup(&popup_options, window_size, false);
             });
             if shown.is_ok() {
@@ -215,8 +289,18 @@ impl NotificationHost {
         let host = Rc::clone(&self.host);
         let allow_close = Rc::clone(&self.allow_close);
         let opened = cx.open_window(options, move |window, cx| {
-            host.configure_passive_popup(window);
-            cx.new(|cx| NotificationView::new(text, gradient, allow_close, window, cx))
+            host.configure_notification_popup(window, interactive);
+            cx.new(|cx| {
+                NotificationView::new(
+                    toast.text,
+                    gradient,
+                    action,
+                    toast.copied,
+                    allow_close,
+                    window,
+                    cx,
+                )
+            })
         });
         let weak_self = cx.weak_entity();
         cx.spawn(async move |_, cx: &mut AsyncApp| match opened.await {

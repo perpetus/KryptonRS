@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 00:56:19 +0530
-Subject: [PATCH 09/20] gpui: add non-panicking ApplicationHandle::try_update
+Subject: [PATCH 09/33] gpui: add non-panicking ApplicationHandle::try_update
 
 ---
  crates/gpui/src/app.rs | 7 +++++++

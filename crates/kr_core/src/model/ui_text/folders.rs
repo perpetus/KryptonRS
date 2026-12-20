@@ -10,6 +10,8 @@ pub enum FoldersText {
     MoveFolderToRoot,
     SaveFolder,
     FolderIcon,
+    /// Opens the picker for the folder row icon.
+    ChangeIcon,
     MoveFolderWorkspace,
     LiveFolderSettings,
     RefreshLiveFolder,
@@ -57,6 +59,7 @@ impl FoldersText {
             Self::MoveFolderToRoot => "folders-move-folder-to-root",
             Self::SaveFolder => "folders-save-folder",
             Self::FolderIcon => "folders-folder-icon",
+            Self::ChangeIcon => "folders-change-icon",
             Self::MoveFolderWorkspace => "folders-move-folder-workspace",
             Self::LiveFolderSettings => "folders-live-folder-settings",
             Self::RefreshLiveFolder => "folders-refresh-live-folder",

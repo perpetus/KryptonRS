@@ -142,6 +142,7 @@ pub const fn folder_menu_icon(label: FolderMenuLabel) -> Option<MenuIcon> {
             | Text::LiveFolderMenu
             | Text::MoveFolderMenu,
         ) => "folder",
+        FolderMenuLabel::Folder(Text::ChangeIcon) => "image",
         FolderMenuLabel::Folder(Text::RefreshLiveFolder) => "reload",
         FolderMenuLabel::Folder(Text::RestoreLiveItems) => "close",
         FolderMenuLabel::Folder(Text::MoveFolderWorkspace) => "apps",

@@ -13,7 +13,7 @@ use windows::Win32::{
     Foundation::HWND,
     UI::{
         Input::KeyboardAndMouse::{GetCapture, GetFocus},
-        WindowsAndMessaging::{GetForegroundWindow, IsChild, IsWindowVisible},
+        WindowsAndMessaging::{GW_OWNER, GetForegroundWindow, GetWindow, IsChild, IsWindowVisible},
     },
 };
 
@@ -61,12 +61,17 @@ impl InputState {
     }
 
     fn can_begin_download_drag(&self, source: HWND) -> bool {
-        let Some(source_surface) = route(source)
-            .filter(|routed| routed.owner.id == self.id)
-            .and_then(|routed| routed.surface)
-        else {
+        let Some(source_route) = route(source).filter(|routed| routed.owner.id == self.id) else {
             return false;
         };
+        // The non-activating download shelf is an owned popup and does
+        // not register as a grabbing input surface.
+        if source_route.surface.is_none()
+            // SAFETY: Source is a live GPUI HWND supplied by the shelf.
+            && unsafe { GetWindow(source, GW_OWNER) }.is_err()
+        {
+            return false;
+        }
         if !self.presented.get()
             || !self.active.get()
             || self.download_drag.borrow().is_some()
@@ -75,7 +80,7 @@ impl InputState {
         {
             return false;
         }
-        let source_grabs = usize::from(source_surface == SurfaceKind::GrabbingPopup);
+        let source_grabs = usize::from(source_route.surface == Some(SurfaceKind::GrabbingPopup));
         if self.grabbing_popups.get() > source_grabs
             || self.snapshot.borrow().as_ref().is_some_and(|snapshot| {
                 let snapshot = snapshot.borrow();

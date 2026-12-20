@@ -4,20 +4,23 @@
 
 #![expect(
     unsafe_code,
-    reason = "strips maximize/minimize styles, centers Settings on owner monitor, and hands activation back before hide"
+    reason = "strips maximize/minimize styles, centers Settings on owner monitor, hands activation back before hide, and reads the outside press that deactivated it"
 )]
 
 use std::mem::size_of;
 
 use kr_core::{core::geometry::Rect, presentation::settings::geometry::settings_window_bounds};
 use windows::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
+    UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+    },
     UI::WindowsAndMessaging::{
-        GA_ROOT, GWL_STYLE, GetAncestor, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-        SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_MAXIMIZEBOX,
-        WS_MINIMIZEBOX,
+        GA_ROOT, GW_OWNER, GWL_STYLE, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindow,
+        GetWindowLongPtrW, GetWindowRect, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WindowFromPoint,
     },
 };
 
@@ -115,4 +118,44 @@ pub(super) fn hand_back_before_hide(hwnd: HWND, frame: HWND) {
     }
     // SAFETY: Hides Settings after any foreground hand-back above.
     let _was_visible = unsafe { ShowWindow(hwnd, SW_HIDE) };
+}
+
+/// Whether a pointer button is held over a window that is neither Settings
+/// nor owned by it, such as its dropdown popups (`settings_window.cpp:248-263,
+/// 385-389`). Only such a press light-dismisses Settings.
+pub(super) fn outside_press(settings: HWND) -> bool {
+    let pressed = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+        .into_iter()
+        // SAFETY: Reads the asynchronous button state on the UI thread.
+        .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0);
+    if !pressed {
+        return false;
+    }
+    let mut cursor = POINT::default();
+    // SAFETY: Writes the cursor position into a valid local.
+    if unsafe { GetCursorPos(&raw mut cursor) }.is_err() {
+        return false;
+    }
+    // SAFETY: Hit-tests the screen point; returns null when nothing is there.
+    let target = unsafe { WindowFromPoint(cursor) };
+    !target.0.is_null() && !owned_by(target, settings)
+}
+
+/// Walks `target`'s root window and owner chain looking for `settings`.
+fn owned_by(target: HWND, settings: HWND) -> bool {
+    // SAFETY: Queries the top-level ancestor of a live window handle.
+    let root = unsafe { GetAncestor(target, GA_ROOT) };
+    let mut current = if root.0.is_null() { target } else { root };
+    // Owner chains are short; the bound only guards against a cycle.
+    for _ in 0..16 {
+        if current == settings {
+            return true;
+        }
+        // SAFETY: Reads the owner of a live top-level window.
+        match unsafe { GetWindow(current, GW_OWNER) } {
+            Ok(owner) if !owner.0.is_null() => current = owner,
+            _ => return false,
+        }
+    }
+    false
 }

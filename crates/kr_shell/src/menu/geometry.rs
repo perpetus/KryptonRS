@@ -23,6 +23,7 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, PopupShadowDepth, PopupShadowInsets, Theme,
+    layout_rounding::round_layout,
     tokens::menus::{
         APP_MENU, CONTEXT_MENU, MENU, MENU_LINE_HEIGHT, SITE_DATA_MENU, SITE_INFO_MENU_WIDTH,
         SUBMENU_OVERLAP_DIP, TRANSLATION,
@@ -32,11 +33,10 @@ use kr_ui::{
 use crate::chrome::popup_backdrop::PopupBackdropRectPx;
 
 const FLYOUT_THEME_MAX_HEIGHT_DIP: f32 = 758.0;
-const MENU_MIN_WIDTH_DIP: f32 = 180.0;
-const MENU_MAX_WIDTH_DIP: f32 = 380.0;
+const MENU_MIN_WIDTH_DIP: f32 = 96.0;
+// WinUI's FlyoutThemeMaxWidth. Page commands have their own explicit cap.
+const MENU_MAX_WIDTH_DIP: f32 = 456.0;
 const MENU_MIN_HEIGHT_DIP: f32 = 40.0;
-const APP_MENU_MIN_WIDTH_DIP: f32 = 240.0;
-const APP_MENU_MAX_WIDTH_DIP: f32 = 340.0;
 const MENU_SHADOW_DEPTH: PopupShadowDepth = PopupShadowDepth::Medium { tier: 0 };
 
 /// Returns whether `folder_id` can host one more nested subfolder level.
@@ -77,6 +77,8 @@ pub(crate) enum FolderMenuLevel {
     #[default]
     Root,
     Live,
+    LiveInterval,
+    LiveFilter,
     Move,
     MoveWorkspaces,
 }
@@ -155,10 +157,19 @@ impl MenuGeometry {
             };
 
         let resolved_radius = f32::from(theme.resolve_radius(px(corner_radius_dip)));
-        let max_card_h = available_menu_max_height_dip(shadow_insets, window, cx);
-        let card_width_dip = raw_w.ceil();
-        let card_height_dip = natural_h.min(max_card_h).max(MENU_MIN_HEIGHT_DIP);
-        let scrolling = natural_h > max_card_h + 0.5;
+        let panel = matches!(model, MenuModel::Browser { tree, .. } if tree.panel);
+        let max_card_h = available_menu_max_height_dip(shadow_insets, panel, window, cx);
+        let max_card_w = window.display(cx).map_or(raw_w, |display| {
+            (f32::from(display.visible_bounds().size.width)
+                - f32::from(shadow_insets.horizontal_dip()))
+            .max(1.0)
+        });
+        let card_width_dip = raw_w.ceil().min(max_card_w.floor().max(1.0));
+        // Reserve the physical pixel that contains the final fraction of a row.
+        let natural_px = (natural_h.max(MENU_MIN_HEIGHT_DIP) * scale).ceil();
+        let max_px = (max_card_h * scale).floor().max(1.0);
+        let card_height_dip = natural_px.min(max_px) / scale;
+        let scrolling = natural_px > max_px;
 
         let window_width_dip = card_width_dip + f32::from(shadow_insets.horizontal_dip());
         let window_height_dip = card_height_dip + f32::from(shadow_insets.vertical_dip());
@@ -357,14 +368,27 @@ impl MenuGeometry {
     }
 }
 
-fn available_menu_max_height_dip(insets: PopupShadowInsets, window: &Window, cx: &App) -> f32 {
-    let monitor_cap = window
-        .display(cx)
-        .map_or(FLYOUT_THEME_MAX_HEIGHT_DIP, |display| {
-            let work_h = f32::from(display.visible_bounds().size.height);
-            let vertical_shadow = f32::from(insets.vertical_dip());
-            (work_h - vertical_shadow).max(MENU_MIN_HEIGHT_DIP)
-        });
+/// Flyouts keep WinUI's `FlyoutThemeMaxHeight`. Panels have no such cap: they
+/// fill the monitor work area inside the window margin
+/// (`AppMenuPresenter::Reposition`, `PopupViewport(DisplayWorkArea(..))`) and
+/// scroll only beyond it.
+fn available_menu_max_height_dip(
+    insets: PopupShadowInsets,
+    panel: bool,
+    window: &Window,
+    cx: &App,
+) -> f32 {
+    let Some(display) = window.display(cx) else {
+        return FLYOUT_THEME_MAX_HEIGHT_DIP;
+    };
+    let work_h = f32::from(display.visible_bounds().size.height);
+    let monitor_cap = (work_h - f32::from(insets.vertical_dip())).max(MENU_MIN_HEIGHT_DIP);
+    if panel {
+        let margin = f32::from(cx.theme().spacing.window_margin).min(work_h / 2.0);
+        return monitor_cap
+            .min(work_h - 2.0 * margin)
+            .max(MENU_MIN_HEIGHT_DIP);
+    }
     FLYOUT_THEME_MAX_HEIGHT_DIP.min(monitor_cap)
 }
 
@@ -414,11 +438,14 @@ fn measure_browser_menu(
     } else {
         f32::from(MENU.radius)
     };
-    let border_thickness_dip = if tiled {
-        f32::from(SITE_DATA_MENU.border_width)
-    } else {
-        f32::from(MENU.border_width)
-    };
+    let border_thickness_dip = f32::from(round_layout(
+        if tiled {
+            SITE_DATA_MENU.border_width
+        } else {
+            MENU.border_width
+        },
+        window,
+    ));
 
     if tree.panel {
         return measure_panel_menu(
@@ -445,6 +472,10 @@ fn measure_browser_menu(
         family: theme.typography.family.clone(),
         weight: FontWeight::NORMAL,
         ..Font::default()
+    };
+    let shortcut_font = Font {
+        family: theme.typography.shortcut_family.clone(),
+        ..font.clone()
     };
 
     let has_page_header = level == 0 && tree.page_context;
@@ -505,13 +536,11 @@ fn measure_browser_menu(
     };
 
     let mut max_row_w = 0.0_f32;
-    let row_h = f32::from(metrics.row_min_height).max(
-        f32::from(font_size) * MENU_LINE_HEIGHT
-            + f32::from(metrics.row_padding_top + metrics.row_padding_bottom),
-    ) + 2.0 * f32::from(metrics.row_margin_block);
-    let sep_h = 1.0 + 2.0 * f32::from(metrics.separator_padding_block);
+    let row_h = f32::from(metrics.row_height(font_size) + 2.0 * metrics.row_margin_block);
+    let sep_h =
+        f32::from(round_layout(px(1.0), window)) + 2.0 * f32::from(metrics.separator_padding_block);
     let section_h =
-        f32::from(theme.scale_font(theme.typography.size_small)) * MENU_LINE_HEIGHT + 8.0;
+        (f32::from(theme.scale_font(theme.typography.size_small)) * MENU_LINE_HEIGHT).round() + 8.0;
 
     let mut body_h = 0.0_f32;
     if submenu_header {
@@ -521,14 +550,13 @@ fn measure_browser_menu(
     if let Some(cells) = &page_cells {
         let cell_count = cells.iter().flatten().count();
         if cell_count > 0 {
-            let cells_w = (cell_count as f32) * f32::from(CONTEXT_MENU.command_cell_min_width)
-                + (cell_count.saturating_sub(1) as f32)
-                    * f32::from(CONTEXT_MENU.command_divider_width)
-                + 2.0 * f32::from(CONTEXT_MENU.command_inset_inline);
+            // Dividers overlay the cells; only the line below and its block
+            // gap add height (`PageMenuHeader`).
+            let cells_w = (cell_count as f32) * f32::from(CONTEXT_MENU.command_cell_min_width);
             max_row_w = max_row_w.max(cells_w.min(f32::from(CONTEXT_MENU.command_max_width)));
             body_h += f32::from(CONTEXT_MENU.command_cell_min_height)
-                + 2.0 * f32::from(CONTEXT_MENU.command_inset_block)
-                + sep_h;
+                + f32::from(round_layout(CONTEXT_MENU.command_divider_width, window))
+                + f32::from(CONTEXT_MENU.command_inset_block);
         }
     }
 
@@ -557,7 +585,7 @@ fn measure_browser_menu(
                     0.0
                 } else {
                     f32::from(CONTEXT_MENU.shortcut_leading_gap)
-                        + measure_text_width(&item.accelerator, &font, font_size, window)
+                        + measure_text_width(&item.accelerator, &shortcut_font, font_size, window)
                         + f32::from(CONTEXT_MENU.shortcut_trailing_gap)
                 };
                 max_row_w = max_row_w.max(row_inline_pad + icon_w + label_w + accel_w + trailing_w);
@@ -662,8 +690,9 @@ fn measure_panel_menu(
 
     let small_size = theme.scale_font(theme.typography.size_small);
     let title_size = theme.scale_font(theme.typography.size);
-    let small_line_h = f32::from(small_size) * MENU_LINE_HEIGHT;
-    let title_line_h = f32::from(title_size) * MENU_LINE_HEIGHT;
+    // GPUI's TextStyle::line_height_in_pixels rounds each line before layout.
+    let small_line_h = (f32::from(small_size) * MENU_LINE_HEIGHT).round();
+    let title_line_h = (f32::from(title_size) * MENU_LINE_HEIGHT).round();
     let font = Font {
         family: theme.typography.family.clone(),
         weight: FontWeight::NORMAL,
@@ -695,8 +724,8 @@ fn measure_panel_menu(
     };
     let border_slot = 2.0_f32;
     let outline_border_slot = 2.0 * f32::from(TRANSLATION.border_width);
-    let sep_h =
-        f32::from(APP_MENU.separator_width) + 2.0 * f32::from(APP_MENU.separator_margin_block);
+    let hairline = f32::from(round_layout(APP_MENU.separator_width, window));
+    let sep_h = hairline + 2.0 * f32::from(APP_MENU.separator_margin_block);
     let tile_h = f32::from(SITE_DATA_MENU.tile_height);
     let tile_gap = f32::from(SITE_DATA_MENU.gap);
     let section_gap = f32::from(SITE_DATA_MENU.section_gap);
@@ -734,13 +763,26 @@ fn measure_panel_menu(
                         let ctrl_w = if item.label.is_empty() {
                             (count as f32) * f32::from(SITE_DATA_MENU.tile_width)
                         } else {
+                            let trailing = if panel_app && count == 4 {
+                                f32::from(APP_MENU.zoom_fullscreen_gap)
+                                    + 2.0
+                                        * f32::from(
+                                            APP_MENU.zoom_reset_padding_inline
+                                                - APP_MENU.control_padding_inline,
+                                        )
+                            } else {
+                                0.0
+                            };
                             label_w
                                 + 2.0 * row_pad_in
                                 + 2.0 * row_margin_in
                                 + icon_size
                                 + icon_gap
                                 + (count as f32)
-                                    * (icon_size + 2.0 * f32::from(APP_MENU.control_padding_inline))
+                                    * (border_slot
+                                        + icon_size
+                                        + 2.0 * f32::from(APP_MENU.control_padding_inline))
+                                + trailing
                         };
                         max_w = max_w.max(ctrl_w);
                     }
@@ -783,8 +825,7 @@ fn measure_panel_menu(
                 }
             }
         }
-        (max_w + 2.0 * container_pad + 2.0 * border_thickness_dip)
-            .clamp(APP_MENU_MIN_WIDTH_DIP, APP_MENU_MAX_WIDTH_DIP)
+        max_w + 2.0 * container_pad + 2.0 * border_thickness_dip
     };
 
     let inner_w = (card_w - 2.0 * container_pad - 2.0 * border_thickness_dip).max(40.0);
@@ -851,8 +892,15 @@ fn measure_panel_menu(
                             .first()
                             .is_some_and(|first| first.kind == MenuItemType::Check);
                     if has_toggle {
-                        let text_w =
-                            (inner_w - 2.0 * row_margin_in - status_icon_size - icon_gap).max(40.0);
+                        let checked = controls.first().is_some_and(|control| control.checked);
+                        let trailing = if checked { icon_size + icon_gap } else { 0.0 };
+                        let text_w = (inner_w
+                            - 2.0 * row_margin_in
+                            - border_slot
+                            - status_icon_size
+                            - icon_gap
+                            - trailing)
+                            .max(1.0);
                         let label_h = if panel_app {
                             small_line_h
                         } else {
@@ -929,7 +977,7 @@ fn measure_panel_menu(
                     body_h += if translation {
                         section_gap + tile_h
                     } else {
-                        section_gap + f32::from(APP_MENU.separator_width) + tile_gap + tile_h
+                        section_gap + hairline + tile_gap + tile_h
                     };
                 }
             }
@@ -1035,7 +1083,7 @@ fn measure_panel_menu(
                     - if icon_col > 0.0 { col_gap } else { 0.0 }
                     - accel_w
                     - trailing_w)
-                    .max(40.0);
+                    .max(1.0);
 
                 let label_h = if panel_app {
                     small_line_h
@@ -1105,16 +1153,14 @@ fn measure_folder_menu(
         ..Font::default()
     };
     let pad = f32::from(MENU.padding);
-    let border = f32::from(MENU.border_width);
+    let border = f32::from(round_layout(MENU.border_width, window));
     let row_inline_pad =
         2.0 * f32::from(metrics.row_padding_inline) + 2.0 * f32::from(metrics.row_margin_inline);
     let icon_w = f32::from(metrics.icon_size) + f32::from(metrics.icon_gap);
     let trailing_w = f32::from(metrics.icon_size) + f32::from(CONTEXT_MENU.submenu_arrow_gap);
-    let row_h = f32::from(metrics.row_min_height).max(
-        f32::from(font_size) * MENU_LINE_HEIGHT
-            + f32::from(metrics.row_padding_top + metrics.row_padding_bottom),
-    ) + 2.0 * f32::from(metrics.row_margin_block);
-    let sep_h = 1.0 + 2.0 * f32::from(metrics.separator_padding_block);
+    let row_h = f32::from(metrics.row_height(font_size) + 2.0 * metrics.row_margin_block);
+    let sep_h =
+        f32::from(round_layout(px(1.0), window)) + 2.0 * f32::from(metrics.separator_padding_block);
 
     let items = present_folder_menu(folder, can_add_child);
     let mut rows_count = 0_usize;
@@ -1139,14 +1185,22 @@ fn measure_folder_menu(
                 }
                 rows_count += 1;
                 measure_label(kr_i18n::text(item.label.fluent_id()).as_ref());
+                if item.command == kr_core::model::folder::FolderCommandKind::Rename {
+                    rows_count += 1;
+                    measure_label(t!("folders-change-icon").as_ref());
+                }
             }
             // Submenu triggers: Live Folder + Move
             rows_count += 2;
             measure_label(t!("folders-live-folder-menu").as_ref());
             measure_label(t!("folders-move-folder-menu").as_ref());
         }
-        FolderMenuLevel::Live => {
-            for item in &items {
+        FolderMenuLevel::Live | FolderMenuLevel::LiveInterval | FolderMenuLevel::LiveFilter => {
+            for row in super::live_options::live_menu_rows(folder, level) {
+                rows_count += 1;
+                measure_label(row.label.as_ref());
+            }
+            for item in items.iter().filter(|_| level == FolderMenuLevel::Live) {
                 if item.section
                     != kr_core::presentation::menus::folder_menu::FolderMenuSection::Live
                 {

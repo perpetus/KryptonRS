@@ -1,35 +1,26 @@
 //! Windows 11-style dropdown [`ComboBox`] control matching
 //! `SettingsStyle::Dropdown` (`settings_style.hpp:47-59`).
 //!
-//! Renders its popup menu inside the owning window's overlay layer (never as a
-//! separate OS popup HWND), so hiding a top-level window like Settings never
-//! leaves a stale popup alive in global popup scans or steals activation on
-//! hide (AGENTS.md "Hidden windows and stale popups").
+//! The dropdown is an owned popup, anchored to the measured faceplate.
 
-use std::rc::Rc;
+pub mod popup;
+
+use std::{cell::Cell, rc::Rc};
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, App, ClickEvent, ElementId, FocusHandle, IntoElement,
-    KeyDownEvent, Pixels, RenderOnce, Rgba, Role, SharedString, Window, div, px,
+    App, ClickEvent, ElementId, FocusHandle, IntoElement, KeyDownEvent, Pixels, RenderOnce, Rgba,
+    Role, SharedString, Window, canvas, div, px,
 };
 
 use crate::ActiveTheme as _;
 use crate::icon::{IconRole, IconView};
-use crate::tokens::motion::curves;
 use crate::tokens::settings::SETTINGS;
 
 type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 type ToggleOpenHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 const CHEVRON_SIZE: Pixels = px(12.0);
-const ITEM_HEIGHT: Pixels = px(32.0);
-const ITEM_PADDING_X: Pixels = px(10.0);
-const POPUP_GAP: Pixels = px(4.0);
-const POPUP_PADDING_Y: Pixels = px(4.0);
-const ACCENT_BAR_W: Pixels = px(3.0);
-const ACCENT_BAR_H: Pixels = px(16.0);
-const ACCENT_BAR_RADIUS: Pixels = px(2.0);
 
 /// One option row inside a [`ComboBox`].
 #[derive(Clone, Debug)]
@@ -210,7 +201,16 @@ impl ComboBox {
 }
 
 impl RenderOnce for ComboBox {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let issued = window.use_keyed_state(
+            SharedString::from(format!("{:?}-popup-issued", self.id)),
+            cx,
+            |_, cx| (Rc::new(Cell::new(false)), cx.focus_handle()),
+        );
+        let (issued, default_focus) = issued.read(cx);
+        let issued = Rc::clone(issued);
+        let focus = self.focus_handle.unwrap_or_else(|| default_focus.clone());
+        let click_focus = focus.clone();
         let theme = cx.theme();
         let surface = self.surface_color.unwrap_or(theme.palette.overlay);
         let border = self.border_color.unwrap_or(theme.palette.overlay_border);
@@ -218,7 +218,6 @@ impl RenderOnce for ComboBox {
         let secondary = self.secondary_color.unwrap_or(theme.palette.text_muted);
         let accent = theme.accent;
         let hover_bg = theme.palette.button_hover;
-        let selected_bg = theme.palette.tab_active;
 
         let selected_label = self
             .selected
@@ -237,19 +236,19 @@ impl RenderOnce for ComboBox {
             .filter_map(|(idx, item)| item.selectable.then_some(idx))
             .collect();
         let current_selected = self.selected;
-        let item_id_prefix = format!("{:?}", self.id);
 
         let faceplate = div()
             .id(self.id)
             .role(Role::ComboBox)
             .aria_label(self.label)
-            .when_some(self.focus_handle, |el, handle| el.track_focus(&handle))
+            .track_focus(&focus)
+            .tab_stop(enabled)
             .flex_none()
             .w(self.width)
             .min_h(SETTINGS.button_min_height)
             .px(SETTINGS.button_padding_inline)
             .py(SETTINGS.button_padding_block)
-            .rounded(SETTINGS.card_radius)
+            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
             .border(SETTINGS.border_width)
             .border_color(if open { accent } else { border })
             .bg(surface)
@@ -263,6 +262,10 @@ impl RenderOnce for ComboBox {
                     .hover(move |s| s.bg(hover_bg))
                     .on_click(move |_: &ClickEvent, window, cx| {
                         cx.stop_propagation();
+                        click_focus.focus(window, cx);
+                        if open {
+                            popup::close_owned_dropdown(window, cx);
+                        }
                         if let Some(handler) = &on_toggle_click {
                             handler(!open, window, cx);
                         }
@@ -271,12 +274,16 @@ impl RenderOnce for ComboBox {
                         match event.keystroke.key.as_str() {
                             "escape" if open => {
                                 cx.stop_propagation();
+                                popup::close_owned_dropdown(window, cx);
                                 if let Some(handler) = &on_toggle_key {
                                     handler(false, window, cx);
                                 }
                             }
                             "enter" | "space" => {
                                 cx.stop_propagation();
+                                if open {
+                                    popup::close_owned_dropdown(window, cx);
+                                }
                                 if let Some(handler) = &on_toggle_key {
                                     handler(!open, window, cx);
                                 }
@@ -324,111 +331,34 @@ impl RenderOnce for ComboBox {
                     .rotation(gpui::radians(if open { std::f32::consts::PI } else { 0.0 })),
             );
 
-        let on_select = self.on_select;
-        let on_toggle_item = self.on_toggle_open;
-        let animate_open = theme.animations_enabled(cx);
-        let open_duration = theme.duration(167.0);
-        let dropdown = open.then(|| {
-            let popup = div()
-                .id(SharedString::from(format!("{item_id_prefix}-popup")))
-                .absolute()
-                .top(SETTINGS.button_min_height + POPUP_GAP)
-                .right_0()
-                .min_w(self.width)
-                .max_h(self.max_dropdown_height)
-                .overflow_y_scroll()
-                .py(POPUP_PADDING_Y)
-                .rounded(SETTINGS.card_radius)
-                .border(SETTINGS.border_width)
-                .border_color(border)
-                .bg(surface)
-                .children(self.items.into_iter().enumerate().map(|(idx, item)| {
-                    let is_selected = self.selected == Some(idx);
-                    if !item.selectable {
-                        return div()
-                            .id(SharedString::from(format!("{item_id_prefix}-hdr-{idx}")))
-                            .w_full()
-                            .px(ITEM_PADDING_X)
-                            .py(px(6.0))
-                            .text_size(theme.scale_font(SETTINGS.description_size))
-                            .text_color(secondary)
-                            .child(item.label)
-                            .into_any_element();
+        if !open {
+            issued.set(false);
+        }
+        let overlay = open.then(|| {
+            let request = popup::Request {
+                items: self.items,
+                selected: self.selected,
+                maximum_height: self.max_dropdown_height,
+                on_select: self.on_select,
+                on_toggle: self.on_toggle_open,
+            };
+            canvas(
+                move |bounds, window, _| {
+                    if !issued.replace(true) {
+                        window.on_next_frame(move |window, cx| {
+                            popup::open(window, bounds, request, cx);
+                        });
                     }
-                    let on_select = on_select.clone();
-                    let on_toggle = on_toggle_item.clone();
-                    div()
-                        .id(SharedString::from(format!("{item_id_prefix}-opt-{idx}")))
-                        .role(Role::MenuItem)
-                        .aria_label(item.label.clone())
-                        .relative()
-                        .w_full()
-                        .min_h(ITEM_HEIGHT)
-                        .px(ITEM_PADDING_X)
-                        .mx(px(4.0))
-                        .rounded(px(4.0))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .when(is_selected, |el| el.bg(selected_bg))
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.opacity(0.85))
-                        .on_click(move |_: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            if let Some(handler) = &on_toggle {
-                                handler(false, window, cx);
-                            }
-                            if let Some(handler) = &on_select {
-                                handler(idx, window, cx);
-                            }
-                        })
-                        .when(is_selected, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top((ITEM_HEIGHT - ACCENT_BAR_H) * 0.5)
-                                    .w(ACCENT_BAR_W)
-                                    .h(ACCENT_BAR_H)
-                                    .rounded(ACCENT_BAR_RADIUS)
-                                    .bg(accent),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(theme.scale_font(SETTINGS.body_size))
-                                .text_color(text)
-                                .when_some(item.font_family, Styled::font_family)
-                                .child(item.label),
-                        )
-                        .into_any_element()
-                }));
-            if animate_open {
-                popup
-                    .with_animation(
-                        SharedString::from(format!("{item_id_prefix}-popup-open")),
-                        Animation::new(open_duration).with_easing(curves::ICON_PACK_SWAP.easing()),
-                        |el, delta| {
-                            el.opacity(delta).top(
-                                SETTINGS.button_min_height + POPUP_GAP - px(6.0 * (1.0 - delta)),
-                            )
-                        },
-                    )
-                    .into_any_element()
-            } else {
-                popup.into_any_element()
-            }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
         });
-
         div()
             .relative()
             .flex_none()
             .child(faceplate)
-            .when_some(dropdown, ParentElement::child)
+            .children(overlay)
     }
 }

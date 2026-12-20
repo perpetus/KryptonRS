@@ -89,6 +89,7 @@ struct SpriteStripKey {
 #[derive(Default)]
 pub struct SpriteStripCache {
     ready: HashMap<SpriteStripKey, Arc<RenderImage>>,
+    premultiplied: HashMap<gpui::ImageId, Arc<[u8]>>,
     in_flight: HashSet<SpriteStripKey>,
 }
 
@@ -120,12 +121,22 @@ impl SpriteStripCache {
         let bg = cx.background_executor().clone();
         cx.spawn(async move |cx| {
             let rendered = bg
-                .spawn(async move { rasterize_strip(&renderer, key, size_dip, scale) })
+                .spawn(async move {
+                    let image = rasterize_strip(&renderer, key, size_dip, scale)?;
+                    let bgra = (key.sprite == Sprite::PlaybackNotes
+                        && crate::composition_layer::system_composition_probe_enabled())
+                    .then(|| premultiplied_strip(&image))
+                    .flatten();
+                    Some((image, bgra))
+                })
                 .await;
             cx.update(|cx| {
                 let cache = cx.global_mut::<Self>();
                 cache.in_flight.remove(&key);
-                if let Some(image) = rendered {
+                if let Some((image, bgra)) = rendered {
+                    if let Some(bgra) = bgra {
+                        cache.premultiplied.insert(image.id, bgra);
+                    }
                     cache.ready.insert(key, image);
                     on_ready(cx);
                 }
@@ -134,6 +145,21 @@ impl SpriteStripCache {
         .detach();
         None
     }
+}
+
+fn premultiplied_strip(image: &RenderImage) -> Option<Arc<[u8]>> {
+    let bytes = image.as_bytes(0)?;
+    let mut data = bytes.to_vec();
+    let (pixels, []) = data.as_chunks_mut::<4>() else {
+        return None;
+    };
+    for [blue, green, red, alpha] in pixels {
+        let alpha = u16::from(*alpha);
+        for channel in [blue, green, red] {
+            *channel = u8::try_from((u16::from(*channel) * alpha + 127) / 255).ok()?;
+        }
+    }
+    Some(data.into())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -378,33 +404,95 @@ impl Render for SpriteIcon {
             self.last_image = Some(ready);
         }
 
-        let image = self.last_image.clone();
-        let frame = self.frame;
-        let frames = self.sprite.frame_count();
-        let tile = self.size;
-
-        canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let Some(image) = image else {
-                    return;
-                };
-                let strip_origin = point(
-                    bounds.origin.x - px((frame as f32) * f32::from(tile)),
-                    bounds.origin.y,
-                );
-                let strip_size = size(px((frames as f32) * f32::from(tile)), tile);
-                let strip_bounds = Bounds::new(strip_origin, strip_size);
-                if let Err(error) =
-                    window.paint_image(bounds, strip_bounds, Corners::default(), image, 0, false)
-                {
-                    log::warn!("sprite_icon: paint_image failed: {error:?}");
-                }
-            },
+        paint_sprite_frame(
+            self.last_image.clone(),
+            self.frame,
+            self.sprite.frame_count(),
+            self.size,
         )
-        .flex_none()
-        .size(tile)
     }
+}
+
+/// Draws one externally timed frame from the shared sprite-strip cache.
+/// The caller owns the motion clock and frame requests.
+pub fn sampled_sprite_frame(
+    sprite: Sprite,
+    tile: Pixels,
+    fill: Rgba,
+    frame: usize,
+    window: &Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let image = sprite_strip_image(sprite, tile, fill, window, cx);
+    paint_sprite_frame(image, frame, sprite.frame_count(), tile)
+}
+
+/// Requests the existing off-thread raster of a sprite's whole strip.
+#[must_use]
+fn sprite_strip_image(
+    sprite: Sprite,
+    tile: Pixels,
+    fill: Rgba,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let scale = window.scale_factor();
+    let size_dip = f32::from(tile);
+    let key = SpriteStripKey {
+        sprite,
+        stroke: [0; 4],
+        fill: rgba_to_u8(fill),
+        glow: false,
+        frame_px: f32_to_u32_clamped((size_dip * scale).round().max(1.0)),
+    };
+    // A sampled sprite requests frames for as long as it is visible.
+    SpriteStripCache::get_or_request(key, size_dip, scale, cx, |_| {})
+}
+
+/// Returns the shared playback strip ready for a compositor upload.
+#[must_use]
+pub fn playback_sprite_sheet(
+    tile: Pixels,
+    fill: Rgba,
+    window: &Window,
+    cx: &mut App,
+) -> Option<crate::compositor_sprite::SpriteSheet> {
+    let image = sprite_strip_image(Sprite::PlaybackNotes, tile, fill, window, cx)?;
+    let bgra = cx
+        .global::<SpriteStripCache>()
+        .premultiplied
+        .get(&image.id)?
+        .clone();
+    Some(crate::compositor_sprite::SpriteSheet { image, bgra })
+}
+
+fn paint_sprite_frame(
+    image: Option<Arc<RenderImage>>,
+    frame: usize,
+    frames: usize,
+    tile: Pixels,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let Some(image) = image else {
+                return;
+            };
+            let strip_origin = point(
+                bounds.origin.x - px((frame as f32) * f32::from(tile)),
+                bounds.origin.y,
+            );
+            let strip_size = size(px((frames as f32) * f32::from(tile)), tile);
+            let strip_bounds = Bounds::new(strip_origin, strip_size);
+            if let Err(error) =
+                window.paint_image(bounds, strip_bounds, Corners::default(), image, 0, false)
+            {
+                log::warn!("sprite_icon: paint_image failed: {error:?}");
+            }
+        },
+    )
+    .flex_none()
+    .size(tile)
 }
 
 fn rasterize_strip(

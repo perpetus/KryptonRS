@@ -12,8 +12,9 @@ use kr_core::{core::ids::FolderId, model::multi_page::split::MAX_SPLIT_MEMBERS};
 use kr_ui::{EllipsisCache, Icon, IconRole, IconView, Theme, tokens::tabs::HORIZONTAL_TABS};
 
 use crate::{
-    chrome::caption_controls::CaptionControlsCollector, header::ToolbarColors,
-    sidebar::tab_drag::DragSlotRecorder,
+    chrome::caption_controls::CaptionControlsCollector,
+    header::ToolbarColors,
+    sidebar::tab_drag::{DragSlotKey, DragSlotRecorder},
 };
 
 /// Cached GPUI `Path` pair for the left and right `activeFlare` concave corners.
@@ -127,11 +128,16 @@ pub(crate) fn render_folder_chip(
     let rec_paint = Rc::clone(recorder);
     let cap_paint = Rc::clone(caption_collector);
     let slot_index = chip.slot_index;
+    let slot_key = DragSlotKey::Folder(chip.id);
     let probe = canvas(
         move |bounds, _, _| {
-            rec_paint
-                .borrow_mut()
-                .record_slot(slot_index, bounds, true, [None; MAX_SPLIT_MEMBERS]);
+            rec_paint.borrow_mut().record_slot(
+                slot_index,
+                slot_key,
+                bounds,
+                true,
+                [None; MAX_SPLIT_MEMBERS],
+            );
             cap_paint.borrow_mut().push_horizontal_tab(bounds);
         },
         |_, (), _, _| {},

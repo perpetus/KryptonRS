@@ -14,6 +14,8 @@ mod catalog_abi;
 mod containers_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod downloads_abi;
+#[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
+mod folder_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
 mod host;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]

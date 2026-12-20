@@ -192,6 +192,10 @@ pub(super) struct BrowserCallbacks {
     multi_page_capabilities_bits: u32,
     multi_page_command: Option<MultiPageCommandFn>,
     folder_command: Option<FolderCommandFn>,
+    #[cfg(feature = "embed-shell")]
+    rename_tab: Option<unsafe extern "C" fn(*mut c_void, u64, KrStr) -> KrResult>,
+    #[cfg(feature = "embed-shell")]
+    request_tab_rename: Option<TabCallback>,
     refresh_downloads: Option<RefreshDownloads>,
     move_space: Option<MoveSpace>,
     move_space_tab: Option<MoveSpaceTab>,
@@ -308,6 +312,10 @@ impl BrowserCallbacks {
             multi_page_capabilities_bits,
             multi_page_command,
             folder_command: field!(record, KrBrowser, folder_command).flatten(),
+            #[cfg(feature = "embed-shell")]
+            rename_tab: field!(record, KrBrowser, rename_tab).flatten(),
+            #[cfg(feature = "embed-shell")]
+            request_tab_rename: field!(record, KrBrowser, request_tab_rename).flatten(),
             refresh_downloads: field!(record, KrBrowser, refresh_downloads).flatten(),
             move_space: field!(record, KrBrowser, move_space).flatten(),
             move_space_tab: field!(record, KrBrowser, move_space_tab).flatten(),
@@ -476,6 +484,28 @@ impl BrowserCallbacks {
     )]
     pub(super) const fn can_switch_space(&self) -> bool {
         self.switch_space.is_some()
+    }
+
+    #[cfg(feature = "embed-shell")]
+    pub(super) fn request_tab_rename(&self, tab: TabId, cx: &mut App) {
+        if let Some(callback) = self.request_tab_rename {
+            host_call(cx, || {
+                // SAFETY: The callback belongs to the live browser context.
+                unsafe { callback(self.context, tab.get()) };
+            });
+        }
+    }
+
+    #[cfg(feature = "embed-shell")]
+    pub(super) fn rename_tab(&self, tab: TabId, title: &str, cx: &mut App) -> CoreResult {
+        let Some(callback) = self.rename_tab else {
+            return Err(Error::new(ErrorCode::Unsupported, "tab rename unsupported"));
+        };
+        let code = host_call(cx, || {
+            // SAFETY: The context is live and the title remains borrowed until return.
+            unsafe { callback(self.context, tab.get(), borrow_str(title)) }
+        });
+        map_kr_result(code, "tab rename unsupported", "tab rename rejected")
     }
 
     #[cfg_attr(

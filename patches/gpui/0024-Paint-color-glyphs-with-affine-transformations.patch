@@ -1,0 +1,205 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:54:43 +0530
+Subject: [PATCH 24/33] Paint color glyphs with affine transformations
+
+---
+ crates/gpui/src/fast/glyph_transform.rs      | 10 +++---
+ crates/gpui/src/window.rs                    | 36 ++++++++++++++------
+ crates/gpui_platform_apple/src/shaders.metal | 12 ++++---
+ crates/gpui_renderer_d3d11/src/shaders.hlsl  | 12 +++++--
+ crates/gpui_renderer_wgpu/src/shaders.wgsl   | 12 +++++--
+ 5 files changed, 56 insertions(+), 26 deletions(-)
+
+diff --git a/crates/gpui/src/fast/glyph_transform.rs b/crates/gpui/src/fast/glyph_transform.rs
+index 55c003c7..42d38d17 100644
+--- a/crates/gpui/src/fast/glyph_transform.rs
++++ b/crates/gpui/src/fast/glyph_transform.rs
+@@ -10,9 +10,9 @@
+ //! rendered without subpixel antialiasing, whose coverage is laid out along
+ //! the screen's rows, and is not culled before it is drawn: where it lands
+ //! depends on the transformation, so it is left to the scene, which tests a
+-//! sprite's transformed bounds against its content mask. Emoji (polychrome
+-//! sprites, which carry no transformation here), underlines and strikethroughs
+-//! are painted untransformed.
++//! sprite's transformed bounds against its content mask. Emoji reuse the affine sprite
++//! pipeline with a color atlas tile. Underlines and strikethroughs remain
++//! untransformed.
+ 
+ use crate::{
+     App, FontId, Pixels, Point, Result, ShapedLine, TextAlign, TransformationMatrix, Window,
+@@ -29,8 +29,8 @@ impl ShapedLine {
+     /// translate it back.
+     ///
+     /// Transformed glyphs are rendered without subpixel antialiasing and are
+-    /// still clipped to the content mask. Emoji, underlines and strikethroughs
+-    /// are painted untransformed.
++    /// still clipped to the content mask. Emoji preserve their atlas colors.
++    /// Underlines and strikethroughs remain untransformed.
+     pub fn paint_transformed(
+         &self,
+         origin: Point<Pixels>,
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 15d12060..158de970 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -6071,17 +6071,31 @@ impl Window {
+                 size: tile.bounds.size.map(Into::into),
+             };
+ 
+-            self.next_frame.scene.insert_primitive(PolychromeSprite {
+-                fade: self.glyph_fade,
+-                order: 0,
+-                pad: 0,
+-                grayscale: false.into(),
+-                bounds,
+-                corner_radii: Default::default(),
+-                content_mask: state.content_mask,
+-                tile,
+-                opacity: self.element_opacity,
+-            });
++            if crate::fast::glyph_transform::is_transformed(self) {
++                // Reuse the affine sprite pipeline with the original color atlas tile.
++                self.next_frame.scene.insert_primitive(MonochromeSprite {
++                    fade: self.glyph_fade,
++                    order: 0,
++                    animation: SpriteAnimationId::NONE,
++                    bounds,
++                    content_mask: state.content_mask,
++                    color: crate::white().opacity(self.element_opacity),
++                    tile,
++                    transformation: crate::fast::glyph_transform::current(self),
++                });
++            } else {
++                self.next_frame.scene.insert_primitive(PolychromeSprite {
++                    fade: self.glyph_fade,
++                    order: 0,
++                    pad: 0,
++                    grayscale: false.into(),
++                    bounds,
++                    corner_radii: Default::default(),
++                    content_mask: state.content_mask,
++                    tile,
++                    opacity: self.element_opacity,
++                });
++            }
+         }
+         Ok(())
+     }
+diff --git a/crates/gpui_platform_apple/src/shaders.metal b/crates/gpui_platform_apple/src/shaders.metal
+index 8bf1a165..4202dea2 100644
+--- a/crates/gpui_platform_apple/src/shaders.metal
++++ b/crates/gpui_platform_apple/src/shaders.metal
+@@ -673,6 +673,7 @@ struct MonochromeSpriteFragmentInput {
+   float4 clip_distance;
+   float4 tile_texel_centers [[flat]];
+   float4 fade [[flat]];
++  uint texture_kind [[flat]];
+ };
+ 
+ float4 glyph_fade_parameters(GlyphFade fade) {
+@@ -707,7 +708,8 @@ vertex MonochromeSpriteFragmentInput monochrome_sprite_vertex(
+       color,
+       {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w},
+       tile_texel_centers(sprite.tile, atlas_size),
+-      glyph_fade_parameters(sprite.fade)};
++      glyph_fade_parameters(sprite.fade),
++      uint(sprite.tile.texture_id.kind)};
+ }
+ 
+ fragment float4 monochrome_sprite_fragment(
+@@ -724,9 +726,11 @@ fragment float4 monochrome_sprite_fragment(
+   float2 tile_position = clamp(input.tile_position, input.tile_texel_centers.xy,
+                                input.tile_texel_centers.zw);
+   float4 sample = atlas_texture.sample(atlas_texture_sampler, tile_position);
+-  float4 color = input.color;
+-  color.a *= sample.a * glyph_fade_alpha(input.position.x, input.fade);
+-  return color;
++  float opacity = input.color.a * glyph_fade_alpha(input.position.x, input.fade);
++  if (input.texture_kind == 1u) { // AtlasTextureKind::Polychrome
++    return float4(sample.rgb, sample.a * opacity);
++  }
++  return float4(input.color.rgb, sample.a * opacity);
+ }
+ 
+ struct PolychromeSpriteFragmentInput {
+diff --git a/crates/gpui_renderer_d3d11/src/shaders.hlsl b/crates/gpui_renderer_d3d11/src/shaders.hlsl
+index f598e8f4..5aba0831 100644
+--- a/crates/gpui_renderer_d3d11/src/shaders.hlsl
++++ b/crates/gpui_renderer_d3d11/src/shaders.hlsl
+@@ -1269,6 +1269,7 @@ struct MonochromeSpriteFragmentInput {
+     float4 clip_distance: SV_ClipDistance;
+     nointerpolation float4 tile_texel_centers: TEXCOORD2;
+     nointerpolation float4 fade: TEXCOORD3;
++    nointerpolation uint texture_kind: TEXCOORD4;
+ };
+ 
+ StructuredBuffer<MonochromeSprite> mono_sprites: register(t1);
+@@ -1305,6 +1306,7 @@ MonochromeSpriteFragmentInput monochrome_sprite_vertex(uint vertex_id: SV_Vertex
+     output.tile_position = tile_position;
+     output.color = color;
+     output.fade = sprite.fade;
++    output.texture_kind = sprite.tile.texture_id.kind;
+     output.clip_distance = clip_distance;
+     output.tile_texel_centers = tile_texel_centers(sprite.tile);
+     return output;
+@@ -1364,9 +1366,13 @@ float4 monochrome_sprite_fragment(MonochromeSpriteFragmentInput input): SV_Targe
+     // A sprite drawn bigger than its tile, or rotated, samples past its outermost texel centers.
+     float2 tile_position = clamp(
+         input.tile_position, input.tile_texel_centers.xy, input.tile_texel_centers.zw);
+-    float sample = t_sprite.Sample(s_sprite, tile_position).r;
+-    float alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
+-    return float4(input.color.rgb, input.color.a * alpha_corrected * glyph_fade_alpha(input.position.x, input.fade));
++    float4 sample = t_sprite.Sample(s_sprite, tile_position);
++    float fade = glyph_fade_alpha(input.position.x, input.fade);
++    if (input.texture_kind == 1u) { // AtlasTextureKind::Polychrome
++        return float4(sample.rgb, sample.a * input.color.a * fade);
++    }
++    float alpha_corrected = apply_contrast_and_gamma_correction(sample.r, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
++    return float4(input.color.rgb, input.color.a * alpha_corrected * fade);
+ }
+ 
+ MonochromeSpriteFragmentInput subpixel_sprite_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+diff --git a/crates/gpui_renderer_wgpu/src/shaders.wgsl b/crates/gpui_renderer_wgpu/src/shaders.wgsl
+index 41d0029b..3f1f7a71 100644
+--- a/crates/gpui_renderer_wgpu/src/shaders.wgsl
++++ b/crates/gpui_renderer_wgpu/src/shaders.wgsl
+@@ -1454,6 +1454,7 @@ struct MonoSpriteVarying {
+     @location(2) @interpolate(flat) tile_texel_centers: vec4<f32>,
+     @location(3) clip_distances: vec4<f32>,
+     @location(4) @interpolate(flat) fade: vec4<f32>,
++    @location(5) @interpolate(flat) texture_kind: u32,
+ }
+ 
+ @vertex
+@@ -1466,6 +1467,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
+ 
+     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+     out.color = hsla_to_rgba(sprite.color);
++    out.texture_kind = sprite.tile.texture_id.kind;
+     out.fade = vec4<f32>(sprite.fade[0], sprite.fade[1], sprite.fade[2], sprite.fade[3]);
+     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
+     out.tile_texel_centers = tile_texel_centers(sprite.tile);
+@@ -1477,15 +1479,19 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
+     // A sprite drawn bigger than its tile, or rotated, samples past its outermost texel centers.
+     let tile_position = clamp(
+         input.tile_position, input.tile_texel_centers.xy, input.tile_texel_centers.zw);
+-    let sample = textureSample(t_sprite, s_sprite, tile_position).r;
+-    let alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
++    let sample = textureSample(t_sprite, s_sprite, tile_position);
+ 
+     // Alpha clip after using the derivatives.
+     if (any(input.clip_distances < vec4<f32>(0.0))) {
+         return vec4<f32>(0.0);
+     }
+ 
+-    return blend_color(input.color, alpha_corrected * glyph_fade_alpha(input.position.x, input.fade));
++    let fade = glyph_fade_alpha(input.position.x, input.fade);
++    if (input.texture_kind == 1u) { // AtlasTextureKind::Polychrome
++        return blend_color(sample, input.color.a * fade);
++    }
++    let alpha_corrected = apply_contrast_and_gamma_correction(sample.r, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
++    return blend_color(input.color, alpha_corrected * fade);
+ }
+ 
+ // --- polychrome sprites --- //

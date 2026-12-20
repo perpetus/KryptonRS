@@ -1,7 +1,7 @@
 //! Settings palette, high-contrast overrides, and accent ink resolution
 //! (ported from `settings_style.hpp:13-96`).
 
-use gpui::{App, Rgba};
+use gpui::{App, Pixels, Rgba};
 use kr_core::{core::color::Color, presentation::settings::pages::settings_accent_uses_dark_text};
 use kr_ui::{
     ActiveTheme as _,
@@ -20,6 +20,8 @@ pub(crate) struct SettingsStyle {
     pub accent_ink: Rgba,
     pub high_contrast: bool,
     pub dark: bool,
+    /// `SETTINGS.card_radius` through the Corners setting.
+    pub card_radius: Pixels,
 }
 
 impl SettingsStyle {
@@ -29,6 +31,7 @@ impl SettingsStyle {
     pub(crate) fn resolve(cx: &App) -> Self {
         let theme = cx.theme();
         let dark = theme.appearance == kr_ui::Appearance::Dark;
+        let card_radius = theme.resolve_radius(SETTINGS.card_radius);
         if theme.system.high_contrast {
             let background = theme
                 .system
@@ -47,6 +50,7 @@ impl SettingsStyle {
                 accent_ink: accent_ink_for(accent),
                 high_contrast: true,
                 dark,
+                card_radius,
             };
         }
         let palette = if dark {
@@ -65,6 +69,7 @@ impl SettingsStyle {
             accent_ink: accent_ink_for(accent),
             high_contrast: false,
             dark,
+            card_radius,
         }
     }
 }

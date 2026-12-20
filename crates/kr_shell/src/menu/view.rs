@@ -4,10 +4,11 @@
 
 use std::{cell::Cell, cell::RefCell, num::NonZeroU32, rc::Rc};
 
+use gpui::popup::PopupOptions;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, Pixels, Render, ScrollHandle,
-    SharedString, Subscription, WeakEntity, Window, div, px, relative, size,
+    SharedString, Subscription, WeakEntity, Window, div, px, relative, size, transformed,
 };
 use kr_core::{
     core::{
@@ -16,7 +17,7 @@ use kr_core::{
     },
     model::{
         appearance::{AppearanceFlag, MenuMaterialKind},
-        folder::{FolderCommand, LiveFolderProvider},
+        folder::{FolderCommand, FolderCommandKind},
         menu::{MenuKind, MenuTree},
         space::Space,
     },
@@ -27,13 +28,16 @@ use kr_ui::{
     tokens::menus::{APP_MENU, MENU, MENU_LINE_HEIGHT, SITE_DATA_MENU},
 };
 
+use crate::chrome::content_fade::ContentFade;
 use crate::{
     Browser, ShellSession,
     chrome::{
+        anchored_entrance::AnchoredEntrance,
         image_cache::StoreImageCache,
         popup_backdrop::{PopupBackdropHandle, PopupBackdropSpec, attach_popup_backdrop},
     },
     host::forward_unhandled_root_key,
+    session::rename::FolderMenuEdit,
 };
 
 use super::{
@@ -107,9 +111,13 @@ pub(crate) struct MenuPopupView {
     scroll_handle: ScrollHandle,
     backdrop: Option<Box<dyn PopupBackdropHandle>>,
     backdrop_spec: Option<PopupBackdropSpec>,
+    content_fade: ContentFade,
+    popup_entrance: AnchoredEntrance,
+    content_serial: u64,
     image_cache: StoreImageCache,
     payload: MenuPayload,
     geometry: MenuGeometry,
+    placement: Option<PopupOptions>,
     /// In-place drill-down stack used strictly by panel menus (`tree.panel == true`).
     browser_path: Vec<(usize, SharedString)>,
     /// Fixed submenu target when `depth > 0`.
@@ -246,6 +254,7 @@ impl MenuPopupView {
             }
         })];
 
+        let content_fade = ContentFade::new(window);
         let mut view = Self {
             session,
             browser,
@@ -257,9 +266,13 @@ impl MenuPopupView {
             scroll_handle: ScrollHandle::new(),
             backdrop,
             backdrop_spec,
+            content_fade,
+            popup_entrance: AnchoredEntrance::default(),
+            content_serial: 0,
             image_cache: StoreImageCache::default(),
             payload,
             geometry,
+            placement: None,
             browser_path: vec![(0, SharedString::default())],
             submenu_target,
             selected_row: None,
@@ -274,12 +287,30 @@ impl MenuPopupView {
             programmatic_close,
             _subscriptions: subscriptions,
         };
+        view.play_entry(window, cx);
         if view.is_panel() {
             view.selected_row = Some(0);
         } else if focus_first_item {
             view.select_first_enabled_row(cx);
         }
         view
+    }
+
+    pub(crate) fn set_placement(&mut self, placement: PopupOptions) {
+        self.placement = Some(placement);
+    }
+
+    pub(super) fn place_at_current_size(&self, window: &mut Window, focus: bool) {
+        if let Some(placement) = &self.placement {
+            window.show_anchored_popup(
+                placement,
+                size(
+                    px(self.geometry.window_width_dip),
+                    px(self.geometry.window_height_dip),
+                ),
+                focus,
+            );
+        }
     }
 
     pub(crate) const fn geometry(&self) -> MenuGeometry {
@@ -310,7 +341,42 @@ impl MenuPopupView {
         }
     }
 
+    fn replay_content_fade(&mut self, window: &Window, cx: &App) {
+        self.content_serial = self.content_serial.wrapping_add(1);
+        self.content_fade.start(window, cx);
+    }
+
+    pub(super) fn play_entry(&mut self, window: &Window, cx: &App) {
+        let entry = if self.is_panel() && self.depth == 0 {
+            None
+        } else {
+            self.popup_entrance.start(
+                window.anchored_popup_anchor_bounds(),
+                self.geometry.card_bounds(),
+                self.depth > 0,
+                cx,
+            )
+        };
+        let backdrop = self
+            .backdrop
+            .as_ref()
+            .filter(|handle| handle.expects_backdrop(cx));
+        if entry.is_none_or(|motion| {
+            backdrop.is_some_and(|handle| !handle.play_anchor_entrance(motion))
+        }) {
+            self.popup_entrance.stop();
+            self.replay_content_fade(window, cx);
+        } else {
+            self.content_fade.stop(window);
+        }
+    }
+
     pub(crate) fn prepare_hidden(&mut self, window: &Window, _cx: &mut Context<Self>) {
+        self.content_fade.stop(window);
+        self.popup_entrance.stop();
+        if let Some(backdrop) = &self.backdrop {
+            backdrop.stop_anchor_entrance();
+        }
         self.hidden = true;
         self.was_window_active = false;
         self.selected_row = None;
@@ -328,6 +394,7 @@ impl MenuPopupView {
         payload: MenuPayload,
         chain_generation: u64,
         rtl: bool,
+        geometry: MenuGeometry,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -348,7 +415,7 @@ impl MenuPopupView {
         self.browser_path.clear();
         self.browser_path.push((0, SharedString::default()));
         self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
-        self.recompute_geometry(window, cx);
+        self.geometry = geometry;
         window.set_anchored_popup_hit_bounds(Some(self.geometry.card_bounds()));
         self.sync_backdrop_state(window, cx);
         self.surface_focus.focus(window, cx);
@@ -366,6 +433,7 @@ impl MenuPopupView {
         chain_generation: u64,
         rtl: bool,
         focus_first_item: bool,
+        geometry: MenuGeometry,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -381,7 +449,7 @@ impl MenuPopupView {
         self.expanded = payload.full_context();
         self.payload = payload;
         self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
-        self.recompute_geometry(window, cx);
+        self.geometry = geometry;
         window.set_anchored_popup_hit_bounds(Some(self.geometry.card_bounds()));
         self.sync_backdrop_state(window, cx);
         self.surface_focus.focus(window, cx);
@@ -394,7 +462,7 @@ impl MenuPopupView {
     pub(crate) fn refresh_in_place(
         &mut self,
         payload: MenuPayload,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         self.payload = payload;
@@ -414,10 +482,6 @@ impl MenuPopupView {
         let prev = self.geometry;
         self.recompute_geometry(window, cx);
         if self.geometry != prev {
-            window.resize(size(
-                px(self.geometry.window_width_dip),
-                px(self.geometry.window_height_dip),
-            ));
             window.set_anchored_popup_hit_bounds(Some(self.geometry.card_bounds()));
         }
         self.sync_backdrop_state(window, cx);
@@ -427,7 +491,7 @@ impl MenuPopupView {
 
     fn is_cascading(&self) -> bool {
         match &self.payload {
-            MenuPayload::Browser { tree, .. } => !tree.panel,
+            MenuPayload::Browser { tree, kind, .. } => !tree.panel || *kind == MenuKind::App,
             MenuPayload::Folder { .. } => true,
         }
     }
@@ -462,7 +526,7 @@ impl MenuPopupView {
                     tree,
                     level,
                     expanded: self.expanded,
-                    submenu_header: tree.panel && level > 0,
+                    submenu_header: tree.panel && self.in_panel_submenu(),
                 };
                 self.geometry = MenuGeometry::compute(&model, window, cx);
             }
@@ -534,6 +598,7 @@ impl MenuPopupView {
             self.browser_path.pop();
             self.selected_row = Some(0);
             self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
+            self.replay_content_fade(window, cx);
             self.resize_after_navigation(window, cx);
         }
     }
@@ -565,6 +630,10 @@ impl MenuPopupView {
     }
 
     fn select_first_enabled_row(&mut self, cx: &App) {
+        if self.is_panel() {
+            self.selected_row = Some(0);
+            return;
+        }
         self.selected_row = self
             .interactive_rows(cx)
             .into_iter()
@@ -621,10 +690,7 @@ impl MenuPopupView {
 
     fn resize_after_navigation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recompute_geometry(window, cx);
-        window.resize(size(
-            px(self.geometry.window_width_dip),
-            px(self.geometry.window_height_dip),
-        ));
+        self.place_at_current_size(window, false);
         window.set_anchored_popup_hit_bounds(Some(self.geometry.card_bounds()));
         self.sync_backdrop_state(window, cx);
         cx.notify();
@@ -780,6 +846,7 @@ impl MenuPopupView {
                     self.browser_path.push((level, title));
                     self.selected_row = Some(0);
                     self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
+                    self.replay_content_fade(window, cx);
                     self.resize_after_navigation(window, cx);
                 }
             }
@@ -808,20 +875,123 @@ impl MenuPopupView {
                     }));
                 });
             }
+            MenuRowAction::LiveFolderOption(folder, option) => {
+                let session = self.session.clone();
+                let browser = Rc::clone(&self.browser);
+                cx.defer(move |cx| {
+                    let Some(session) = session.upgrade() else {
+                        return;
+                    };
+                    let Some(value) =
+                        session
+                            .read(cx)
+                            .store()
+                            .folders()
+                            .find(folder)
+                            .filter(|folder| {
+                                folder.live_kind != kr_core::model::folder::LiveFolderProvider::Off
+                            })
+                    else {
+                        return;
+                    };
+                    let mut interval = value.live_interval_minutes;
+                    let mut source = value.live_source.clone();
+                    match option {
+                        super::live_options::LiveOption::Interval(minutes) => interval = minutes,
+                        super::live_options::LiveOption::Filter(filter) => {
+                            source.clear();
+                            source.push_str(filter);
+                        }
+                    }
+                    let provider = value.live_kind;
+                    let limit = value.live_max_items;
+                    let _updated = browser.folder_command(
+                        &FolderCommand {
+                            kind: FolderCommandKind::SetLive,
+                            folder: Some(folder),
+                            live_kind: provider,
+                            live_source: &source,
+                            live_interval_minutes: interval,
+                            live_max_items: limit,
+                            ..FolderCommand::default()
+                        },
+                        cx,
+                    );
+                });
+                self.request_dismiss(cx);
+            }
+            MenuRowAction::LiveFolderSignIn(folder) => {
+                let session = self.session.clone();
+                let browser = Rc::clone(&self.browser);
+                self.request_dismiss(cx);
+                cx.defer(move |cx| {
+                    if session.upgrade().is_some_and(|session| {
+                        session.read(cx).store().folders().find(folder).is_some()
+                    }) {
+                        browser.navigate(
+                            crate::session::live_folder::LOGIN_URL,
+                            kr_core::model::navigation::Disposition::NewTab,
+                            cx,
+                        );
+                    }
+                });
+            }
+            MenuRowAction::ChangeFolderIcon(folder) => {
+                if let MenuPayload::Folder { serial, .. } = self.payload {
+                    let session = self.session.clone();
+                    cx.defer(move |cx| {
+                        drop(session.update(cx, |s, cx| {
+                            s.request_folder_menu_edit(serial, folder, FolderMenuEdit::Icon, cx);
+                        }));
+                    });
+                }
+            }
             MenuRowAction::FolderCommand {
                 folder,
                 kind,
                 space,
                 live_provider,
             } => {
+                if kind == FolderCommandKind::Rename {
+                    if let MenuPayload::Folder { serial, .. } = self.payload {
+                        let session = self.session.clone();
+                        cx.defer(move |cx| {
+                            drop(session.update(cx, |s, cx| {
+                                s.request_folder_menu_edit(
+                                    serial,
+                                    folder,
+                                    FolderMenuEdit::Rename,
+                                    cx,
+                                );
+                            }));
+                        });
+                    }
+                    return;
+                }
+                if kind == FolderCommandKind::SetLive {
+                    if let MenuPayload::Folder { serial, .. } = self.payload {
+                        let session = self.session.clone();
+                        cx.defer(move |cx| {
+                            drop(session.update(cx, |s, cx| {
+                                s.request_folder_menu_edit(
+                                    serial,
+                                    folder,
+                                    FolderMenuEdit::Live(live_provider),
+                                    cx,
+                                );
+                            }));
+                        });
+                    }
+                    return;
+                }
                 let browser = Rc::clone(&self.browser);
-                let live_kind = live_provider.unwrap_or(LiveFolderProvider::Off);
                 cx.defer(move |cx| {
+                    let create = kind == FolderCommandKind::Create;
                     let cmd = FolderCommand {
                         kind,
-                        folder: Some(folder),
+                        folder: (!create).then_some(folder),
+                        parent: create.then_some(folder),
                         space,
-                        live_kind,
                         ..FolderCommand::default()
                     };
                     drop(browser.folder_command(&cmd, cx));
@@ -911,8 +1081,16 @@ impl MenuPopupView {
             return;
         }
 
-        if !self.is_cascading() {
-            if self.is_panel() {
+        if self.is_panel() {
+            if key == open_key
+                && let Some(MenuRowAction::OpenSubmenu { row_idx, target }) = self
+                    .selected_row
+                    .and_then(|idx| self.panel_focus_targets.get(idx))
+                    .map(|entry| &entry.activate)
+            {
+                self.open_cascading_submenu(*row_idx, *target, true, cx);
+                cx.stop_propagation();
+            } else {
                 self.handle_panel_key_down(event, window, cx);
             }
             return;
@@ -1015,7 +1193,11 @@ impl MenuPopupView {
                     .and_then(|idx| self.panel_focus_targets.get(idx))
                     .map(|target| target.activate.clone())
                 {
-                    self.handle_action(action, window, cx);
+                    if let MenuRowAction::OpenSubmenu { row_idx, target } = action {
+                        self.open_cascading_submenu(row_idx, target, true, cx);
+                    } else {
+                        self.handle_action(action, window, cx);
+                    }
                     cx.stop_propagation();
                 }
                 return;
@@ -1047,6 +1229,12 @@ impl MenuPopupView {
 
 impl Render for MenuPopupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.content_fade.settle_if_disabled(window, cx);
+        if self.popup_entrance.settle_if_disabled(cx)
+            && let Some(backdrop) = &self.backdrop
+        {
+            backdrop.stop_anchor_entrance();
+        }
         if self.hidden {
             return div().into_any_element();
         }
@@ -1097,10 +1285,8 @@ impl Render for MenuPopupView {
             match &self.payload {
                 MenuPayload::Browser { kind, tree, .. } => {
                     if tree.panel {
-                        let (level, title) = self
-                            .browser_path
-                            .last()
-                            .map_or((0, None), |(idx, title)| (*idx, Some(title.as_ref())));
+                        let title = self.browser_path.last().map(|(_, title)| title.as_ref());
+                        let level = self.active_browser_level();
                         let shortcut_symbols = store
                             .settings()
                             .appearance()
@@ -1117,6 +1303,8 @@ impl Render for MenuPopupView {
                                 shortcut_symbols,
                                 rtl: self.rtl,
                                 focused_index: self.selected_row,
+                                open_submenu_row: self.open_submenu_row,
+                                row_bounds: &self.row_bounds,
                                 session: &self.session,
                                 can_move_extension_action,
                                 extension_reorder: &self.extension_reorder,
@@ -1138,6 +1326,7 @@ impl Render for MenuPopupView {
                             image_store,
                             &mut self.image_cache,
                             &on_action,
+                            window,
                             cx,
                         )
                     }
@@ -1177,19 +1366,40 @@ impl Render for MenuPopupView {
             theme.menu.background
         };
 
+        // The command strip stays above the scrolling part of a page menu.
+        let page_header = matches!(&self.payload, MenuPayload::Browser { tree, .. }
+            if self.active_browser_level() == 0 && !tree.panel && tree.page_context
+                && kr_core::presentation::menus::page_commands::page_menu_commands(tree)
+                    .iter().any(Option::is_some));
+        let mut rows = rows.into_iter();
+        let header: Vec<_> = rows
+            .by_ref()
+            .take(if page_header { 2 } else { 0 })
+            .collect();
         let body = div()
             .id("menu-scroll-body")
             .w_full()
             .flex()
             .flex_col()
-            .p(card_pad)
             .when(self.geometry.scrolling, |el| {
-                el.h_full()
+                el.flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
             })
             .children(rows);
 
+        let content = self.content_fade.wrap(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .children(header)
+                .child(body),
+            self.content_serial,
+        );
         let is_cascading = self.is_cascading();
         let cascade_hover = self.cascade.clone();
         let depth = self.depth;
@@ -1200,6 +1410,9 @@ impl Render for MenuPopupView {
             .w(px(self.geometry.card_width_dip))
             .h(px(self.geometry.card_height_dip))
             .max_h(px(self.geometry.card_height_dip))
+            .flex()
+            .flex_col()
+            .p(card_pad)
             .rounded(radius)
             .overflow_hidden()
             .bg(card_bg)
@@ -1216,11 +1429,11 @@ impl Render for MenuPopupView {
                     });
                 })
             })
-            .child(body);
+            .child(content);
 
         let insets = self.geometry.shadow_insets;
 
-        div()
+        let root = div()
             .id("menu-popup-root")
             .track_focus(&self.surface_focus)
             .capture_key_down(cx.listener(Self::on_preview_key_down))
@@ -1236,8 +1449,25 @@ impl Render for MenuPopupView {
             .when_some(shadow_grid.as_ref(), |root, grid| {
                 root.child(div().absolute().inset_0().child(grid.render_layer()))
             })
-            .child(card)
-            .into_any_element()
+            .child(card);
+        let card_bounds = self.geometry.card_bounds();
+        if let Some(sample) = self.popup_entrance.sample(
+            Bounds::new(
+                gpui::point(px(0.0), px(0.0)),
+                size(
+                    px(self.geometry.window_width_dip),
+                    px(self.geometry.window_height_dip),
+                ),
+            ),
+            window,
+            cx,
+        ) {
+            window.set_anchored_popup_hit_bounds(Some(sample.input_bounds(card_bounds)));
+            transformed(root, sample.transform).into_any_element()
+        } else {
+            window.set_anchored_popup_hit_bounds(Some(card_bounds));
+            root.into_any_element()
+        }
     }
 }
 

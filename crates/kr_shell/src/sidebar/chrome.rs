@@ -4,11 +4,17 @@
 //! Create trigger (ported from `sidebar_chrome.cpp:87-563`, `tab_list_drag.cpp`,
 //! `favorites_grid.cpp`, and `workspace_gesture.cpp`).
 
-use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, DispatchPhase, Entity, Font, FontWeight, IntoElement,
+    AnyElement, App, Bounds, Context, DispatchPhase, Edges, Entity, Font, FontWeight, IntoElement,
     MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point as GpuiPoint, Render, Rgba, Role,
     ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Subscription, UniformListScrollHandle,
     WeakEntity, Window, WindowId, canvas, div, point, px, uniform_list,
@@ -39,8 +45,8 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, Appearance, EllipsisCache, FolderIcon, Icon, IconButton, IconRole,
-    IconSurface, IconView, LiveFolderProviderKind, Sprite, SpriteIcon,
+    ActiveTheme as _, Appearance, FadeTextCache, Icon, IconButton, IconRole, IconSurface, IconView,
+    LiveFolderProviderKind, Sprite, SpriteIcon,
     color::rgba_to_u8,
     tokens::{
         chrome::{NARROW_RAIL_SPACE_GLYPH, SINGLE_SIDEBAR, SLEEPING_TAB_OPACITY},
@@ -62,16 +68,21 @@ use crate::{
     drag_threshold_px,
     header::render_single_sidebar_header,
     sidebar::{
+        drop_publication::Destination,
         favorites_grid::FavoritesGridState,
+        row_exit::FolderArtwork,
+        row_motion::{DropUpdate, RowMotion},
         tab_drag::{
-            DisplayedRow, DragPhase, DragPressInfo, DragSource, DropTarget, TabDragState,
-            edge_scroll_delta, folder_child_index, folder_order_at, gpui_bounds_to_rect,
-            list_target, neighbours_at, render_drag_overlay, section_at,
+            DisplayedRow, DragPhase, DragPressInfo, DragSlotKey, DragSource, DropTarget,
+            TabDragState, edge_scroll_delta, folder_child_index, folder_order_at,
+            gpui_bounds_to_rect, list_target, neighbours_at, render_drag_overlay,
+            scroll_anchor::DropScrollAnchor, section_at,
         },
         tab_row::{SplitPaneView, TabRow, render_site_icon},
+        transfer_motion::{self, SlotKind, Transfer},
         workspace_swipe::WorkspaceSwipeController,
     },
-    workspace::space_creation::SidebarSpaceCreation,
+    workspace::{creation_motion::AddressFade, space_creation::SidebarSpaceCreation},
 };
 
 /// Sidebar entity rendering the Essentials grid, virtualized folder + tab list,
@@ -94,15 +105,22 @@ pub(crate) struct SidebarChrome {
     escape_subscription: Option<Subscription>,
     activation_subscription: Option<(WindowId, Subscription)>,
     autoscroll_active: bool,
+    drop_scroll_anchor: Option<DropScrollAnchor>,
+    downloads_clip: Pixels,
+    row_motion: RowMotion,
+    transfer: Option<Transfer>,
+    row_motion_space: Option<SpaceId>,
     swipe: WorkspaceSwipeController,
     list_scroll: UniformListScrollHandle,
     footer_scroll: ScrollHandle,
     library_sprite: Entity<SpriteIcon>,
     library_hovered: bool,
+    sidebar_hovered: bool,
     hover_width: f32,
     last_sprite_style: Option<([u8; 4], u32, bool, bool)>,
-    title_ellipsis: EllipsisCache,
-    address_ellipsis: EllipsisCache,
+    title_fade: FadeTextCache,
+    address_fade: FadeTextCache,
+    creation_address_fade: AddressFade,
     space_creation: Entity<SidebarSpaceCreation>,
     caption_controls: Rc<RefCell<CaptionControlsCollector>>,
     _signal_subscription: Subscription,
@@ -151,15 +169,22 @@ impl SidebarChrome {
             escape_subscription: None,
             activation_subscription: None,
             autoscroll_active: false,
+            drop_scroll_anchor: None,
+            downloads_clip: Pixels::ZERO,
+            row_motion: RowMotion::default(),
+            transfer: None,
+            row_motion_space: None,
             swipe: WorkspaceSwipeController::default(),
             list_scroll: UniformListScrollHandle::new(),
             footer_scroll: ScrollHandle::new(),
             library_sprite,
             library_hovered: false,
+            sidebar_hovered: false,
             hover_width: -1.0,
             last_sprite_style: None,
-            title_ellipsis: EllipsisCache::with_capacity(64),
-            address_ellipsis: EllipsisCache::single(),
+            title_fade: FadeTextCache::with_capacity(64),
+            address_fade: FadeTextCache::with_capacity(2),
+            creation_address_fade: AddressFade::default(),
             space_creation,
             caption_controls,
             _signal_subscription: signal_subscription,
@@ -180,13 +205,16 @@ impl SidebarChrome {
     /// Cancels any active drag without requesting or holding focus
     /// (`tab_list_drag.cpp:852-885`, AGENTS focus rule 9).
     pub(crate) fn cancel_drag(&mut self, cx: &mut Context<Self>) {
-        if !self.drag.is_active() {
+        if !self.drag.is_active() && !self.drag.shows_ghost() {
             return;
         }
         let was_dragging = self.drag.is_dragging();
+        self.row_motion.supersede_drop();
+        self.favorites.finish_without_tile(cx.theme(), true);
         self.escape_subscription = None;
         self.autoscroll_active = false;
         self.drag.clear();
+        self.update_row_drag_motion(cx);
         if was_dragging {
             let theme = cx.theme().clone();
             let animate = theme.animations_enabled(cx);
@@ -202,7 +230,20 @@ impl SidebarChrome {
         let Some(session_entity) = self.session.upgrade() else {
             return;
         };
-        let (window_active, presented, dragged_missing) = {
+        let now = Instant::now();
+        let scroll = self.list_scroll.0.borrow().base_handle.clone();
+        let animate = cx.theme().animations_enabled(cx);
+        if animate {
+            self.row_motion
+                .before_publication(&self.displayed_rows, &scroll, now);
+        }
+        let transfer_start = self.published_transfer(&session_entity, &scroll, animate, now, cx);
+        let previous_drag_anchor = self
+            .drag
+            .source
+            .filter(|_| self.drag.is_dragging())
+            .and_then(|source| self.capture_drop_scroll(source, cx));
+        let (window_active, presented, dragged_missing, active_space) = {
             let session = session_entity.read(cx);
             self.layout = session.layout();
             let store = session.store();
@@ -261,10 +302,13 @@ impl SidebarChrome {
                     split_panes: panes,
                 });
             }
+            // Only a real pinned section needs its own divider slot.
             if has_folders || has_pinned {
                 self.displayed_rows.push(DisplayedRow::TodayHeader);
             }
-            self.displayed_rows.push(DisplayedRow::NewTabRow);
+            if !self.layout.sidebar_icon_only {
+                self.displayed_rows.push(DisplayedRow::NewTabRow);
+            }
             for row in self.sections.today() {
                 let panes = split_panes_array(pages, row.id);
                 self.displayed_rows.push(DisplayedRow::Tab {
@@ -273,6 +317,9 @@ impl SidebarChrome {
                     depth: 0,
                     split_panes: panes,
                 });
+            }
+            if self.layout.sidebar_icon_only {
+                self.displayed_rows.push(DisplayedRow::NewTabRow);
             }
 
             let missing = match self.drag.source {
@@ -286,8 +333,60 @@ impl SidebarChrome {
                 store.window().window.flags.has(WindowFlag::Active),
                 session.presented(),
                 missing,
+                active_space,
             )
         };
+
+        if window_active && presented {
+            let scroll = self.list_scroll.0.borrow().base_handle.clone();
+            if let Some(anchor) = previous_drag_anchor {
+                anchor.apply(&self.displayed_rows, &scroll, active_space);
+            } else if self
+                .drop_scroll_anchor
+                .as_ref()
+                .is_some_and(|anchor| anchor.apply(&self.displayed_rows, &scroll, active_space))
+            {
+                self.drop_scroll_anchor = None;
+            }
+        } else {
+            self.drop_scroll_anchor = None;
+        }
+
+        let drop_update =
+            if animate && window_active && presented && self.row_motion_space == active_space {
+                self.row_motion.publish(
+                    &self.displayed_rows,
+                    &scroll,
+                    session_entity.read(cx).store(),
+                    cx.theme(),
+                    now,
+                )
+            } else {
+                self.row_motion.stop();
+                DropUpdate::Resolved
+            };
+        if self.row_motion_space != active_space || !animate || !presented {
+            self.transfer = None;
+        } else if let Some((id, from, bounds)) = transfer_start {
+            self.transfer = Some(Transfer::new(
+                id,
+                from,
+                bounds,
+                self.transfer.as_ref(),
+                cx.theme(),
+            ));
+            self.row_motion.relinquish_tab(id);
+        } else if self.transfer.as_ref().is_some_and(|transfer| {
+            session_entity
+                .read(cx)
+                .store()
+                .tabs()
+                .find(transfer.id)
+                .is_none()
+        }) {
+            self.transfer = None;
+        }
+        self.row_motion_space = active_space;
 
         self.drag
             .recorder
@@ -302,6 +401,14 @@ impl SidebarChrome {
         let fav_removed = self
             .favorites
             .sync(&self.favorite_ids, &self.layout, &theme, animate);
+        match drop_update {
+            DropUpdate::Unresolved => {}
+            DropUpdate::Resolved => {
+                self.drag.release_drop_ghost();
+                self.favorites.finish_without_tile(&theme, animate);
+            }
+            DropUpdate::Essential(id, origin) => self.favorites.accept_tile(id, origin),
+        }
 
         let sidebar_width = self.layout.sidebar.width;
         if (sidebar_width - self.hover_width).abs() > 0.5 {
@@ -318,7 +425,7 @@ impl SidebarChrome {
             });
         }
 
-        if self.drag.is_active()
+        if (self.drag.is_active() || self.drag.shows_ghost())
             && (!self.layout.sidebar_visible
                 || !window_active
                 || !presented
@@ -329,6 +436,48 @@ impl SidebarChrome {
         }
     }
 
+    fn published_transfer(
+        &self,
+        session: &Entity<ShellSession>,
+        scroll: &ScrollHandle,
+        animate: bool,
+        now: Instant,
+        cx: &App,
+    ) -> Option<(TabId, SlotKind, Bounds<Pixels>)> {
+        let model = session.read(cx);
+        let store = model.store();
+        if !animate
+            || self.drag.shows_ghost()
+            || self.layout.sidebar_icon_only
+            || !model.presented()
+            || self.row_motion_space != store.workspaces().active()
+        {
+            return None;
+        }
+        let theme = cx.theme();
+        self.favorite_ids
+            .iter()
+            .find_map(|id| {
+                let tab = store.tabs().find(*id)?;
+                if tab.flags.has(TabFlag::Favorite) {
+                    return None;
+                }
+                let mut bounds = self.favorites.tile_bounds(*id, theme)?;
+                let (x, y, _) = self.favorites.sample_offset(*id, now);
+                bounds.origin += point(px(x), px(y));
+                Some((*id, SlotKind::Essential, bounds))
+            })
+            .or_else(|| {
+                self.row_motion
+                    .promoted_tab(
+                        store,
+                        scroll.bounds().size.width,
+                        theme.resolve_row_height(theme.spacing.tab_height),
+                    )
+                    .map(|(id, bounds)| (id, SlotKind::Row, bounds))
+            })
+    }
+
     fn dismiss_tab_preview(&self, cx: &mut Context<Self>) {
         if let Some(session) = self.session.upgrade() {
             cx.defer(move |cx| {
@@ -337,9 +486,28 @@ impl SidebarChrome {
         }
     }
 
+    fn capture_drop_scroll(&self, source: DragSource, cx: &App) -> Option<DropScrollAnchor> {
+        let session = self.session.upgrade()?;
+        let space = session.read(cx).store().workspaces().active();
+        let scroll = self.list_scroll.0.borrow().base_handle.clone();
+        DropScrollAnchor::capture(&self.displayed_rows, &scroll, source, space)
+    }
+
     fn arm_drag_press(&mut self, info: DragPressInfo, cx: &mut Context<Self>) {
+        if self.transfer.as_ref().is_some_and(|transfer| {
+            !matches!(info.source, DragSource::Tab(id) | DragSource::Essential(id) if transfer.id == id)
+        }) {
+            self.transfer = None;
+        }
+        self.drop_scroll_anchor = None;
+        let interrupted_drop = self.row_motion.waiting_for_drop();
+        self.row_motion.supersede_drop();
+        self.favorites.finish_without_tile(cx.theme(), true);
         self.dismiss_tab_preview(cx);
         self.drag.press(info);
+        if interrupted_drop {
+            self.update_row_drag_motion(cx);
+        }
         cx.notify();
     }
 
@@ -348,6 +516,7 @@ impl SidebarChrome {
             self.drag.clear();
             return;
         };
+        self.transfer = None;
         self.dismiss_tab_preview(cx);
         self.drag.begin(pointer);
 
@@ -366,10 +535,20 @@ impl SidebarChrome {
         // without stealing keyboard focus (`shell_view.cpp:1313`,
         // `tab_list_drag.cpp:19-22`).
         let weak = cx.entity().downgrade();
-        self.escape_subscription = Some(cx.intercept_keystrokes(move |event, _window, cx| {
+        self.escape_subscription = Some(cx.intercept_keystrokes(move |event, window, cx| {
             if event.keystroke.key == "escape" {
                 cx.stop_propagation();
-                drop(weak.update(cx, SidebarChrome::cancel_drag));
+                drop(weak.update(cx, |this, cx| {
+                    this.escape_subscription = None;
+                    this.autoscroll_active = false;
+                    let theme = cx.theme();
+                    let animate = theme.animations_enabled(cx);
+                    this.favorites.end_drag(false, theme, animate);
+                    this.drag
+                        .return_ghost(animate, window, cx, |this| &mut this.drag);
+                    this.update_row_drag_motion(cx);
+                    cx.notify();
+                }));
             }
         }));
     }
@@ -389,7 +568,8 @@ impl SidebarChrome {
             return;
         }
 
-        if self.drag.phase == DragPhase::Pressed {
+        let starting = self.drag.phase == DragPhase::Pressed;
+        if starting {
             let threshold = drag_threshold_px(cx);
             if !self
                 .drag
@@ -400,10 +580,14 @@ impl SidebarChrome {
             self.begin_drag(event.position, cx);
         }
 
+        let previous = (self.drag.target, self.drag.show_tile);
         self.drag.pointer = event.position;
         self.update_drag_target(cx);
+        let retained = self.drag.move_ghost(window, cx);
         self.maybe_step_autoscroll(window, cx);
-        cx.notify();
+        if starting || !retained || previous != (self.drag.target, self.drag.show_tile) {
+            cx.notify();
+        }
     }
 
     fn update_drag_target(&mut self, cx: &Context<Self>) {
@@ -414,11 +598,6 @@ impl SidebarChrome {
             return;
         };
 
-        self.drag
-            .recorder
-            .borrow_mut()
-            .retain_below(self.displayed_rows.len());
-
         if let Some(bounds) = *self.favorites_bounds_cell.borrow() {
             self.favorites.set_bounds(bounds);
         }
@@ -428,21 +607,26 @@ impl SidebarChrome {
         let pointer = self.drag.pointer;
 
         let target = {
-            let recorder = self.drag.recorder.borrow();
+            let mut recorder = self.drag.recorder.borrow_mut();
             let in_surface = recorder.surface_bounds.is_none_or(|b| {
                 pointer.x >= b.origin.x
                     && pointer.y >= b.origin.y
                     && pointer.x < b.origin.x + b.size.width
                     && pointer.y < b.origin.y + b.size.height
             });
-            if !in_surface {
+            let under_downloads = self.downloads_clip > Pixels::ZERO
+                && recorder
+                    .list_bounds
+                    .is_some_and(|bounds| pointer.y >= bounds.bottom());
+            if !in_surface || under_downloads {
                 DropTarget::None
             } else if self.favorites.dragging()
                 && let Some(slot) = self.favorites.slot_at_window_point(pointer, &theme)
             {
                 DropTarget::Essentials { slot }
             } else {
-                let slots = recorder.measured_slots();
+                let scroll = self.list_scroll.0.borrow().base_handle.clone();
+                let slots = recorder.measured_slots(&self.displayed_rows, Some(&scroll));
                 let session = session_entity.read(cx);
                 let store = session.store();
                 let rtl = store.window().right_to_left;
@@ -458,14 +642,18 @@ impl SidebarChrome {
                     source,
                     self.drag.pane,
                     &self.displayed_rows,
-                    &slots,
+                    slots,
                     store.folders(),
                     |dragged, target_tab| session.split_drop_at(dragged, target_tab),
                 )
             }
         };
 
+        let target_changed = self.drag.target != target;
         self.drag.target = target;
+        if target_changed {
+            self.update_row_drag_motion(cx);
+        }
         let gap = match target {
             DropTarget::Essentials { slot } => Some(slot),
             DropTarget::None
@@ -477,6 +665,22 @@ impl SidebarChrome {
         self.favorites.show_gap(gap, &theme, animate);
         self.drag.show_tile = matches!(target, DropTarget::Essentials { .. })
             || matches!(source, DragSource::Essential(_));
+    }
+
+    fn update_row_drag_motion(&mut self, cx: &App) {
+        let theme = cx.theme();
+        if theme.animations_enabled(cx) {
+            let scroll = self.list_scroll.0.borrow().base_handle.clone();
+            self.row_motion.track_drag(
+                &self.displayed_rows,
+                &scroll,
+                &self.drag,
+                theme,
+                Instant::now(),
+            );
+        } else {
+            self.row_motion.stop();
+        }
     }
 
     /// Frame-driven edge autoscroll (`tab_list_drag.cpp:486-504`).
@@ -542,15 +746,16 @@ impl SidebarChrome {
         cx: &App,
     ) -> Option<usize> {
         let session = self.session.upgrade()?;
-        let folders = session.read(cx).store().folders();
+        let store = session.read(cx).store();
+        let folders = store.folders();
         let mut subfolders = Vec::new();
         subfolders_in_order(folders.folders(), container, &mut subfolders);
-        let own_tabs: Vec<TabId> = self
-            .sections
-            .folder_tabs()
+        let own_tabs: Vec<TabId> = store
+            .tabs()
+            .tabs()
             .iter()
-            .filter(|row| row.folder == Some(container))
-            .map(|row| row.id)
+            .filter(|tab| kr_core::model::folder_order::is_own_tab(tab, container))
+            .map(|tab| tab.id)
             .collect();
         let mut children = Vec::new();
         merge_children(&subfolders, &own_tabs, &mut children);
@@ -564,12 +769,61 @@ impl SidebarChrome {
         ))
     }
 
-    fn on_drag_mouse_up(
-        &mut self,
-        event: &MouseUpEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn return_drag_to_source(&mut self, window: &Window, cx: &Context<Self>) {
+        let theme = cx.theme();
+        let source = match self.drag.source {
+            Some(DragSource::Essential(id)) => {
+                self.favorites.tile_bounds(id, theme).map(|bounds| {
+                    let (dx, dy, _) = self.favorites.sample_offset(id, Instant::now());
+                    bounds.origin + point(px(dx), px(dy))
+                })
+            }
+            Some(source) => {
+                let key = match source {
+                    DragSource::Tab(id) | DragSource::Essential(id) => DragSlotKey::Tab(id),
+                    DragSource::Folder(id) => DragSlotKey::Folder(id),
+                };
+                let scroll = self.list_scroll.0.borrow().base_handle.clone();
+                let mut recorder = self.drag.recorder.borrow_mut();
+                recorder
+                    .measured_slots(&self.displayed_rows, Some(&scroll))
+                    .iter()
+                    .find_map(|slot| {
+                        let row = self.displayed_rows.get(slot.index)?;
+                        if row.slot_key() != key {
+                            return None;
+                        }
+                        let bounds = if let Some(pane) = self.drag.pane {
+                            slot.panes.iter().flatten().find(|(id, _)| *id == pane)?.1
+                        } else {
+                            slot.bounds
+                        };
+                        let pose = self
+                            .row_motion
+                            .sample(key, Instant::now())
+                            .unwrap_or_default();
+                        Some(point(px(bounds.x), px(bounds.y)) + pose.offset)
+                    })
+            }
+            None => None,
+        };
+        if let Some(source) = source {
+            let grab = if self.drag.show_tile {
+                self.drag.tile_grab
+            } else {
+                self.drag.row_grab
+            };
+            self.drag.origin = source + point(px(grab.x), px(grab.y));
+            self.drag
+                .return_ghost(theme.animations_enabled(cx), window, cx, |this| {
+                    &mut this.drag
+                });
+        } else {
+            self.drag.clear();
+        }
+    }
+
+    fn on_drag_mouse_up(&mut self, event: &MouseUpEvent, window: &Window, cx: &mut Context<Self>) {
         if !self.drag.is_active() {
             return;
         }
@@ -691,14 +945,85 @@ impl SidebarChrome {
             }
         }
 
+        if matches!(
+            target,
+            DropTarget::List { .. } | DropTarget::Folder { .. } | DropTarget::Essentials { .. }
+        ) {
+            self.drop_scroll_anchor =
+                source.and_then(|source| self.capture_drop_scroll(source, cx));
+        }
+        let destination = self.session.upgrade().and_then(|session| {
+            let store = session.read(cx).store();
+            let destination = match (folder_drop, target, source) {
+                (Some(intent), _, _) => intent.destination(),
+                (
+                    None,
+                    DropTarget::List { .. } | DropTarget::Essentials { .. },
+                    Some(DragSource::Tab(id) | DragSource::Essential(id)),
+                ) => Destination::tab(
+                    TabDrop {
+                        tab: pane.unwrap_or(id),
+                        previous: neighbours.0,
+                        next: neighbours.1,
+                        section,
+                        displayed_space: None,
+                    },
+                    store,
+                ),
+                _ => return None,
+            };
+            (!destination.matches(store)).then_some(destination)
+        });
+        let drop_publication = destination
+            .filter(|_| cx.theme().animations_enabled(cx))
+            .and_then(|destination| {
+                let scroll = self.list_scroll.0.borrow().base_handle.clone();
+                self.row_motion.await_drop(
+                    &self.displayed_rows,
+                    &scroll,
+                    &self.drag,
+                    destination,
+                    cx.theme(),
+                    Instant::now(),
+                )
+            });
+
         let dropped_in_essentials = matches!(target, DropTarget::Essentials { .. });
         self.escape_subscription = None;
         self.autoscroll_active = false;
-        self.drag.clear();
         let theme = cx.theme().clone();
         let animate = theme.animations_enabled(cx);
-        self.favorites
-            .end_drag(dropped_in_essentials, &theme, animate);
+        if matches!(target, DropTarget::None | DropTarget::SplitBlocked { .. }) {
+            self.drag.move_ghost(window, cx);
+            self.return_drag_to_source(window, cx);
+        } else if let Some((generation, lifetime)) = drop_publication {
+            self.drag.move_ghost(window, cx);
+            self.drag.hold_ghost_for_drop();
+            cx.spawn_in(window, async move |weak, cx| {
+                cx.background_executor().timer(lifetime).await;
+                drop(cx.update(|window, cx| {
+                    drop(weak.update(cx, |this, cx| {
+                        if this.row_motion.timeout(generation) {
+                            this.favorites.finish_without_tile(cx.theme(), true);
+                            this.return_drag_to_source(window, cx);
+                            this.update_row_drag_motion(cx);
+                            cx.notify();
+                        }
+                    }));
+                }));
+            })
+            .detach();
+        } else {
+            self.drag.clear();
+        }
+        if drop_publication.is_none() {
+            self.update_row_drag_motion(cx);
+        }
+        self.favorites.end_drag(
+            dropped_in_essentials && drop_publication.is_some(),
+            &theme,
+            animate,
+        );
         cx.notify();
 
         let Some(src) = source else {
@@ -811,6 +1136,11 @@ impl SidebarChrome {
                 session_entity.update(cx, |s, cx| s.handle_workspace_swipe(input, cx));
             consumed |= step_consumed;
         }
+        let strip_offset = self.swipe.tracking_offset();
+        let strip_width = self.layout.sidebar.width;
+        session_entity.update(cx, |s, cx| {
+            s.preview_workspace_swipe(strip_offset, consumed, strip_width, cx);
+        });
         if consumed {
             cx.stop_propagation();
             cx.notify();
@@ -842,21 +1172,61 @@ impl SidebarChrome {
         reason = "GPUI on_hover listener callback signature"
     )]
     fn on_library_hover(&mut self, hovered: &bool, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.library_hovered == *hovered {
+        self.hover_library(*hovered, cx);
+    }
+
+    /// Window-space bounds of the row or Essential tile a title editor anchors
+    /// to (`TabList::TabRenameAnchor`, `tab_list.cpp:64-72`).
+    pub(crate) fn rename_anchor(
+        &self,
+        target: crate::session::rename::RenameTarget,
+        cx: &App,
+    ) -> Option<Bounds<Pixels>> {
+        use crate::session::rename::RenameTarget;
+        if let RenameTarget::Tab(tab) = target
+            && let Some(tile) = self.favorites.tile_bounds(tab, cx.theme())
+        {
+            return Some(tile);
+        }
+        let index = self.displayed_rows.iter().position(|row| match target {
+            RenameTarget::Tab(tab) => row.tab_id() == Some(tab),
+            RenameTarget::Folder(folder) => row.folder_id() == Some(folder),
+        })?;
+        let scroll = self.list_scroll.0.borrow().base_handle.clone();
+        let mut recorder = self.drag.recorder.borrow_mut();
+        let slot = recorder
+            .measured_slots(&self.displayed_rows, Some(&scroll))
+            .iter()
+            .find(|slot| slot.index == index)?;
+        let row = self.displayed_rows.get(index)?;
+        let offset = self
+            .row_motion
+            .sample(row.slot_key(), Instant::now())
+            .map_or_else(GpuiPoint::default, |pose| pose.offset);
+        Some(Bounds::new(
+            point(px(slot.bounds.x), px(slot.bounds.y)) + offset,
+            gpui::size(px(slot.bounds.width), px(slot.bounds.height)),
+        ))
+    }
+
+    /// Plays the Library sprite toward its hovered or resting frame. The
+    /// sidebar and the horizontal toolbar's Library buttons share the sprite.
+    pub(crate) fn hover_library(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.library_hovered == hovered {
             return;
         }
-        self.library_hovered = *hovered;
+        self.library_hovered = hovered;
         let theme = cx.theme();
         let animations = theme.animations_enabled(cx);
         let duration_ms = theme
-            .duration(if *hovered {
+            .duration(if hovered {
                 LIBRARY.button_hover_ms
             } else {
                 LIBRARY.button_unhover_ms
             })
             .as_secs_f32()
             * 1000.0;
-        let target = if *hovered {
+        let target = if hovered {
             Sprite::Library.frame_count().saturating_sub(1)
         } else {
             0
@@ -874,6 +1244,17 @@ impl SidebarChrome {
         if !self.favorites.is_visible() {
             return None;
         }
+        if let Some(probe) = self.favorites.queue_tile_measurement() {
+            let weak = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                drop(weak.update(cx, |this, cx| {
+                    if this.favorites.settle_measured_tile(&probe, cx.theme()) {
+                        this.drag.release_drop_ghost();
+                        cx.notify();
+                    }
+                }));
+            });
+        }
         let session_entity = self.session.upgrade()?;
         let session = session_entity.read(cx);
         let store = session.store();
@@ -887,6 +1268,7 @@ impl SidebarChrome {
         let gray_sleeping = gray_sleeping_tabs(store.settings().appearance().flags);
         let active_tab = store.multi_page().presented_tab(tabs_state.active());
         let theme = cx.theme();
+        let ink = session.control_ink(cx).0;
         let now = Instant::now();
         self.favorites.prune_settled(now);
 
@@ -909,8 +1291,44 @@ impl SidebarChrome {
             .filter_map(|(idx, &id)| {
                 let tab = tabs_state.find(id)?;
                 let is_active = active_tab == Some(id);
-                let is_dragged = self.favorites.dragged() == Some(id);
                 let origin = self.favorites.cell_origin(idx, theme);
+                let cell = div()
+                    .absolute()
+                    .left(px(origin.x))
+                    .top(px(origin.y))
+                    .w(px(cell_w.max(0.0)))
+                    .h(px(cell_h.max(0.0)));
+                if let Some(transfer) = self
+                    .transfer
+                    .as_ref()
+                    .filter(|transfer| transfer.to == SlotKind::Essential && transfer.id == id)
+                {
+                    return Some(
+                        cell.children(transfer.probe().map(transfer_motion::record))
+                            .into_any_element(),
+                    );
+                }
+                if let Some(probe) = self.favorites.tile_probe(id) {
+                    return Some(
+                        cell.child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    probe.set(Some(window.visual_bounds(bounds)));
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                if self.favorites.dragged() == Some(id)
+                    || self.drag.shows_ghost()
+                        && self.drag.source == Some(DragSource::Essential(id))
+                {
+                    return None;
+                }
                 let (dx, dy, tile_anim) = self.favorites.sample_offset(id, now);
                 animating |= tile_anim;
                 let bg = if is_active {
@@ -953,8 +1371,8 @@ impl SidebarChrome {
                 let tile_hover_entity = cx.entity().downgrade();
                 let tile_hover_session = self.session.clone();
                 let tile_probe = canvas(
-                    move |bounds, _, _| {
-                        *tile_bounds_paint.borrow_mut() = Some(bounds);
+                    move |bounds, window, _| {
+                        *tile_bounds_paint.borrow_mut() = Some(window.visual_bounds(bounds));
                     },
                     |_, (), _, _| {},
                 )
@@ -963,124 +1381,125 @@ impl SidebarChrome {
                 let marker = containers.marker(id, tab.space, hide_default);
                 let container_color = (marker.a() > 0).then(|| core_color_to_rgba(marker));
 
-                Some(
-                    div()
-                        .id(("essential", id.get()))
-                        .role(Role::Tab)
-                        .aria_label(title)
-                        .aria_selected(is_active)
-                        .absolute()
-                        .left(px(origin.x + dx))
-                        .top(px(origin.y + dy))
-                        .w(px(cell_w.max(0.0)))
-                        .h(px(cell_h.max(0.0)))
-                        .rounded(radius)
-                        .border(border_w)
-                        .border_color(border_color)
-                        .bg(bg)
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_hover(move |hovered, _window, cx| {
-                            if *hovered {
-                                let dragging = tile_hover_entity
-                                    .read_with(cx, |this, _| this.drag.is_dragging())
-                                    .unwrap_or(false);
-                                if dragging {
-                                    return;
-                                }
-                                let Some(bounds) = *tile_bounds_hover.borrow() else {
-                                    return;
-                                };
-                                if let Some(s) = tile_hover_session.upgrade() {
-                                    s.update(cx, |s, cx| {
-                                        let anchor = s.surface_bounds_to_frame(true, bounds);
-                                        s.schedule_tab_preview(id, anchor, true, cx);
-                                    });
-                                }
-                            } else if let Some(s) = tile_hover_session.upgrade() {
-                                s.update(cx, |s, cx| s.note_tab_preview_exit(id, cx));
+                let tile = div()
+                    .id(("essential", id.get()))
+                    .role(Role::Tab)
+                    .aria_label(title)
+                    .aria_selected(is_active)
+                    .size_full()
+                    .rounded(radius)
+                    .border(border_w)
+                    .border_color(border_color)
+                    .bg(bg)
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_hover(move |hovered, _window, cx| {
+                        if *hovered {
+                            let dragging = tile_hover_entity
+                                .read_with(cx, |this, _| this.drag.is_dragging())
+                                .unwrap_or(false);
+                            if dragging {
+                                return;
                             }
-                        })
-                        .opacity(if is_dragged { 0.0 } else { 1.0 })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
-                                // Essentials activate on press (`favorites_grid.cpp:225`)
-                                // and arm drag in case the pointer crosses threshold.
-                                this.request(cx, move |browser, cx| browser.activate_tab(id, cx));
-                                let (tile_origin, w, h) = tile_bounds_cell.borrow().map_or(
-                                    (event.position, cell_w, cell_h),
-                                    |b| {
-                                        (
-                                            b.origin,
-                                            f32::from(b.size.width),
-                                            f32::from(b.size.height),
-                                        )
+                            let Some(bounds) = *tile_bounds_hover.borrow() else {
+                                return;
+                            };
+                            if let Some(s) = tile_hover_session.upgrade() {
+                                s.update(cx, |s, cx| {
+                                    let anchor = s.surface_bounds_to_frame(true, bounds);
+                                    s.schedule_tab_preview(id, anchor, true, cx);
+                                });
+                            }
+                        } else if let Some(s) = tile_hover_session.upgrade() {
+                            s.update(cx, |s, cx| s.note_tab_preview_exit(id, cx));
+                        }
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                            // Essentials activate on press (`favorites_grid.cpp:225`)
+                            // and arm drag in case the pointer crosses threshold.
+                            this.request(cx, move |browser, cx| browser.activate_tab(id, cx));
+                            let (tile_origin, w, h) = tile_bounds_cell
+                                .borrow()
+                                .map_or((event.position, cell_w, cell_h), |b| {
+                                    (b.origin, f32::from(b.size.width), f32::from(b.size.height))
+                                });
+                            this.arm_drag_press(
+                                DragPressInfo {
+                                    source: DragSource::Essential(id),
+                                    pane: None,
+                                    label: drag_title.clone(),
+                                    favicon: drag_favicon.clone(),
+                                    origin: event.position,
+                                    grab: Point {
+                                        x: f32::from(event.position.x - tile_origin.x),
+                                        y: f32::from(event.position.y - tile_origin.y),
                                     },
-                                );
-                                this.arm_drag_press(
-                                    DragPressInfo {
-                                        source: DragSource::Essential(id),
-                                        pane: None,
-                                        label: drag_title.clone(),
-                                        favicon: drag_favicon.clone(),
-                                        origin: event.position,
-                                        grab: Point {
-                                            x: f32::from(event.position.x - tile_origin.x),
-                                            y: f32::from(event.position.y - tile_origin.y),
-                                        },
-                                        width: w,
-                                        height: h,
-                                    },
-                                    cx,
-                                );
-                            }),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Middle,
-                            cx.listener(move |this, _event, _window, cx| {
-                                this.request(cx, move |browser, cx| browser.close_tab(id, cx));
-                            }),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
-                                cx.stop_propagation();
-                                if let Some(s) = this.session.upgrade() {
-                                    s.update(cx, |s, cx| {
-                                        let anchor = s.surface_point_to_frame(true, event.position);
-                                        let _ = s.request_menu(
-                                            MenuKind::Tab,
-                                            id.get(),
-                                            anchor,
-                                            event.modifiers.shift,
-                                            cx,
-                                        );
-                                    });
-                                }
-                            }),
-                        )
-                        .child(tile_probe)
-                        .when_some(container_color, |el, color| {
-                            el.child(kr_ui::ContainerMarker::new(
-                                color,
-                                gpui::Corners::all(radius),
-                            ))
-                        })
-                        .child(div().opacity(icon_opacity).child(render_site_icon(
-                            favicon,
-                            if is_active {
-                                theme.palette.icon
-                            } else {
-                                theme.chrome_ink.icon
-                            },
-                            IconSurface::Chrome,
-                            theme.spacing.icon_size,
-                        )))
-                        .into_any_element(),
-                )
+                                    width: w,
+                                    height: h,
+                                },
+                                cx,
+                            );
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _event, _window, cx| {
+                            this.request(cx, move |browser, cx| browser.close_tab(id, cx));
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            if let Some(s) = this.session.upgrade() {
+                                s.update(cx, |s, cx| {
+                                    let anchor = s.surface_point_to_frame(true, event.position);
+                                    let _ = s.request_menu(
+                                        MenuKind::Tab,
+                                        id.get(),
+                                        anchor,
+                                        event.modifiers.shift,
+                                        cx,
+                                    );
+                                });
+                            }
+                        }),
+                    )
+                    .child(tile_probe)
+                    .when_some(container_color, |el, color| {
+                        el.child(kr_ui::ContainerMarker::new(
+                            color,
+                            gpui::Corners::all(radius),
+                        ))
+                    })
+                    .child(div().opacity(icon_opacity).child(render_site_icon(
+                        favicon,
+                        if is_active {
+                            theme.palette.icon
+                        } else {
+                            ink.icon
+                        },
+                        IconSurface::Chrome,
+                        theme.spacing.icon_size,
+                    )))
+                    .into_any_element();
+                let content = if dx.abs() > 0.0 || dy.abs() > 0.0 {
+                    gpui::transformed(
+                        tile,
+                        gpui::SubtreeTransform {
+                            offset: point(px(dx), px(dy)),
+                            ..gpui::SubtreeTransform::default()
+                        },
+                    )
+                    .into_any_element()
+                } else {
+                    tile
+                };
+                Some(cell.child(content).into_any_element())
             })
             .collect();
 
@@ -1190,29 +1609,47 @@ impl SidebarChrome {
             family: theme.typography.family.clone(),
             ..Font::default()
         };
-        let color = theme.chrome_ink.text.into();
 
-        let sidebar_pad: f32 = theme.spacing.sidebar_padding.into();
-        let tab_pad: f32 = theme.spacing.tab_padding.into();
-        let icon_w: f32 = theme.spacing.icon_size.into();
-        let gap: f32 = theme.spacing.tab_icon_gap.into();
-        let close_w: f32 = theme.spacing.close_button_size.into();
-        let base_avail_text = (self.layout.sidebar.width
-            - 2.0 * sidebar_pad
-            - tab_pad
-            - tab_pad * 0.5
-            - icon_w
-            - close_w
-            - 2.0 * gap)
-            .max(0.0);
-
-        let ellipsis = &mut self.title_ellipsis;
+        // Titles clip at the row's title column and fade their tail instead of
+        // showing an ellipsis; shaped lines are cached so re-renders never re-shape.
+        let title_fade = &mut self.title_fade;
+        let ink = session.control_ink(cx).0;
+        let animate = theme.animations_enabled(cx);
         let mut out = Vec::with_capacity(range.len());
+        let now = Instant::now();
 
+        let ghost_row = self.drag.ghost_row();
         for slot_index in range {
             let Some(&row) = self.displayed_rows.get(slot_index) else {
                 continue;
             };
+            if ghost_row == Some(row.slot_key()) {
+                // The decorative ghost represents this row during drag and
+                // settlement. Preserve its layout slot without a second
+                // paint, focus target, or hit region.
+                out.push(div().h(slot_h).w_full().into_any_element());
+                continue;
+            }
+            if let Some(transfer) = self.transfer.as_ref().filter(|transfer| {
+                transfer.to == SlotKind::Row && row.tab_id() == Some(transfer.id)
+            }) {
+                out.push(
+                    div()
+                        .relative()
+                        .h(slot_h)
+                        .pb(theme.spacing.tab_gap)
+                        .child(
+                            div()
+                                .relative()
+                                .h(row_height)
+                                .w_full()
+                                .children(transfer.probe().map(transfer_motion::record)),
+                        )
+                        .into_any_element(),
+                );
+                continue;
+            }
+            let out_len = out.len();
             match row {
                 DisplayedRow::Folder {
                     id,
@@ -1229,7 +1666,25 @@ impl SidebarChrome {
                         .iter()
                         .find(|r| r.kind == FolderRowKind::Folder(id))
                         .is_some_and(|r| r.contains_active);
-                    let name = SharedString::from(folder.name.clone());
+                    let name =
+                        kr_core::presentation::menus::live_folder::live_folder_default_name(folder)
+                            .map_or_else(
+                                || SharedString::from(folder.name.clone()),
+                                |key| kr_i18n::text(key.fluent_id()),
+                            );
+                    let live_status =
+                        kr_core::presentation::menus::live_folder::present_live_folder_feedback(
+                            folder,
+                        );
+                    let live_label = live_status.map(|status| {
+                        t!(
+                            "folders-live-folder-row-status",
+                            folder = name.as_ref(),
+                            status = status.text
+                        )
+                    });
+                    let rename =
+                        session.inline_rename(crate::session::rename::RenameTarget::Folder(id));
                     let drag_name = name.clone();
                     let inset = folder_row_inset(depth);
                     let highlighted = highlighted_folder == Some(id);
@@ -1248,7 +1703,6 @@ impl SidebarChrome {
                         }
                     };
                     let hover = theme.palette.tab_hover;
-                    let radius = theme.resolve_radius(theme.radii.tab);
                     let provider = match folder.live_kind {
                         LiveFolderProvider::Off => LiveFolderProviderKind::None,
                         LiveFolderProvider::Rss => LiveFolderProviderKind::Rss,
@@ -1256,26 +1710,41 @@ impl SidebarChrome {
                             LiveFolderProviderKind::GitHub
                         }
                     };
-                    let folder_icon = FolderIcon::new(("folder-icon", id.get()))
-                        .open(!collapsed)
-                        .active(contains_active)
-                        .provider(provider)
-                        .size(FOLDER.size)
-                        .animate(theme.animations_enabled(cx))
-                        .glyph(
-                            (!folder.glyph.is_empty())
-                                .then(|| SharedString::from(folder.glyph.clone())),
-                        );
+                    let artwork = FolderArtwork {
+                        id,
+                        name: name.clone(),
+                        glyph: (!folder.glyph.is_empty())
+                            .then(|| SharedString::from(folder.glyph.clone())),
+                        provider,
+                        open: !collapsed,
+                        active: contains_active,
+                        status: live_status
+                            .filter(|_| !icon_only && !narrow_rail)
+                            .map(|status| {
+                                if status.warning {
+                                    IconRole::Warning
+                                } else {
+                                    IconRole::Reload
+                                }
+                            }),
+                        inset: px(inset),
+                        icon_only,
+                    };
+                    if animate {
+                        self.row_motion.exits.capture_folder(slot_index, &artwork);
+                    }
+                    let folder_icon = artwork.icon(animate);
 
                     let row_bounds: Rc<RefCell<Option<Bounds<Pixels>>>> =
                         Rc::new(RefCell::new(None));
                     let row_bounds_paint = Rc::clone(&row_bounds);
                     let rec_paint = Rc::clone(&recorder);
                     let probe = canvas(
-                        move |bounds, _, _| {
-                            *row_bounds_paint.borrow_mut() = Some(bounds);
+                        move |bounds, window, _| {
+                            *row_bounds_paint.borrow_mut() = Some(window.visual_bounds(bounds));
                             rec_paint.borrow_mut().record_slot(
                                 slot_index,
+                                DragSlotKey::Folder(id),
                                 bounds,
                                 false,
                                 [None; MAX_SPLIT_MEMBERS],
@@ -1287,6 +1756,16 @@ impl SidebarChrome {
                     .inset_0();
                     let row_bounds_down = Rc::clone(&row_bounds);
                     let row_bounds_right = Rc::clone(&row_bounds);
+                    let icon_bounds = Rc::new(Cell::new(None));
+                    let icon_bounds_right = Rc::clone(&icon_bounds);
+                    let icon_probe = canvas(
+                        move |bounds, window, _| {
+                            icon_bounds.set(Some(window.visual_bounds(bounds)));
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0();
 
                     out.push(
                         div()
@@ -1294,22 +1773,10 @@ impl SidebarChrome {
                             .h(slot_h)
                             .pb(theme.spacing.tab_gap)
                             .child(
-                                div()
+                                artwork.layout(row_height, theme)
                                     .id(("folder", id.get()))
                                     .role(Role::Button)
-                                    .aria_label(name.clone())
-                                    .relative()
-                                    .h(row_height)
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .when(icon_only, Styled::justify_center)
-                                    .when(!icon_only, |el| {
-                                        el.gap(theme.spacing.tab_icon_gap)
-                                            .pl(px(inset))
-                                            .pr(theme.spacing.tab_padding)
-                                    })
-                                    .rounded(radius)
+                                    .aria_label(live_label.unwrap_or_else(|| name.clone()))
                                     .bg(bg)
                                     .when(!highlighted, |el| el.hover(move |s| s.bg(hover)))
                                     .on_mouse_down(
@@ -1322,13 +1789,25 @@ impl SidebarChrome {
                                                 cx.stop_propagation();
                                                 if let Some(s) = this.session.upgrade() {
                                                     let row_bounds = *row_bounds_right.borrow();
+                                                    let icon_bounds = icon_bounds_right.get();
                                                     let pos = event.position;
                                                     s.update(cx, |s, cx| {
                                                         let anchor = row_bounds.map_or_else(
                                                             || s.surface_point_to_frame(true, pos),
                                                             |b| s.surface_bounds_to_frame(true, b),
                                                         );
-                                                        s.request_folder_menu(id, anchor, cx);
+                                                        let icon_anchor =
+                                                            icon_bounds.map_or(anchor, |bounds| {
+                                                                s.surface_bounds_to_frame(
+                                                                    true, bounds,
+                                                                )
+                                                            });
+                                                        s.request_folder_menu(
+                                                            id,
+                                                            anchor,
+                                                            icon_anchor,
+                                                            cx,
+                                                        );
                                                     });
                                                 }
                                             },
@@ -1397,19 +1876,40 @@ impl SidebarChrome {
                                         });
                                     }))
                                     .child(probe)
-                                    .child(folder_icon)
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_none()
+                                            .size(FOLDER.size)
+                                            .child(folder_icon)
+                                            .child(icon_probe),
+                                    )
                                     .when(!icon_only, |el| {
                                         el.child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .font_family(theme.typography.family.clone())
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_size(font_size)
-                                                .text_color(theme.chrome_ink.text)
-                                                .child(name),
+                                            FolderArtwork::title(theme)
+                                                .when(rename.is_none(), |title| title.child(name))
+                                                .when_some(rename, |title, editor| {
+                                                    title.child(editor)
+                                                }),
+                                        )
+                                    })
+                                    .when_some(live_status.filter(|_| !icon_only && !narrow_rail), |row, status| {
+                                        let label = SharedString::from(status.text.to_owned());
+                                        let session = self.session.clone();
+                                        row.child(
+                                            div().id(("live-folder-status", id.get())).flex_none()
+                                                .aria_label(label.clone())
+                                                .on_hover(move |&hovered, window, cx| {
+                                                    let key = ("live-folder-status", id.get()).into();
+                                                    if hovered {
+                                                        if let Some(session) = session.upgrade() {
+                                                            crate::chrome::tooltip::tooltip_hover(key, label.clone(), Rc::clone(session.read(cx).host()), window, cx);
+                                                        }
+                                                    } else {
+                                                        crate::chrome::tooltip::tooltip_leave(&key, cx);
+                                                    }
+                                                })
+                                                .children(artwork.status.map(|role| FolderArtwork::status_icon(role, theme))),
                                         )
                                     }),
                             )
@@ -1439,12 +1939,8 @@ impl SidebarChrome {
                     } else {
                         0.0
                     };
-                    let avail_text = (base_avail_text - (inset - tab_pad).max(0.0)).max(0.0);
-                    let display_title = if icon_only || avail_text <= 0.0 {
-                        title.clone()
-                    } else {
-                        ellipsis.truncate(&title, px(avail_text), font_size, &font, color, window)
-                    };
+                    let title_line = (!icon_only && !title.is_empty())
+                        .then(|| title_fade.shape(&title, font_size, &font, window));
                     let marker = containers.marker(id, tab.space, hide_default);
                     let container_color = (marker.a() > 0).then(|| core_color_to_rgba(marker));
 
@@ -1463,14 +1959,16 @@ impl SidebarChrome {
                                         .favicon
                                         .and_then(|img_id| session.resolve_image(img_id)),
                                     active: active == Some(pane_id),
-                                    on_activate: Box::new(cx.listener(move |this, _, _, cx| {
-                                        if this.drag.is_dragging() {
-                                            return;
-                                        }
-                                        this.request(cx, move |browser, cx| {
-                                            browser.activate_tab(pane_id, cx);
-                                        });
-                                    })),
+                                    on_activate: Some(Box::new(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if this.drag.is_dragging() {
+                                                return;
+                                            }
+                                            this.request(cx, move |browser, cx| {
+                                                browser.activate_tab(pane_id, cx);
+                                            });
+                                        },
+                                    ))),
                                     on_hover: Some(Box::new(
                                         move |hovered, bounds, _window, cx| {
                                             if hovered {
@@ -1516,7 +2014,11 @@ impl SidebarChrome {
                     let drag_entity = cx.entity().downgrade();
                     let row_hover_entity = drag_entity.clone();
                     let row_hover_session = self.session.clone();
-                    let row_elem = TabRow::new(id, slot_index, title, display_title)
+                    let row_elem = TabRow::new(id, slot_index, title, title_line)
+                        .chrome_ink(ink)
+                        .rename(
+                            session.inline_rename(crate::session::rename::RenameTarget::Tab(id)),
+                        )
                         .favicon(favicon)
                         .active(is_active)
                         .sleeping(gray_sleeping && tab.flags.has(TabFlag::Sleeping))
@@ -1526,7 +2028,11 @@ impl SidebarChrome {
                         .depth_inset(inset)
                         .container_color(container_color)
                         .position(slot_index + 1, total_tabs.max(1))
-                        .split_panes(pane_views)
+                        .split_panes(pane_views);
+                    if animate {
+                        self.row_motion.exits.capture_tab(id, slot_index, &row_elem);
+                    }
+                    let row_elem = row_elem
                         .recorder(Rc::clone(&recorder))
                         .on_hover(move |hovered, bounds, _window, cx| {
                             if hovered {
@@ -1549,8 +2055,14 @@ impl SidebarChrome {
                                 s.update(cx, |s, cx| s.note_tab_preview_exit(id, cx));
                             }
                         })
-                        .on_activate(cx.listener(move |this, _, _, cx| {
+                        .on_activate(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                             if this.drag.is_dragging() {
+                                return;
+                            }
+                            if event.click_count() == 2 {
+                                this.request(cx, move |browser, cx| {
+                                    browser.request_tab_rename(id, cx);
+                                });
                                 return;
                             }
                             this.request(cx, move |browser, cx| browser.activate_tab(id, cx));
@@ -1615,6 +2127,7 @@ impl SidebarChrome {
                         move |bounds, _, _| {
                             rec_paint.borrow_mut().record_slot(
                                 slot_index,
+                                DragSlotKey::PinnedHeader,
                                 bounds,
                                 false,
                                 [None; MAX_SPLIT_MEMBERS],
@@ -1661,6 +2174,7 @@ impl SidebarChrome {
                         move |bounds, _, _| {
                             rec_paint.borrow_mut().record_slot(
                                 slot_index,
+                                DragSlotKey::TodayHeader,
                                 bounds,
                                 false,
                                 [None; MAX_SPLIT_MEMBERS],
@@ -1676,40 +2190,12 @@ impl SidebarChrome {
                             .relative()
                             .h(slot_h)
                             .pb(theme.spacing.tab_gap)
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .px(theme.spacing.tab_padding)
                             .child(probe)
-                            .when(!icon_only, |el| {
-                                el.child(
-                                    div()
-                                        .flex_1()
-                                        .h(theme.spacing.separator_thickness)
-                                        .bg(theme.palette.separator),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(theme.typography.family.clone())
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_size(theme.scale_font(theme.typography.size_small))
-                                        .text_color(theme.chrome_ink.muted)
-                                        .child(t!("library-today")),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .h(theme.spacing.separator_thickness)
-                                        .bg(theme.palette.separator),
-                                )
-                            })
-                            .when(icon_only, |el| {
-                                el.child(
-                                    div()
-                                        .w_full()
-                                        .h(theme.spacing.separator_thickness)
-                                        .bg(theme.palette.separator),
-                                )
+                            .child(super::clear_tabs::Divider {
+                                sidebar_hovered: self.sidebar_hovered,
+                                icon_only,
+
+                                session: self.session.clone(),
                             })
                             .into_any_element(),
                     );
@@ -1720,6 +2206,7 @@ impl SidebarChrome {
                         move |bounds, _, _| {
                             rec_paint.borrow_mut().record_slot(
                                 slot_index,
+                                DragSlotKey::NewTabRow,
                                 bounds,
                                 false,
                                 [None; MAX_SPLIT_MEMBERS],
@@ -1787,6 +2274,12 @@ impl SidebarChrome {
                     );
                 }
             }
+            if out.len() > out_len
+                && let Some(pose) = self.row_motion.sample(row.slot_key(), now)
+                && let Some(row_element) = out.pop()
+            {
+                out.push(gpui::transformed(row_element, pose).into_any_element());
+            }
         }
 
         out
@@ -1794,6 +2287,7 @@ impl SidebarChrome {
 
     fn render_workspace_row(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let ink = self.control_ink(cx).0;
         let session_entity = self.session.upgrade();
         let session_ref = session_entity.as_ref().map(|s| s.read(cx));
         let incognito = session_ref.is_some_and(|s| s.store().window().theme.incognito);
@@ -1812,7 +2306,7 @@ impl SidebarChrome {
         let active_id = active_space.and_then(|s| s.id);
         let icon_tint = active_space
             .filter(|s| !theme.system.high_contrast && s.color.a() > 0)
-            .map_or(theme.chrome_ink.icon, |s| core_color_to_rgba(s.color));
+            .map_or(ink.icon, |s| core_color_to_rgba(s.color));
 
         let glyph_str = if narrow && !incognito {
             NARROW_RAIL_SPACE_GLYPH
@@ -1925,21 +2419,29 @@ impl SidebarChrome {
                         .font_family(theme.typography.family.clone())
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(theme.scale_font(theme.typography.size_workspace))
-                        .text_color(theme.chrome_ink.muted)
+                        .text_color(ink.muted)
                         .child(name),
                 )
                 .child(
                     IconView::new(Icon::Role(IconRole::ChevronDown))
                         .size(theme.spacing.icon_size)
-                        .color(theme.chrome_ink.muted)
+                        .color(ink.muted)
                         .surface(IconSurface::Chrome),
                 )
             })
             .into_any_element()
     }
 
+    fn control_ink(&self, cx: &App) -> (kr_ui::ChromeInk, bool) {
+        self.session.upgrade().map_or_else(
+            || (cx.theme().chrome_ink, false),
+            |session| session.read(cx).control_ink(cx),
+        )
+    }
+
     fn render_footer(&self, creating_space: bool, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let ink = self.control_ink(cx).0;
         let icons = self.layout.sidebar_icon_only;
         let hover = theme.palette.tab_hover;
         let button_radius = theme.resolve_radius(theme.radii.button);
@@ -1990,7 +2492,7 @@ impl SidebarChrome {
                 )
                 .size(theme.spacing.button_size)
                 .icon_size(theme.spacing.icon_size)
-                .color(theme.chrome_ink.icon)
+                .color(ink.icon)
                 .surface(IconSurface::Chrome)
                 .enabled(!creating_space)
                 .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
@@ -2053,7 +2555,7 @@ impl SidebarChrome {
                 let tint = if !high_contrast && space.color.a() > 0 {
                     core_color_to_rgba(space.color)
                 } else {
-                    theme.chrome_ink.icon
+                    ink.icon
                 };
                 let opacity = if is_active || high_contrast {
                     1.0
@@ -2185,6 +2687,141 @@ impl SidebarChrome {
     /// Renders the complete vertical sidebar, optionally mounting the
     /// single-sidebar (`ToolbarLayout::Single`) header rows above the workspace
     /// switcher (`sidebar_chrome.cpp:106-108`).
+    fn sync_transfer_frame(&mut self, window: &Window, cx: &Context<Self>) {
+        let Some(transfer) = self.transfer.as_mut() else {
+            return;
+        };
+        let theme = cx.theme();
+        if !theme.animations_enabled(cx)
+            || transfer.expired(
+                Instant::now(),
+                window,
+                theme.duration(kr_ui::tokens::motion::SIDEBAR_PIN_MS),
+            )
+        {
+            self.transfer = None;
+        } else if let Some(probe) = transfer.queue(window) {
+            let weak = cx.weak_entity();
+            window.on_next_frame(move |_, cx| {
+                drop(weak.update(cx, |this, cx| {
+                    let Some(transfer) = this
+                        .transfer
+                        .as_mut()
+                        .filter(|transfer| transfer.owns(&probe))
+                    else {
+                        return;
+                    };
+                    if !transfer.measured(&probe) {
+                        this.transfer = None;
+                    }
+                    cx.notify();
+                }));
+            });
+        } else {
+            window.request_animation_frame();
+        }
+    }
+
+    fn render_transfer(&mut self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let transfer = self.transfer.as_ref()?;
+        let id = transfer.id;
+        let to = transfer.to;
+        let origin = self.drag.recorder.borrow().surface_bounds?.origin;
+        let session = self.session.upgrade()?;
+        let model = session.read(cx);
+        let tab = model.store().tabs().find(id)?;
+        let theme = cx.theme();
+        let title = SharedString::from(tab.title.clone());
+        let font = Font {
+            family: theme.typography.family.clone(),
+            ..Font::default()
+        };
+        let line = self.title_fade.shape(
+            &title,
+            theme.scale_font(theme.typography.size),
+            &font,
+            window,
+        );
+        let pose = transfer.sample(Instant::now(), theme);
+        let favicon = tab.favicon.and_then(|image| model.resolve_image(image));
+        let drag_favicon = favicon.clone();
+        let drag_title = title.clone();
+        let artwork = transfer_motion::Artwork {
+            title,
+            line,
+            favicon,
+            active: model
+                .store()
+                .multi_page()
+                .presented_tab(model.store().tabs().active())
+                == Some(id),
+        };
+        Some(
+            transfer_motion::render(id, pose, origin, artwork, theme)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        let origin = pose.bounds.origin;
+                        this.arm_drag_press(
+                            DragPressInfo {
+                                source: match to {
+                                    SlotKind::Row => DragSource::Tab(id),
+                                    SlotKind::Essential => DragSource::Essential(id),
+                                },
+                                pane: None,
+                                label: drag_title.clone(),
+                                favicon: drag_favicon.clone(),
+                                origin: event.position,
+                                grab: Point {
+                                    x: f32::from(event.position.x - origin.x),
+                                    y: f32::from(event.position.y - origin.y),
+                                },
+                                width: f32::from(pose.bounds.size.width),
+                                height: f32::from(pose.bounds.size.height),
+                            },
+                            cx,
+                        );
+                    }),
+                )
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    if !this.drag.is_dragging() {
+                        let rename = to == SlotKind::Row && event.click_count() == 2;
+                        this.request(cx, move |browser, cx| {
+                            if rename {
+                                browser.request_tab_rename(id, cx);
+                            } else {
+                                browser.activate_tab(id, cx);
+                            }
+                        });
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, _, cx| {
+                        this.request(cx, move |browser, cx| browser.close_tab(id, cx));
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let Some(session) = this.session.upgrade() else {
+                            return;
+                        };
+                        let full = event.modifiers.shift;
+                        cx.defer(move |cx| {
+                            session.update(cx, |session, cx| {
+                                let anchor = session.surface_bounds_to_frame(true, pose.bounds);
+                                let _ =
+                                    session.request_menu(MenuKind::Tab, id.get(), anchor, full, cx);
+                            });
+                        });
+                    }),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(crate) fn render_with_header(
         &mut self,
         single_header: Option<AnyElement>,
@@ -2215,6 +2852,8 @@ impl SidebarChrome {
             });
         }
 
+        self.sync_transfer_frame(window, cx);
+        let transfer = self.render_transfer(window, cx);
         let essentials = self.render_favorites_grid(window, cx);
         let theme = cx.theme();
         let pad = if self.layout.sidebar_icon_only {
@@ -2265,28 +2904,58 @@ impl SidebarChrome {
         .absolute()
         .inset_0();
 
+        let (downloads_clip, clip_animating) = self
+            .session
+            .upgrade()
+            .map_or((Pixels::ZERO, false), |session| {
+                session.read(cx).download_shelf().read(cx).sidebar_clip(cx)
+            });
+        self.downloads_clip = downloads_clip;
+        if clip_animating {
+            window.request_animation_frame();
+        }
         let list_recorder = Rc::clone(&self.drag.recorder);
         let list_probe = canvas(
-            move |bounds, _, _| {
-                list_recorder.borrow_mut().list_bounds = Some(bounds);
+            move |bounds, window, _| {
+                list_recorder.borrow_mut().list_bounds =
+                    Some(bounds.intersect(&window.content_mask().bounds));
             },
             |_, (), _, _| {},
         )
         .absolute()
         .inset_0();
 
-        let drag_overlay = if self.drag.is_dragging() {
-            let recorder = self.drag.recorder.borrow();
-            let slots = recorder.measured_slots();
+        self.drag
+            .tick_ghost_return(theme.animations_enabled(cx), window, cx, |this| {
+                &mut this.drag
+            });
+        if !theme.animations_enabled(cx) {
+            self.row_motion.stop();
+            self.favorites.finish_without_tile(theme, false);
+            self.drag.release_drop_ghost();
+        }
+        let now = Instant::now();
+        let scroll = self.list_scroll.0.borrow().base_handle.clone();
+        if self
+            .row_motion
+            .advance(now, theme, &scroll, window.scale_factor())
+        {
+            window.request_animation_frame();
+        }
+
+        let drag_overlay = if self.drag.shows_ghost() {
+            let mut recorder = self.drag.recorder.borrow_mut();
             let origin = recorder
                 .surface_bounds
                 .map_or_else(GpuiPoint::default, |b| b.origin);
+            let scroll = self.list_scroll.0.borrow().base_handle.clone();
+            let slots = recorder.measured_slots(&self.displayed_rows, Some(&scroll));
             let rtl = self
                 .session
                 .upgrade()
                 .is_some_and(|s| s.read(cx).store().window().right_to_left);
             let tile_size = self.favorites.cell_size(theme);
-            render_drag_overlay(&self.drag, &slots, origin, tile_size, rtl, theme)
+            render_drag_overlay(&self.drag, slots, origin, tile_size, rtl, theme)
         } else {
             None
         };
@@ -2301,6 +2970,12 @@ impl SidebarChrome {
             .flex()
             .flex_col()
             .px(pad)
+            .on_hover(cx.listener(|this, &hovered, _, cx| {
+                if this.sidebar_hovered != hovered {
+                    this.sidebar_hovered = hovered;
+                    cx.notify();
+                }
+            }))
             .on_scroll(cx.listener(Self::on_scroll_wheel))
             .on_mouse_down(
                 MouseButton::Right,
@@ -2342,16 +3017,35 @@ impl SidebarChrome {
 
         root.child(self.render_workspace_row(cx))
             .children(essentials)
-            .child(
-                div()
-                    .flex_none()
-                    .h(theme.spacing.separator_thickness)
-                    .mx(theme.spacing.separator_inset)
-                    .my(px(4.0))
-                    .bg(theme.palette.separator),
+            .when(
+                (!self.sections.favorites().is_empty() || !self.sections.today().is_empty())
+                    && self.sections.pinned().is_empty()
+                    && self.sections.folder_rows().is_empty(),
+                |root| {
+                    let tokens = &kr_ui::tokens::chrome::CLEAR_TABS;
+                    let height = if self.layout.sidebar_icon_only {
+                        theme.spacing.separator_thickness
+                    } else {
+                        (theme.scale_font(tokens.font_size)
+                            * kr_ui::tokens::menus::MENU_LINE_HEIGHT)
+                            .round()
+                            .max(tokens.icon_size)
+                    };
+                    root.child(
+                        div()
+                            .h(height)
+                            .flex_none()
+                            .child(super::clear_tabs::Divider {
+                                sidebar_hovered: self.sidebar_hovered,
+                                icon_only: self.layout.sidebar_icon_only,
+
+                                session: self.session.clone(),
+                            }),
+                    )
+                },
             )
-            .child(
-                div()
+            .child({
+                let tabs = div()
                     .id("sidebar-tab-list")
                     .role(Role::TabList)
                     .aria_label(t!("sidebar-tabs"))
@@ -2379,25 +3073,46 @@ impl SidebarChrome {
                     )
                     .child(list_probe)
                     .child(
-                        div().relative().left(px(swipe_offset)).size_full().child(
-                            uniform_list(
-                                "sidebar-tabs",
-                                count,
-                                cx.processor(|this, range: Range<usize>, window, cx| {
-                                    this.list_rows(range, window, cx)
-                                }),
-                            )
-                            .track_scroll(&self.list_scroll)
-                            .size_full(),
-                        ),
-                    ),
-            )
+                        div()
+                            .relative()
+                            .left(px(swipe_offset))
+                            .size_full()
+                            .children(self.row_motion.exits.render(scroll.bounds(), now, theme))
+                            .child(
+                                uniform_list(
+                                    "sidebar-tabs",
+                                    count,
+                                    cx.processor(|this, range: Range<usize>, window, cx| {
+                                        this.list_rows(range, window, cx)
+                                    }),
+                                )
+                                .track_scroll(&self.list_scroll)
+                                .size_full(),
+                            ),
+                    );
+                if downloads_clip > Pixels::ZERO {
+                    gpui::transformed(
+                        tabs,
+                        gpui::SubtreeTransform {
+                            clip_insets: Some(Edges {
+                                bottom: downloads_clip,
+                                ..Edges::default()
+                            }),
+                            ..gpui::SubtreeTransform::default()
+                        },
+                    )
+                    .into_any_element()
+                } else {
+                    tabs.into_any_element()
+                }
+            })
             .children(
                 self.session
                     .upgrade()
                     .map(|session| session.read(cx).media_deck()),
             )
             .child(self.render_footer(false, cx))
+            .children(transfer)
             .children(drag_overlay)
             .into_any_element()
     }
@@ -2405,18 +3120,33 @@ impl SidebarChrome {
 
 impl Render for SidebarChrome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.control_ink(cx).1 {
+            window.request_animation_frame();
+        }
         let single_header = (self.layout.toolbar_layout == ToolbarLayout::Single).then(|| {
             let nav = self
                 .session
                 .upgrade()
                 .map_or_default(|s| s.read(cx).nav_state().clone());
+            let hiding = self.layout.sidebar_creating_space;
+            let theme = cx.theme();
+            let (opacity, animating) = self.creation_address_fade.sample(
+                hiding,
+                theme.animations_enabled(cx),
+                theme,
+                Instant::now(),
+            );
+            if animating {
+                window.request_animation_frame();
+            }
             render_single_sidebar_header(
                 &self.browser,
                 &self.session,
                 &self.layout,
                 &nav,
-                &mut self.address_ellipsis,
+                &mut self.address_fade,
                 &self.caption_controls,
+                opacity,
                 window,
                 cx,
             )
@@ -2438,6 +3168,33 @@ enum FolderDropIntent {
         index: usize,
         child_index: Option<usize>,
     },
+}
+
+impl FolderDropIntent {
+    const fn destination(self) -> Destination {
+        match self {
+            Self::MoveTab {
+                tab,
+                folder,
+                child_index,
+            } => Destination::FolderTab {
+                tab,
+                folder,
+                child_index,
+            },
+            Self::Reorder {
+                folder,
+                parent,
+                index,
+                child_index,
+            } => Destination::Folder {
+                folder,
+                parent,
+                order: index,
+                child_index,
+            },
+        }
+    }
 }
 
 fn dispatch_drop_intent(

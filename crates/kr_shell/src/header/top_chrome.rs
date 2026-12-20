@@ -6,8 +6,8 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Entity, IntoElement, Role, StyleRefinement, WeakEntity, Window, canvas, div,
-    px,
+    AnyElement, App, Entity, IntoElement, Rgba, Role, StyleRefinement, WeakEntity, Window, canvas,
+    div, px,
 };
 use kr_core::{
     core::color::Color,
@@ -15,16 +15,13 @@ use kr_core::{
     model::{layout::TabLayout, navigation::NavState},
 };
 use kr_i18n::t;
-use kr_ui::{ActiveTheme as _, EllipsisCache, Icon, IconButton, IconRole, SpriteIcon};
+use kr_ui::{ActiveTheme as _, FadeTextCache, Icon, IconButton, IconRole, SpriteIcon};
 
 use crate::{
     Browser, ShellSession,
-    chrome::{
-        backdrop::core_color_to_rgba,
-        caption_controls::{
-            CaptionControlsCollector, address_anchor_probe, schedule_caption_publish,
-            toolbar_control_probe, top_chrome_new_tab_probe,
-        },
+    chrome::caption_controls::{
+        CaptionControlsCollector, address_anchor_probe, schedule_caption_publish,
+        toolbar_control_probe, top_chrome_new_tab_probe,
     },
     header::{
         ToolbarColors, build_address_pill, compact_tab_strip_width, render_app_menu_button,
@@ -47,7 +44,9 @@ pub(crate) fn render_top_chrome(
     horizontal_strip: &Entity<HorizontalTabStrip>,
     library_sprite: Entity<SpriteIcon>,
     seamless_page_color: Option<Color>,
-    address_ellipsis: &mut EllipsisCache,
+    seamless_fill: Option<Rgba>,
+    address_fade: &mut FadeTextCache,
+    workspace_ink: kr_ui::ChromeInk,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
@@ -56,7 +55,8 @@ pub(crate) fn render_top_chrome(
     let compact_tabs = layout.tabs == TabLayout::Compact;
 
     let nav_colors =
-        ToolbarColors::resolve(cx.theme(), seamless_page_color, layout.seamless_toolbar);
+        ToolbarColors::resolve(cx.theme(), seamless_page_color, layout.seamless_toolbar)
+            .blend_ink(workspace_ink);
 
     let nav_rect = if horizontal {
         layout.navigation
@@ -143,7 +143,7 @@ pub(crate) fn render_top_chrome(
         library_sprite,
         strip_inline,
         dynamic_new_tab,
-        address_ellipsis,
+        address_fade,
         &collector,
         window,
         theme,
@@ -161,11 +161,7 @@ pub(crate) fn render_top_chrome(
 
     // Seamless toolbar fills `layout.seamless_band` with the active page's top
     // colour (`join_toolbar_to_page`, `shell_layout.rs:528-656`).
-    let seamless_band = (layout.seamless_toolbar
-        && !theme.system.high_contrast
-        && !layout.seamless_band.is_empty())
-    .then(|| {
-        let page_bg = seamless_page_color.map_or(theme.palette.page_background, core_color_to_rgba);
+    let seamless_band = seamless_fill.map(|page_bg| {
         let radius = theme.resolve_radius(px(layout.card_radius));
         let left = (layout.seamless_band.x - layout.toolbar.x).max(0.0);
         let top = (layout.seamless_band.y - layout.toolbar.y).max(0.0);
@@ -212,7 +208,7 @@ fn render_toolbar_row(
     library_sprite: Entity<SpriteIcon>,
     compact_tab_strip: Option<AnyElement>,
     dynamic_new_tab: Option<AnyElement>,
-    address_ellipsis: &mut EllipsisCache,
+    address_fade: &mut FadeTextCache,
     collector: &Rc<RefCell<CaptionControlsCollector>>,
     window: &Window,
     theme: &kr_ui::Theme,
@@ -264,6 +260,13 @@ fn render_toolbar_row(
         let library_chrome = session.map(|session| {
             crate::downloads::library_button_chrome(session, library_sprite.clone(), false, cx)
         });
+        // The sidebar owns the shared Library sprite and its hover playback.
+        let sidebar = session.map(|session| session.sidebar_entity().downgrade());
+        let sprite_hover = move |hovered: bool, cx: &mut App| {
+            if let Some(sidebar) = sidebar.as_ref() {
+                let _played = sidebar.update(cx, |sidebar, cx| sidebar.hover_library(hovered, cx));
+            }
+        };
         div()
             .id("toolbar-library")
             .role(Role::Button)
@@ -283,8 +286,13 @@ fn render_toolbar_row(
             })
             .child(toolbar_control_probe(Rc::clone(collector)))
             .map(|el| match library_chrome {
-                Some((visual, hover)) => el.child(visual).on_hover(hover),
-                None => el.child(library_sprite),
+                Some((visual, hover)) => el.child(visual).on_hover(move |hovered, window, cx| {
+                    sprite_hover(*hovered, cx);
+                    hover(hovered, window, cx);
+                }),
+                None => el
+                    .child(library_sprite)
+                    .on_hover(move |hovered, _, cx| sprite_hover(*hovered, cx)),
             })
     });
 
@@ -349,7 +357,7 @@ fn render_toolbar_row(
         nav,
         colors,
         pill_avail_w,
-        address_ellipsis,
+        address_fade,
         session_weak,
         session,
         collector,

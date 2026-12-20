@@ -52,6 +52,8 @@ pub enum TextInputVariant {
     /// Transparent borderless field using chrome ink (`StyleBareInput`).
     #[default]
     Bare,
+    /// Borderless inline tab or folder title editor.
+    InlineRename,
     /// Search/address bar field using search palette and medium weight
     /// (`StyleSearchInput`, `SearchInputPadding`, `SearchInputFontSize`).
     Search { attached: bool },
@@ -163,6 +165,10 @@ pub enum TextInputContextItem {
     Paste {
         enabled: bool,
     },
+    #[doc = "Undoes the last edit."]
+    Undo,
+    #[doc = "Reapplies the last undone edit."]
+    Redo,
     SelectAll {
         enabled: bool,
     },
@@ -237,6 +243,7 @@ pub struct TextInput {
     on_submit: Option<TextCallback>,
     on_cancel: Option<TextCallback>,
     on_context_menu: Option<ContextMenuCallback>,
+    context_menu_serial: u64,
 }
 
 impl TextInput {
@@ -278,6 +285,7 @@ impl TextInput {
             on_submit: None,
             on_cancel: None,
             on_context_menu: None,
+            context_menu_serial: 0,
         }
     }
 
@@ -503,6 +511,8 @@ impl TextInput {
             TextInputContextItem::Cut { enabled: true } => self.cut(window, cx),
             TextInputContextItem::Copy { enabled: true } => self.copy(cx),
             TextInputContextItem::Paste { enabled: true } => self.paste_from_clipboard(window, cx),
+            TextInputContextItem::Undo => self.undo(window, cx),
+            TextInputContextItem::Redo => self.redo(window, cx),
             TextInputContextItem::SelectAll { enabled: true } => {
                 self.select_all(Some(window), cx);
             }
@@ -929,7 +939,7 @@ impl TextInput {
         }
 
         match key {
-            "enter" => {
+            "enter" if self.marked_range.is_none() => {
                 if let Some(callback) = self.on_submit.take() {
                     callback(&self.value, window, cx);
                     if self.on_submit.is_none() {
@@ -938,7 +948,7 @@ impl TextInput {
                     cx.stop_propagation();
                 }
             }
-            "escape" => {
+            "escape" if self.marked_range.is_none() => {
                 if let Some(callback) = self.on_cancel.take() {
                     callback(&self.value, window, cx);
                     if self.on_cancel.is_none() {
@@ -1079,37 +1089,53 @@ impl TextInput {
             cx.notify();
         }
 
-        if self.on_context_menu.is_none() {
-            return;
-        }
+        self.open_context_menu(event.position, hit_error, window, cx);
+    }
 
-        let position = event.position;
+    /// Opens the edit flyout while preserving the current caret and selection.
+    pub fn show_edit_menu_at(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_context_menu(position, None, window, cx);
+    }
+
+    fn open_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        hit_error: Option<SpellError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu_serial = self.context_menu_serial.wrapping_add(1);
         let has_selection = !self.selection.is_empty();
         let has_text = !self.value.is_empty();
         let has_clipboard = cx
             .read_from_clipboard()
             .and_then(|item| item.text())
             .is_some_and(|t| !t.is_empty());
-        let read_only = self.read_only;
-
+        let editable = !self.read_only;
+        let can_undo = editable && !self.undo_stack.is_empty();
+        let can_redo = editable && !self.redo_stack.is_empty();
+        let standard = [
+            (editable && has_selection).then_some(TextInputContextItem::Cut { enabled: true }),
+            has_selection.then_some(TextInputContextItem::Copy { enabled: true }),
+            (editable && has_clipboard).then_some(TextInputContextItem::Paste { enabled: true }),
+            can_undo.then_some(TextInputContextItem::Undo),
+            can_redo.then_some(TextInputContextItem::Redo),
+            has_text.then_some(TextInputContextItem::SelectAll { enabled: true }),
+        ];
         let build_standard = move |mut items: Vec<TextInputContextItem>| {
-            if !items.is_empty() {
+            if !items.is_empty() && standard.iter().any(Option::is_some) {
                 items.push(TextInputContextItem::Separator);
             }
-            items.push(TextInputContextItem::Cut {
-                enabled: !read_only && has_selection,
-            });
-            items.push(TextInputContextItem::Copy {
-                enabled: has_selection,
-            });
-            items.push(TextInputContextItem::Paste {
-                enabled: !read_only && has_clipboard,
-            });
-            items.push(TextInputContextItem::SelectAll { enabled: has_text });
+            items.extend(standard.into_iter().flatten());
             TextInputContextMenu { position, items }
         };
 
-        let Some(error) = hit_error else {
+        let Some(error) = hit_error.filter(|_| editable) else {
             let menu = build_standard(Vec::new());
             self.fire_context_menu(menu, window, cx);
             return;
@@ -1124,6 +1150,8 @@ impl TextInput {
 
         // Fetch OS spelling suggestions off the UI thread (`TextBoxBase.cpp:5531-5647`),
         // then emit the complete WinUI-ordered context menu on the UI thread.
+        let serial = self.context_menu_serial;
+        let selection = self.selection.clone();
         let checker = spell_checker(cx);
         let bg = cx.background_executor().clone();
         let weak = cx.entity().downgrade();
@@ -1144,6 +1172,13 @@ impl TextInput {
 
             drop(cx.update(|window, cx| {
                 drop(weak.update(cx, |this, cx| {
+                    if this.context_menu_serial != serial
+                        || this.selection != selection
+                        || !this.focus_handle.is_focused(window)
+                        || this.value.get(error.range.clone()) != Some(word.as_str())
+                    {
+                        return;
+                    }
                     let mut items = Vec::new();
                     for suggestion in suggestions {
                         items.push(TextInputContextItem::ReplaceSpelling {
@@ -1188,6 +1223,11 @@ impl TextInput {
             if self.on_context_menu.is_none() {
                 self.on_context_menu = Some(callback);
             }
+        } else {
+            let input = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                crate::text_menu::open(input, menu, window, cx);
+            });
         }
     }
 
@@ -1778,6 +1818,14 @@ impl Render for TextInput {
                     FontWeight::NORMAL,
                     px(0.0),
                     px(0.0),
+                ),
+                TextInputVariant::InlineRename => (
+                    self.ink_override.unwrap_or(theme.chrome_ink.text),
+                    self.placeholder_override.unwrap_or(theme.chrome_ink.muted),
+                    theme.scale_font(theme.typography.size),
+                    FontWeight::MEDIUM,
+                    crate::tokens::chrome::TAB_RENAME.inline_padding,
+                    crate::tokens::chrome::TAB_RENAME.inline_padding,
                 ),
                 TextInputVariant::Search { attached } => {
                     // Exact metrics from `search_input_style.cpp:39-53`.

@@ -151,7 +151,8 @@ impl RenderOnce for IconButton {
             .color(ink)
             .artwork(self.artwork)
             .surface(self.surface)
-            .enabled(self.enabled);
+            .enabled(self.enabled)
+            .animate_artwork_changes();
         if let Some(pack) = self.pack_override {
             icon = icon.pack(pack);
         }
@@ -165,7 +166,7 @@ impl RenderOnce for IconButton {
             .flex_none()
             .items_center()
             .justify_center()
-            .rounded(theme.radii.button)
+            .rounded(cx.theme().resolve_radius(theme.radii.button))
             .when(self.active && self.enabled, |el| el.bg(hover))
             .when(self.enabled, |el| {
                 el.hover(move |style| style.bg(hover))

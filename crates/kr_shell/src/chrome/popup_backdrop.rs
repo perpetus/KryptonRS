@@ -38,6 +38,14 @@ pub trait PopupBackdropHandle {
     /// Whether the popup card should remain transparent so the native backdrop
     /// (or pending brush) shows cleanly without flashing a solid fallback.
     fn expects_backdrop(&self, cx: &App) -> bool;
+
+    /// Moves the clipped native brush on the same clock as the popup card.
+    fn play_anchor_entrance(&self, _motion: kr_ui::tokens::motion::PopupEntranceMotion) -> bool {
+        false
+    }
+
+    /// Clears any transient transform on the clipped native brush.
+    fn stop_anchor_entrance(&self) {}
 }
 
 /// Factory registered once at startup to attach native popup backdrops.

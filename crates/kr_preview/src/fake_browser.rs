@@ -16,7 +16,7 @@ use kr_core::{
     core::{
         color::Color,
         flags::Flags,
-        geometry::Point,
+        geometry::{Point, Rect},
         ids::{FolderId, ProfileId, SpaceId, SplitGroupId, TabId},
         result::{Error, ErrorCode, Result as CoreResult},
     },
@@ -1069,6 +1069,10 @@ impl Browser for FakeBrowser {
 
     fn request_address(&self, cx: &mut App) {
         self.update_session(cx, |s, cx| s.focus_address(true, cx));
+    }
+
+    fn request_address_edit_menu(&self, position: Rect, cx: &mut App) {
+        self.update_session(cx, |s, cx| s.focus_address_edit_menu(position, || true, cx));
     }
 
     fn request_command_bar(&self, cx: &mut App) {

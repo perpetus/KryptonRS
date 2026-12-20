@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 01:14:56 +0530
-Subject: [PATCH 10/20] windows: support hiding and re-showing retained
+Subject: [PATCH 10/33] windows: support hiding and re-showing retained
  AnchoredPopups
 
 ---

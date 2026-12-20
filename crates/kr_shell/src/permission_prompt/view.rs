@@ -3,7 +3,10 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::prelude::*;
-use gpui::{Context, FocusHandle, KeyDownEvent, Render, SharedString, WeakEntity, Window, div, px};
+use gpui::{
+    Bounds, Context, FocusHandle, KeyDownEvent, Pixels, Render, SharedString, WeakEntity, Window,
+    div, point, px, size, transformed,
+};
 use kr_core::{
     core::geometry::Rect,
     model::{
@@ -22,8 +25,12 @@ use kr_ui::{
 use crate::{
     Browser, ShellHost, ShellSession,
     browser_tools::icons::permission_icon_role,
-    chrome::popup_backdrop::{
-        PopupBackdropHandle, PopupBackdropRectPx, PopupBackdropSpec, attach_popup_backdrop,
+    chrome::{
+        anchored_entrance::AnchoredEntrance,
+        content_fade::ContentFade,
+        popup_backdrop::{
+            PopupBackdropHandle, PopupBackdropRectPx, PopupBackdropSpec, attach_popup_backdrop,
+        },
     },
     host::forward_unhandled_root_key,
 };
@@ -47,6 +54,10 @@ pub(super) struct PermissionPromptView {
     block_focus: FocusHandle,
     backdrop: Option<Box<dyn PopupBackdropHandle>>,
     snapshot: Option<PromptSnapshot>,
+    entry: ContentFade,
+    entry_generation: u64,
+    popup_entrance: AnchoredEntrance,
+    anchor: Option<Bounds<Pixels>>,
 }
 
 impl PermissionPromptView {
@@ -62,7 +73,7 @@ impl PermissionPromptView {
         let block_focus = cx.focus_handle();
         window.on_window_should_close(cx, move |_, _| allow_close.get());
         let scale = window.scale_factor();
-        let backdrop = attach_popup_backdrop(window, backdrop_spec(frame, scale), cx);
+        let backdrop = attach_popup_backdrop(window, backdrop_spec(frame, scale, cx), cx);
         if let Some(handle) = backdrop.as_ref() {
             let weak = cx.entity().downgrade();
             handle.set_on_change(Box::new(move |cx| {
@@ -76,6 +87,10 @@ impl PermissionPromptView {
             block_focus,
             backdrop,
             snapshot: None,
+            entry: ContentFade::new(window),
+            entry_generation: 0,
+            popup_entrance: AnchoredEntrance::default(),
+            anchor: None,
         };
         this.sync_from_session(frame, window, cx);
         // Initial focus lands on "Don't allow", matching `permission_prompt.cpp:126`.
@@ -83,7 +98,31 @@ impl PermissionPromptView {
         this
     }
 
-    pub(super) fn prepare_hidden(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prepare_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.entry_generation = self.entry_generation.wrapping_add(1);
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), window.viewport_size());
+        let entry = self.popup_entrance.start(self.anchor, bounds, false, cx);
+        let backdrop = self
+            .backdrop
+            .as_ref()
+            .filter(|handle| handle.expects_backdrop(cx));
+        if entry.is_none_or(|motion| {
+            backdrop.is_some_and(|handle| !handle.play_anchor_entrance(motion))
+        }) {
+            self.popup_entrance.stop();
+            self.entry.start(window, cx);
+        } else {
+            self.entry.stop(window);
+        }
+        window.focus(&self.block_focus, cx);
+    }
+
+    pub(super) fn prepare_hidden(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.entry.stop(window);
+        self.popup_entrance.stop();
+        if let Some(backdrop) = &self.backdrop {
+            backdrop.stop_anchor_entrance();
+        }
         self.snapshot = None;
         cx.notify();
     }
@@ -108,6 +147,10 @@ impl PermissionPromptView {
             cx.notify();
             return;
         };
+        self.anchor = Some(Bounds::new(
+            point(px(prompt.anchor.x - frame.x), px(prompt.anchor.y - frame.y)),
+            size(px(prompt.anchor.width), px(prompt.anchor.height)),
+        ));
         self.snapshot = Some(PromptSnapshot {
             id: prompt.id,
             origin: SharedString::from(prompt.origin.clone()),
@@ -151,7 +194,13 @@ impl PermissionPromptView {
 }
 
 impl Render for PermissionPromptView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.entry.settle_if_disabled(window, cx);
+        if self.popup_entrance.settle_if_disabled(cx)
+            && let Some(backdrop) = &self.backdrop
+        {
+            backdrop.stop_anchor_entrance();
+        }
         let Some(snap) = self.snapshot.as_ref() else {
             return div()
                 .id("permission-prompt-empty")
@@ -204,7 +253,7 @@ impl Render for PermissionPromptView {
                 .w_full()
                 .py(APP_MENU.control_padding_block)
                 .px(BROWSER_TOOLS.gap)
-                .rounded(MENU.radius)
+                .rounded(cx.theme().resolve_radius(MENU.radius))
                 .border(MENU.border_width)
                 .border_color(border_color)
                 .bg(bg)
@@ -262,14 +311,14 @@ impl Render for PermissionPromptView {
                     )
             });
 
-        div()
+        let card = div()
             .id("permission-prompt-card")
             .role(gpui::Role::Dialog)
             .aria_label(snap.origin.clone())
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .p(BROWSER_TOOLS.prompt_padding)
-            .rounded(BROWSER_TOOLS.prompt_radius)
+            .rounded(cx.theme().resolve_radius(BROWSER_TOOLS.prompt_radius))
             .bg(card_bg)
             .border(MENU.border_width)
             .border_color(border_color)
@@ -382,8 +431,15 @@ impl Render for PermissionPromptView {
                         Some(&block_focus),
                         cx,
                     )),
-            )
-            .into_any_element()
+            );
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), window.viewport_size());
+        if let Some(sample) = self.popup_entrance.sample(bounds, window, cx) {
+            window.set_anchored_popup_hit_bounds(Some(sample.input_bounds(bounds)));
+            transformed(card, sample.transform).into_any_element()
+        } else {
+            window.set_anchored_popup_hit_bounds(None);
+            self.entry.wrap(card, self.entry_generation)
+        }
     }
 }
 
@@ -405,10 +461,10 @@ fn content_rect_px(rect: Rect, scale: f32) -> PopupBackdropRectPx {
     }
 }
 
-fn backdrop_spec(rect: Rect, scale: f32) -> PopupBackdropSpec {
+fn backdrop_spec(rect: Rect, scale: f32, cx: &gpui::App) -> PopupBackdropSpec {
     PopupBackdropSpec {
         material: MenuMaterialKind::Default,
-        corner_radius_dip: f32::from(BROWSER_TOOLS.prompt_radius),
+        corner_radius_dip: f32::from(cx.theme().resolve_radius(BROWSER_TOOLS.prompt_radius)),
         border_thickness_dip: f32::from(MENU.border_width),
         content_rect: content_rect_px(rect, scale),
     }

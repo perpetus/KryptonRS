@@ -55,6 +55,7 @@ impl CommandBarGeometry {
         address_anchor: Option<Rect>,
         scale_factor: f32,
         theme: &Theme,
+        clipboard_row: bool,
     ) -> Option<Self> {
         if !bar.open || client.is_empty() {
             return None;
@@ -100,12 +101,12 @@ impl CommandBarGeometry {
             f32::from(OVERLAY.input_height)
         };
 
-        let results = if address_only {
-            &[][..]
+        let result_count = if address_only {
+            0
         } else {
-            bar.suggestions
+            bar.suggestions.len() + usize::from(clipboard_row)
         };
-        let has_results = !results.is_empty();
+        let has_results = result_count != 0;
         let separator_h = if has_results {
             f32::from(theme.spacing.separator_thickness) + f32::from(OVERLAY.separator_gap)
         } else {
@@ -120,7 +121,7 @@ impl CommandBarGeometry {
         // viewport so `available` for attached mode yields `bounded_results`,
         // then total height clamps cleanly to the actual list height.
         let initial_results_h = if has_results {
-            ((results.len() as f32) * row_height).min(results_viewport) + results_bottom_margin
+            ((result_count as f32) * row_height).min(results_viewport) + results_bottom_margin
         } else {
             0.0
         };
@@ -148,7 +149,7 @@ impl CommandBarGeometry {
             results_viewport
         };
         let actual_results_h = if has_results && bounded_results_dip > 0.0 {
-            ((results.len() as f32) * row_height).min(bounded_results_dip) + results_bottom_margin
+            ((result_count as f32) * row_height).min(bounded_results_dip) + results_bottom_margin
         } else {
             0.0
         };

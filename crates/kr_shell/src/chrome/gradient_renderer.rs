@@ -7,9 +7,12 @@
 //! Includes overscan (`16` physical px) and horizontal drag lookahead (`128` DIPs)
 //! so resizing the sidebar reuses one frame without re-rasterizing per move.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use gpui::{Context, ImageFrame, RenderImage, Task};
+use gpui::{App, Context, ImageFrame, RenderImage, Task};
 use kr_core::{
     core::{
         color::Color,
@@ -17,6 +20,8 @@ use kr_core::{
     },
     presentation::theme_gradient::{GradientKind, ThemeGradient, gradient_circle, gradient_line},
 };
+
+use super::gradient_transition::{BlendBatch, GradientTransition};
 
 /// `workspaceGradient.ditherAmplitude` from `design/tokens.json:881`.
 const DITHER_AMPLITUDE: f32 = 1.0 / 255.0;
@@ -80,6 +85,7 @@ pub(crate) struct GradientSurface {
     pending: Option<GradientRequest>,
     revision: u64,
     in_flight: Option<Task<()>>,
+    transition: Option<GradientTransition>,
 }
 
 impl GradientSurface {
@@ -90,11 +96,13 @@ impl GradientSurface {
             pending: None,
             revision: 0,
             in_flight: None,
+            transition: None,
         }
     }
 
     /// Clears any cached bitmap and cancels in-flight work.
-    pub(crate) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self, cx: &mut App) {
+        self.cancel_blend(cx);
         if self.shown.is_some()
             || self.requested.is_some()
             || self.pending.is_some()
@@ -114,14 +122,15 @@ impl GradientSurface {
         clippy::float_cmp,
         reason = "Exact scale/gradient equality matches GradientCoverage::contains"
     )]
-    pub(crate) fn retain_for_theme(&mut self, gradient: ThemeGradient, scale: f32) {
+    pub(crate) fn retain_for_theme(&mut self, gradient: ThemeGradient, scale: f32, cx: &mut App) {
+        self.cancel_blend(cx);
         let stale = self.shown.as_ref().is_some_and(|frame| {
             frame.coverage.gradient != gradient || frame.coverage.scale != scale
         }) || self
             .requested
             .is_some_and(|cov| cov.gradient != gradient || cov.scale != scale);
         if stale {
-            self.clear();
+            self.clear(cx);
         } else {
             self.pending = None;
         }
@@ -132,19 +141,104 @@ impl GradientSurface {
         self.shown.as_ref()
     }
 
+    #[expect(
+        clippy::float_cmp,
+        reason = "Blend sources must share exact raster geometry"
+    )]
+    pub(crate) fn can_blend(&self, gradient: ThemeGradient, client: Rect, scale: f32) -> bool {
+        self.shown.as_ref().is_some_and(|frame| {
+            let coverage = frame.coverage;
+            coverage.gradient != gradient && coverage.client == client && coverage.scale == scale
+        })
+    }
+
+    /// Starts the workspace blend toward `target`. `seed` carries a swipe
+    /// preview's current opacity and its already rasterized target frame, so
+    /// the blend continues from what the swipe showed.
+    pub(crate) fn begin_blend(
+        &mut self,
+        batch: BlendBatch,
+        target: ThemeGradient,
+        seed: Option<(f32, RenderedGradient)>,
+        cx: &mut App,
+    ) {
+        let reversal = self
+            .transition
+            .as_ref()
+            .filter(|old| old.previous.coverage.gradient == target)
+            .map(|old| {
+                let progress = old.batch.sample(Instant::now()).0;
+                let opacity = old.from + (1.0 - old.from) * progress;
+                (old.previous.clone(), 1.0 - opacity)
+            });
+        let seed = seed.filter(|(fraction, frame)| {
+            frame.coverage.gradient == target && fraction.is_finite() && *fraction > 0.0
+        });
+        self.cancel_blend(cx);
+        let previous = self.shown.clone();
+        let from = if let Some((reused, opacity)) = reversal {
+            self.shown = Some(reused);
+            opacity
+        } else if let Some((fraction, frame)) = seed {
+            self.shown = Some(frame);
+            fraction.min(1.0)
+        } else {
+            0.0
+        };
+        if let Some(previous) = previous {
+            self.transition = Some(GradientTransition {
+                previous,
+                batch,
+                waiting: true,
+                from,
+            });
+        } else {
+            batch.ready(cx);
+        }
+    }
+
+    pub(crate) fn cancel_blend(&mut self, cx: &mut App) {
+        if let Some(mut transition) = self.transition.take() {
+            transition.release(cx);
+        }
+    }
+
+    pub(super) fn blend(&self, now: Instant) -> Option<(&RenderedGradient, f32, bool)> {
+        let state = self.transition.as_ref()?;
+        let (progress, running) = state.batch.sample(now);
+        let fraction = state.from + (1.0 - state.from) * progress;
+        (fraction < 1.0).then_some((&state.previous, fraction, running))
+    }
+
+    pub(super) fn backdrop_clock(&self) -> Option<(Instant, Duration, f32)> {
+        let transition = self.transition.as_ref()?;
+        let (started, duration) = transition.batch.timing()?;
+        Some((started, duration, transition.from))
+    }
+
+    pub(super) fn discard_completed_blend(&mut self, now: Instant) {
+        if self
+            .transition
+            .as_ref()
+            .is_some_and(|blend| blend.batch.sample(now).0 >= 1.0)
+        {
+            self.transition = None;
+        }
+    }
+
     /// Ensures the surface covers `request`, spawning an off-thread raster
     /// only when neither the shown nor in-flight coverage already contains it.
     #[expect(
         clippy::float_cmp,
         reason = "Drag lookahead checks exact scale/client/gradient equality matching theme_gradient_renderer.cpp:611-613"
     )]
-    pub(crate) fn ensure(&mut self, mut request: GradientRequest, cx: &Context<Self>) {
+    pub(crate) fn ensure(&mut self, mut request: GradientRequest, cx: &mut Context<Self>) {
         if request.gradient.layers().is_empty()
             || request.region.is_empty()
             || request.client.is_empty()
             || request.scale <= 0.0
         {
-            self.clear();
+            self.clear(cx);
             return;
         }
 
@@ -158,6 +252,9 @@ impl GradientSurface {
                 self.requested = None;
                 self.pending = None;
                 self.in_flight = None;
+            }
+            if let Some(transition) = self.transition.as_mut() {
+                transition.release(cx);
             }
             return;
         }
@@ -205,7 +302,7 @@ impl GradientSurface {
         }
 
         let Some(coverage) = frame_coverage(&request) else {
-            self.clear();
+            self.clear(cx);
             return;
         };
 
@@ -227,6 +324,9 @@ impl GradientSurface {
                 if let Some(image) = rendered {
                     this.shown = Some(RenderedGradient { coverage, image });
                     cx.notify();
+                }
+                if let Some(transition) = this.transition.as_mut() {
+                    transition.release(cx);
                 }
                 if let Some(next) = this.pending.take() {
                     this.ensure(next, cx);

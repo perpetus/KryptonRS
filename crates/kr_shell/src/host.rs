@@ -52,6 +52,36 @@ pub type PopupAnchorCallback = Box<dyn FnOnce(AnyWindowHandle, &mut App)>;
 
 /// Host operations that `kr_shell` delegates to `kr_preview` or `kr_embed`.
 pub trait ShellHost: 'static {
+    /// Reads a newly copied web URL for an empty address field, when supported.
+    fn new_clipboard_link(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether page links can be sent to the system Share surface.
+    fn can_share_page(&self) -> bool {
+        false
+    }
+
+    /// Opens Share on the main frame without changing chrome keyboard focus.
+    fn share_page(&self, _url: &str, _title: &str) {}
+
+    /// Configures a notification window that may have a pointer action.
+    fn configure_notification_popup(&self, window: &Window, interactive: bool) {
+        if !interactive {
+            self.configure_passive_popup(window);
+        }
+    }
+
+    /// Whether the native frame owns compact reveal hit testing and timers.
+    fn drives_compact_reveals(&self) -> bool {
+        false
+    }
+
+    /// Returns the live popup parent's client origin in frame-client DIPs.
+    fn popup_parent_origin(&self, _parent: AnyWindowHandle, _cx: &mut App) -> Option<(f32, f32)> {
+        None
+    }
+
     /// Opens or focuses a top-level tool window.
     fn open_tool_window(&self, kind: ToolWindowKind, cx: &mut App);
 
@@ -119,6 +149,14 @@ pub trait ShellHost: 'static {
         _min_width_dip: f32,
         _min_height_dip: f32,
     ) {
+    }
+
+    /// Whether `window` lost activation to an actual pointer press outside it
+    /// and the windows it owns (`SettingsWindow::OnPointerPress`). Opening and
+    /// programmatic focus handoffs also deactivate a window; only an outside
+    /// press may light-dismiss it.
+    fn deactivated_by_outside_press(&self, _window: &Window) -> bool {
+        false
     }
 
     /// Notifies the host when a top-level tool window becomes visible or hides

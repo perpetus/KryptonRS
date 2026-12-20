@@ -1635,6 +1635,7 @@ unsafe fn create(params: *const KrCreateParams, out: *mut KrShellUI) -> KrResult
             table.destroy = Some(destroy);
             table.set_presented = Some(set_presented);
             tab_abi::install(&mut table);
+            crate::folder_abi::install(&mut table);
             window_abi::install(&mut table);
             menu_abi::install(&mut table);
             navigation_abi::install(&mut table);
@@ -1677,6 +1678,20 @@ fn shell_for(handle: *mut c_void) -> Option<Rc<Shell>> {
 }
 
 #[cfg(feature = "embed-shell")]
+pub(super) fn dismiss_folder_menu_from_input(id: ShellId, serial: u32) {
+    let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
+        return;
+    };
+    reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
+        with_live(id, |live| {
+            live.update_session_direct(cx, |session, cx, _| {
+                session.dismiss_folder_menu_from_host(serial, cx);
+            });
+        });
+    });
+}
+
+#[cfg(feature = "embed-shell")]
 pub(super) fn dismiss_menu_from_input(id: ShellId, menu_id: NonZeroU32) {
     let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
         return;
@@ -1688,6 +1703,46 @@ pub(super) fn dismiss_menu_from_input(id: ShellId, menu_id: NonZeroU32) {
                 snap.menu_id = s.menu().map(|open| open.request.id);
                 snap.menu_kind = s.menu().map(|open| open.request.kind);
             });
+        });
+    });
+}
+
+#[cfg(feature = "embed-shell")]
+pub(super) fn try_cancel_inline_rename_key(id: ShellId) -> bool {
+    read_live(id, |live| {
+        live.app
+            .try_update(|cx| live.session.read(cx).inline_rename_active())
+            == Some(true)
+    })
+    .unwrap_or(false)
+        && {
+            cancel_inline_rename_from_input(id);
+            true
+        }
+}
+
+#[cfg(feature = "embed-shell")]
+pub(super) fn cancel_inline_rename_from_input(id: ShellId) {
+    let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
+        return;
+    };
+    reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
+        with_live(id, |live| {
+            if live.session.read(cx).inline_rename_active() {
+                live.update_session_direct(cx, |s, cx, _| s.cancel_inline_rename_from_host(cx));
+            }
+        });
+    });
+}
+
+#[cfg(feature = "embed-shell")]
+pub(super) fn dismiss_address_edit_menu_from_input(id: ShellId) {
+    let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
+        return;
+    };
+    reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
+        with_live(id, |live| {
+            live.update_session_direct(cx, |s, cx, _| s.dismiss_address_edit_menu(cx));
         });
     });
 }

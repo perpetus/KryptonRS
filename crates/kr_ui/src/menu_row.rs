@@ -12,6 +12,7 @@ use gpui::{
 use crate::ActiveTheme as _;
 use crate::color::with_opacity;
 use crate::icon::{Icon, IconRole, IconSurface, IconView};
+use crate::layout_rounding::round_layout;
 use crate::tokens::menus::{APP_MENU, CONTEXT_MENU, MenuDensity};
 
 /// Click callback fired when an enabled menu row is activated.
@@ -19,6 +20,21 @@ type MenuClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static
 
 /// Hover callback fired when the pointer enters or leaves a menu row.
 type MenuHoverHandler = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
+
+/// Selects the icon font for a single BMP symbol and the text font for
+/// workspace names and emoji, as in the native menu presenter.
+#[must_use]
+pub fn menu_glyph_family(glyph: &str, theme: &crate::Theme) -> SharedString {
+    let mut chars = glyph.chars();
+    if matches!(
+        (chars.next(), chars.next()),
+        (Some('\u{E000}'..='\u{F8FF}'), None)
+    ) {
+        theme.typography.icon_family.clone()
+    } else {
+        theme.typography.family.clone()
+    }
+}
 
 /// Structural variant of a [`MenuRow`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,6 +58,7 @@ pub struct MenuRow {
     label: SharedString,
     icon: Option<Icon>,
     bitmap: Option<Arc<RenderImage>>,
+    svg_asset: Option<&'static str>,
     glyph: Option<(SharedString, Option<Rgba>)>,
     reserve_icon_slot: bool,
     shortcut: Option<SharedString>,
@@ -62,6 +79,7 @@ impl MenuRow {
             label: label.into(),
             icon: None,
             bitmap: None,
+            svg_asset: None,
             glyph: None,
             reserve_icon_slot: false,
             shortcut: None,
@@ -85,6 +103,13 @@ impl MenuRow {
     #[must_use]
     pub fn bitmap(mut self, image: Arc<RenderImage>) -> Self {
         self.bitmap = Some(image);
+        self
+    }
+
+    /// Adds a leading SVG from the application's embedded assets.
+    #[must_use]
+    pub const fn svg_asset(mut self, path: &'static str) -> Self {
+        self.svg_asset = Some(path);
         self
     }
 
@@ -194,6 +219,7 @@ impl RenderOnce for MenuRow {
         let highlighted = (submenu_open || self.selected) && self.enabled;
         let show_icon_slot = self.icon.is_some()
             || self.bitmap.is_some()
+            || self.svg_asset.is_some()
             || self.glyph.is_some()
             || self.reserve_icon_slot;
 
@@ -201,8 +227,9 @@ impl RenderOnce for MenuRow {
             .id(self.id)
             .role(Role::MenuItem)
             .aria_label(self.label.clone())
-            .w_full()
-            .min_h(metrics.row_min_height)
+            .self_stretch()
+            .h(metrics.row_height(font_size))
+            .flex_none()
             .mx(metrics.row_margin_inline)
             .my(metrics.row_margin_block)
             .px(metrics.row_padding_inline)
@@ -243,10 +270,19 @@ impl RenderOnce for MenuRow {
                                     }),
                             )
                         })
+                        .when_some(self.svg_asset, |slot, path| {
+                            slot.child(
+                                gpui::svg()
+                                    .path(path)
+                                    .size(metrics.icon_size)
+                                    .text_color(ink),
+                            )
+                        })
                         .when_some(self.glyph, |slot, (glyph, color)| {
                             slot.child(
                                 div()
-                                    .text_size(font_size)
+                                    .font_family(menu_glyph_family(&glyph, theme))
+                                    .text_size(metrics.icon_size)
                                     .text_color(if self.enabled {
                                         color.unwrap_or(ink)
                                     } else {
@@ -351,17 +387,23 @@ impl Default for MenuSeparator {
 }
 
 impl RenderOnce for MenuSeparator {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let metrics = self
             .density_override
             .unwrap_or(theme.customization.menu_density)
             .metrics();
         div()
+            .flex_none()
             .w_full()
             .px(metrics.separator_padding_inline)
             .py(metrics.separator_padding_block)
-            .child(div().w_full().h(px(1.0)).bg(theme.palette.separator))
+            .child(
+                div()
+                    .w_full()
+                    .h(round_layout(px(1.0), window))
+                    .bg(theme.menu.separator),
+            )
     }
 }
 

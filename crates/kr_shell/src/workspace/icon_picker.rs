@@ -283,13 +283,20 @@ impl WorkspaceIconPicker {
         }
     }
 
-    fn open_popup(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn open_popup(&self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(bounds) = self.button_bounds.get() {
+            self.open_at(bounds, window, cx);
+        }
+    }
+
+    pub(crate) fn keep_open_on_pick(&mut self) {
+        self.keep_open_on_selection = true;
+    }
+
+    pub(crate) fn open_at(&self, bounds: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
         if self.flyout.is_open() {
             return;
         }
-        let Some(bounds) = self.button_bounds.get() else {
-            return;
-        };
         let theme = cx.theme().clone();
         let pad = f32::from(MENU.padding) * 2.0 + f32::from(MENU.border_width) * 2.0;
         let card_w = f32::from(WORKSPACE_PICKER_TABS.width) + pad;
@@ -527,7 +534,7 @@ fn render_picker_flyout_content(picker: &Entity<WorkspaceIconPicker>, cx: &App) 
             .aria_selected(active)
             .min_h(WORKSPACE_PICKER_TABS.tab_min_height)
             .px(WORKSPACE_PICKER_TABS.tab_padding)
-            .rounded(WORKSPACE_PICKER_TABS.tab_radius)
+            .rounded(cx.theme().resolve_radius(WORKSPACE_PICKER_TABS.tab_radius))
             .when(active, |el| el.bg(tab_fill))
             .hover(move |s| s.bg(hover))
             .flex()
@@ -603,7 +610,7 @@ fn render_picker_flyout_content(picker: &Entity<WorkspaceIconPicker>, cx: &App) 
         .h(px(PICKER_SEARCH_HEIGHT_DIP))
         .px(px(8.0))
         .mb(WORKSPACE_PICKER.gap)
-        .rounded(WORKSPACE_PICKER_TABS.tab_radius)
+        .rounded(cx.theme().resolve_radius(WORKSPACE_PICKER_TABS.tab_radius))
         .bg(theme.palette.pill)
         .border(MENU.border_width)
         .border_color(theme.menu.border)
@@ -663,7 +670,7 @@ fn render_symbol_rows(
     let selected_bg = theme.palette.tab_active;
     let icon_ink = theme.chrome_ink.icon;
     let cell = WORKSPACE_PICKER.cell_size;
-    let radius = WORKSPACE_PICKER_TABS.tab_radius;
+    let radius = cx.theme().resolve_radius(WORKSPACE_PICKER_TABS.tab_radius);
 
     let mut out = Vec::with_capacity(range.len());
     for row_idx in range {

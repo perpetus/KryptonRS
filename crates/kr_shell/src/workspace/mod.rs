@@ -4,6 +4,7 @@
 //! `workspace_editor.cpp`, `container_picker.cpp`).
 
 pub(crate) mod choice;
+pub(crate) mod creation_motion;
 pub(crate) mod icon_picker;
 pub(crate) mod popup;
 pub(crate) mod space_creation;

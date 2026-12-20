@@ -11,4 +11,5 @@ pub mod motion;
 pub mod search;
 pub mod settings;
 pub mod tabs;
+pub mod tooltip;
 pub mod workspace;

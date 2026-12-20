@@ -2532,6 +2532,7 @@ name = "kr_ui"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "kr_i18n",
  "log",
  "sha2",
 ]

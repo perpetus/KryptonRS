@@ -1,5 +1,6 @@
 //! Browser-owned controls for the address field and toolbar.
 
+mod bookmark_feedback;
 mod reorder;
 mod tile;
 
@@ -153,7 +154,6 @@ impl<'a> ActionStrip<'a> {
             &layout.page_kinds,
             address_action_capacity(width, self.sidebar),
             &mut visible,
-            self.sidebar,
         );
         let actions = self.model.store().actions();
         let reorder = self.reorder(false);

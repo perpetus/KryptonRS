@@ -13,6 +13,7 @@ use crate::chrome::backdrop::core_color_to_rgba;
 #[derive(IntoElement)]
 pub(super) struct DownloadBadge {
     pub progress: Option<f32>,
+    pub completion: Option<f32>,
     pub picture: Option<Arc<RenderImage>>,
     pub palette: LibraryPalette,
     pub compact: bool,
@@ -38,7 +39,9 @@ impl RenderOnce for DownloadBadge {
         }
         let ring = (t.pending_size + 2.0 * t.pending_border) * self.scale;
         let fill = (t.pending_size - 2.0 * t.pending_border) * self.scale;
-        let pending_width = self.progress.map_or(size, |_| ring);
+        let progress = self.completion.map_or(self.progress, |_| Some(1.0));
+        let fade = self.completion.unwrap_or(0.0);
+        let pending_width = progress.map_or(size, |_| ring);
         let width = if self.compact {
             pending_width
         } else {
@@ -47,7 +50,7 @@ impl RenderOnce for DownloadBadge {
         let offset = if self.compact {
             px(0.0)
         } else {
-            let shift = if self.progress.is_some() {
+            let shift = if progress.is_some() {
                 t.pending_border - t.ring_thickness - px(2.0)
             } else {
                 px(0.0)
@@ -56,7 +59,7 @@ impl RenderOnce for DownloadBadge {
         };
         let ink = core_color_to_rgba(self.palette.badge_track);
         let stroke = t.ring_thickness * self.scale;
-        let progress_ring = self.progress.map(|progress| {
+        let progress_ring = progress.map(|progress| {
             let accent = core_color_to_rgba(self.palette.accent);
             div()
                 .relative()
@@ -86,13 +89,32 @@ impl RenderOnce for DownloadBadge {
                         },
                     )
                     .absolute()
-                    .inset_0(),
+                    .inset_0()
+                    .opacity(1.0 - fade),
                 )
                 .child(
-                    IconView::new(IconRole::ArrowDown)
-                        .color(ink)
-                        .size((fill - 2.0 * t.badge_radius).max(px(0.0))),
+                    div().opacity(1.0 - fade).child(
+                        IconView::new(IconRole::ArrowDown)
+                            .color(ink)
+                            .size((fill - 2.0 * t.badge_radius).max(px(0.0))),
+                    ),
                 )
+                .when(fade > 0.0, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(fade)
+                            .child(
+                                IconView::new(IconRole::Check)
+                                    .color(ink)
+                                    .size((fill - 2.0 * t.badge_radius).max(px(0.0))),
+                            ),
+                    )
+                })
         });
         div()
             .relative()
@@ -106,7 +128,7 @@ impl RenderOnce for DownloadBadge {
                     .flex_none()
                     .ml(offset)
                     .when_some(progress_ring, ParentElement::child)
-                    .when(self.progress.is_none(), |el| {
+                    .when(progress.is_none(), |el| {
                         el.child(
                             div()
                                 .size(size)

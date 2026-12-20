@@ -3,6 +3,8 @@
 //! Coordinates [`CommandBarView`] popup lifetime via [`ShellHost::with_popup_anchor`],
 //! `WindowKind::AnchoredPopup`, [`CommandBarGeometry`], and `Store` signal updates.
 
+mod edge_shimmer;
+mod edge_shimmer_raster;
 mod geometry;
 mod suggestion_list;
 mod view;
@@ -25,6 +27,14 @@ use crate::{
 
 use self::{geometry::CommandBarGeometry, view::CommandBarView};
 
+pub(crate) struct AddressEditRequest {
+    pub(crate) position: kr_core::core::geometry::Rect,
+    pub(crate) serial: u32,
+    pub(crate) tab: Option<kr_core::core::ids::TabId>,
+    pub(crate) interaction: u64,
+    pub(crate) eligible: Box<dyn FnOnce() -> bool>,
+}
+
 /// Coordinates opening, repositioning, syncing, and closing the active command bar
 /// popup for one [`ShellSession`].
 pub(crate) struct CommandBarHost {
@@ -35,6 +45,8 @@ pub(crate) struct CommandBarHost {
     visible: bool,
     active_serial: u32,
     active_geometry: Option<CommandBarGeometry>,
+    clipboard_serial: Option<u32>,
+    clipboard_link: Option<Rc<str>>,
     pending_request_serial: u64,
     pending_open_serial: Option<u32>,
     popup_programmatic_close: Rc<Cell<bool>>,
@@ -43,6 +55,12 @@ pub(crate) struct CommandBarHost {
 }
 
 impl CommandBarHost {
+    pub(crate) fn dismiss_edit_menu(&self, cx: &mut App) {
+        if let Some(popup) = self.popup {
+            kr_ui::text_menu::close(AnyWindowHandle::from(popup).window_id(), cx);
+        }
+    }
+
     pub(crate) fn new(
         session: WeakEntity<ShellSession>,
         browser: Rc<dyn Browser>,
@@ -63,6 +81,8 @@ impl CommandBarHost {
             visible: false,
             active_serial: 0,
             active_geometry: None,
+            clipboard_serial: None,
+            clipboard_link: None,
             pending_request_serial: 0,
             pending_open_serial: None,
             popup_programmatic_close: Rc::new(Cell::new(false)),
@@ -141,12 +161,22 @@ impl CommandBarHost {
                     && bar.placement == CommandBarPlacement::Attached
                     && guard.address_anchor().is_none();
                 let scale = guard.window_state().scale_factor;
+                if !bar.open || !bar.text.is_empty() {
+                    self.clipboard_link = None;
+                }
+                if bar.open && self.clipboard_serial != Some(bar.open_serial) {
+                    self.clipboard_serial = Some(bar.open_serial);
+                    if !bar.address_only && bar.text.is_empty() {
+                        self.clipboard_link = self.host.new_clipboard_link().map(Rc::from);
+                    }
+                }
                 let geometry = CommandBarGeometry::compute(
                     &bar,
                     client,
                     guard.address_anchor(),
                     scale,
                     cx.theme(),
+                    self.clipboard_link.is_some(),
                 );
                 Some((
                     bar.open,
@@ -212,8 +242,9 @@ impl CommandBarHost {
                     view.sync_from_store(window, cx);
                 });
                 if updated.is_ok() {
-                    session_entity.update(cx, |session, _| {
+                    session_entity.update(cx, |session, cx| {
                         session.store_mut().record_presented_command_bar();
+                        Self::show_address_edit_menu(popup, open_serial, geometry, cx);
                     });
                     return;
                 }
@@ -246,6 +277,32 @@ impl CommandBarHost {
             }),
             cx,
         );
+    }
+
+    fn show_address_edit_menu(
+        popup: WindowHandle<CommandBarView>,
+        serial: u32,
+        geometry: CommandBarGeometry,
+        cx: &mut Context<ShellSession>,
+    ) {
+        let weak = cx.weak_entity();
+        cx.defer(move |cx| {
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            let Some(position) =
+                session.update(cx, |session, _| session.take_address_edit_point(serial))
+            else {
+                return;
+            };
+            let position = point(
+                px(position.x - geometry.window_bounds.x),
+                px(position.y - geometry.window_bounds.y),
+            );
+            drop(popup.update(cx, |view, window, cx| {
+                view.show_edit_menu_at(position, window, cx);
+            }));
+        });
     }
 
     fn complete_popup_open(
@@ -305,6 +362,7 @@ impl CommandBarHost {
                 guard.address_anchor(),
                 scale,
                 cx.theme(),
+                self.clipboard_link.is_some(),
             );
             let parent_offset =
                 guard.parent_offset_in_frame(parent.window_id(), &guard.layout(), client);
@@ -340,7 +398,13 @@ impl CommandBarHost {
             self.popup_programmatic_close.set(false);
             let host = Rc::clone(&self.host);
             let shown = popup.update(cx, |view, window, cx| {
-                view.prepare_show(geometry, expected_open_serial, window, cx);
+                view.prepare_show(
+                    geometry,
+                    expected_open_serial,
+                    self.clipboard_link.clone(),
+                    window,
+                    cx,
+                );
                 window.show_anchored_popup(&popup_options, window_size, true);
                 host.popup_visibility_changed(window, true);
             });
@@ -348,8 +412,9 @@ impl CommandBarHost {
                 self.visible = true;
                 self.active_serial = expected_open_serial;
                 self.active_geometry = Some(geometry);
-                session_entity.update(cx, |session, _| {
+                session_entity.update(cx, |session, cx| {
                     session.store_mut().record_presented_command_bar();
+                    Self::show_address_edit_menu(popup, expected_open_serial, geometry, cx);
                 });
                 return;
             }
@@ -385,6 +450,7 @@ impl CommandBarHost {
         let weak_host_release = cx.weak_entity();
 
         let host_open = Rc::clone(&self.host);
+        let clipboard_link = self.clipboard_link.clone();
         let open_task = cx.open_window(options, move |window, cx| {
             host_open.popup_visibility_changed(window, true);
             let allow_close_should = Rc::clone(&allow_close);
@@ -412,6 +478,7 @@ impl CommandBarHost {
                     geometry,
                     expected_open_serial,
                     programmatic_close,
+                    clipboard_link,
                     window,
                     cx,
                 );
@@ -497,8 +564,9 @@ impl CommandBarHost {
                 self.visible = true;
                 self.active_serial = expected_open_serial;
                 self.active_geometry = Some(geometry);
-                session_entity.update(cx, |session, _| {
+                session_entity.update(cx, |session, cx| {
                     session.store_mut().record_presented_command_bar();
+                    Self::show_address_edit_menu(popup, expected_open_serial, geometry, cx);
                 });
             }
             Ok(popup) => {

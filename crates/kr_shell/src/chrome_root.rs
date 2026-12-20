@@ -18,7 +18,7 @@ use gpui::{
 use kr_core::{
     core::geometry::Rect, layout::shell_layout::ShellLayout, model::layout::ToolbarLayout,
 };
-use kr_ui::{ActiveTheme as _, EllipsisCache};
+use kr_ui::{ActiveTheme as _, FadeTextCache};
 
 use crate::{
     ChromeSurface, ShellSession,
@@ -27,7 +27,7 @@ use crate::{
         floating::FloatingChrome,
         reveal::{ChromeRevealState, RevealMotion, RevealSample},
     },
-    header::top_chrome::render_top_chrome,
+    header::{seamless_motion::SeamlessBandMotion, top_chrome::render_top_chrome},
     host::forward_unhandled_root_key,
 };
 
@@ -46,9 +46,20 @@ fn is_caption_bar(layout: &ShellLayout) -> bool {
 pub fn mount_chrome(
     session: &Entity<ShellSession>,
     surface: ChromeSurface,
-    _window: &mut Window,
+    window: &Window,
     cx: &mut App,
 ) -> Entity<ChromeRoot> {
+    crate::chrome::text_menu::install(window, session.downgrade(), cx);
+    if kr_ui::composition_layer::system_composition_probe_enabled() {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        let result = window.enable_system_composition();
+        LOGGED.call_once(|| match result {
+            Ok(_) => log::warn!("chrome: steady-window compositor probe: system target active"),
+            Err(error) => {
+                log::warn!("chrome: steady-window compositor probe: legacy fallback ({error})");
+            }
+        });
+    }
     cx.new(|cx| ChromeRoot::new(session.clone(), surface, cx))
 }
 
@@ -61,7 +72,8 @@ pub fn mount_chrome(
 struct ChromeSurfaceContent {
     session: Entity<ShellSession>,
     surface: ChromeSurface,
-    address_ellipsis: EllipsisCache,
+    address_fade: FadeTextCache,
+    seamless_band: SeamlessBandMotion,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -83,7 +95,8 @@ impl ChromeSurfaceContent {
         Self {
             session,
             surface,
-            address_ellipsis: EllipsisCache::single(),
+            address_fade: FadeTextCache::with_capacity(2),
+            seamless_band: SeamlessBandMotion::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -109,7 +122,7 @@ impl ChromeSurfaceContent {
     }
 
     fn render_toolbar_contents(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let (browser, layout, nav, seamless_color, horizontal_strip, library_sprite) = {
+        let (browser, layout, nav, seamless_color, horizontal_strip, library_sprite, animate) = {
             let session = self.session.read(cx);
             (
                 Rc::clone(session.browser()),
@@ -118,9 +131,31 @@ impl ChromeSurfaceContent {
                 session.seamless_page_color(),
                 session.horizontal_strip_entity(),
                 session.sidebar_entity().read(cx).library_sprite(),
+                session.presented()
+                    && session
+                        .store()
+                        .window()
+                        .window
+                        .flags
+                        .has(kr_core::model::window::WindowFlag::Active),
             )
         };
 
+        let theme = cx.theme();
+        let requested = (layout.seamless_toolbar
+            && !theme.system.high_contrast
+            && !layout.seamless_band.is_empty())
+        .then(|| seamless_color.map_or(theme.palette.page_background, core_color_to_rgba));
+        let duration = if animate && theme.animations_enabled(cx) {
+            theme.duration(theme.motion.seamless_toolbar_ms)
+        } else {
+            std::time::Duration::ZERO
+        };
+        let seamless_fill = self.seamless_band.sample(requested, duration, window);
+        let (workspace_ink, changing_ink) = self.session.read(cx).control_ink(cx);
+        if changing_ink {
+            window.request_animation_frame();
+        }
         render_top_chrome(
             &browser,
             &layout,
@@ -128,21 +163,40 @@ impl ChromeSurfaceContent {
             &horizontal_strip,
             library_sprite,
             seamless_color,
-            &mut self.address_ellipsis,
+            seamless_fill,
+            &mut self.address_fade,
+            workspace_ink,
             window,
             cx,
         )
     }
 
-    fn render_backdrop(&self, cx: &App) -> ThemeBackdropView {
+    fn render_backdrop(&self, cx: &App) -> Option<ThemeBackdropView> {
         let session = self.session.read(cx);
+        if session.backdrop_unpainted(self.surface) {
+            return None;
+        }
         let gradient = session.active_gradient(cx);
         let base = core_color_to_rgba(gradient.base);
         let client = session.window_state().client;
         let region = session.region_for(self.surface);
         let texture = session.workspace_texture();
         let entity = session.backdrop_entity(self.surface);
-        ThemeBackdropView::new(entity, base, client, region, texture)
+        let swipe = session.swipe_layer(self.surface, cx);
+        Some(
+            ThemeBackdropView::new(
+                entity,
+                base,
+                client,
+                region,
+                texture,
+                matches!(
+                    self.surface,
+                    ChromeSurface::Sidebar | ChromeSurface::Toolbar
+                ),
+            )
+            .with_swipe(swipe, self.session.downgrade()),
+        )
     }
 }
 
@@ -164,7 +218,7 @@ impl Render for ChromeSurfaceContent {
                     .font_family(font_family)
                     .text_size(font_size)
                     .text_color(text_color)
-                    .child(backdrop)
+                    .children(backdrop)
                     .child(contents)
                     .into_any_element()
             }
@@ -180,7 +234,7 @@ impl Render for ChromeSurfaceContent {
                     .font_family(font_family)
                     .text_size(font_size)
                     .text_color(text_color)
-                    .child(backdrop)
+                    .children(backdrop)
                     .when(!caption_only, |el| {
                         el.child(self.render_toolbar_contents(window, cx))
                     })

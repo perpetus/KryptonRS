@@ -1,7 +1,7 @@
 //! Motion timings, cubic-bezier curves, springs, and motion-policy scaling
 //! from `design/tokens.json` and `design/tokens/appearance-controls.json`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Core motion durations from `motion` in `design/tokens.json`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,6 +25,74 @@ impl MotionTokens {
         seamless_toolbar_ms: 180.0,
     };
 }
+
+/// Reference sidebar drag settle duration before applying motion policy.
+pub const SIDEBAR_DRAG_SETTLE_MS: f32 = 100.0;
+
+/// The motion specification's confirmed bookmark feedback duration.
+pub const BOOKMARK_PULSE_MS: f32 = 180.0;
+/// Starting scale of an anchored popup in the motion specification.
+pub const ANCHORED_POPUP_SCALE: f32 = 0.97;
+/// Starting translation along the resolved popup placement axis.
+pub const ANCHORED_POPUP_OFFSET: gpui::Pixels = gpui::px(4.0);
+
+/// Shared popup entrance clock and geometry for the card and its backdrop.
+#[derive(Clone, Copy)]
+pub struct PopupEntranceMotion {
+    /// Logical start time before either render target begins drawing.
+    pub started: Instant,
+    /// Duration after motion policy is applied.
+    pub duration: Duration,
+    /// Pivot in logical popup client coordinates.
+    pub pivot: gpui::Point<gpui::Pixels>,
+    /// Starting translation towards the anchor.
+    pub from_offset: gpui::Point<gpui::Pixels>,
+}
+
+/// Sidebar neighbour transforms during pointer tracking.
+pub const SIDEBAR_DRAG_SHIFT_MS: f32 = 100.0;
+/// Validity window for a host publication that acknowledges a drag.
+pub const SIDEBAR_DROP_PUBLICATION_MS: f32 = 300.0;
+/// Vertical row entrance and unrelated authoritative reorder durations.
+pub const SIDEBAR_ROW_INSERT_MS: f32 = 180.0;
+/// Visible sidebar tab removal duration from the motion specification.
+pub const SIDEBAR_ROW_REMOVE_MS: f32 = 160.0;
+pub const SIDEBAR_ROW_REORDER_MS: f32 = 200.0;
+/// Essential reflow duration (`essentialsGrid.reflowMs`).
+pub const ESSENTIAL_REFLOW_MS: f32 = 300.0;
+/// Shared tab pin/unpin settle duration from the motion specification.
+pub const SIDEBAR_PIN_MS: f32 = 280.0;
+/// Workspace backdrop blend duration from the reference workspace-switch preference.
+pub const WORKSPACE_BLEND_MS: f32 = 250.0;
+/// Copy acknowledgement artwork fade from the motion specification.
+pub const COPY_FEEDBACK_MS: f32 = 160.0;
+/// Download completion badge handoff from the motion specification.
+pub const DOWNLOAD_COMPLETE_MS: f32 = 200.0;
+/// Media artwork crossfade from the motion specification.
+pub const MEDIA_ARTWORK_FADE_MS: f32 = 250.0;
+
+/// Folder expansion and collapse durations.
+pub const SIDEBAR_FOLDER_OPEN_MS: f32 = 200.0;
+pub const SIDEBAR_FOLDER_CLOSE_MS: f32 = 160.0;
+/// Initial vertical translation for an inserted row, in DIPs.
+pub const SIDEBAR_ROW_INSERT_OFFSET: f32 = -6.0;
+
+/// Download shelf entry easing across the six source keyframes.
+pub const DOWNLOAD_ENTRY_KEYS: [(f32, f32); 6] = [
+    (0.0, 0.0),
+    (0.12, 0.34),
+    (0.24, 0.70),
+    (0.38, 0.93),
+    (0.55, 1.03),
+    (1.0, 1.0),
+];
+
+/// Motion-spec selection transition for the tab switcher.
+pub const SWITCHER_SELECTION_MS: f32 = 120.0;
+/// Ctrl+Tab entrance from the motion specification.
+pub const SWITCHER_ENTRANCE_MS: f32 = 120.0;
+/// Maximum enlargement of the selected preview.
+pub const SWITCHER_SELECTION_SCALE: f32 = 0.04;
 
 /// User-selected animation speed multiplier (`appearance-controls.json`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,6 +128,19 @@ pub enum ReduceMotion {
     Always,
     /// Always allow motion (except under high contrast).
     Never,
+}
+
+/// Critically damped spring at a given fraction of its visual duration.
+#[must_use]
+pub fn critical_spring(fraction: f32) -> f32 {
+    // The reference settles at one percent residual, then snaps the final key.
+    // This is the root of exp(-t) * (1 + t) = 0.01.
+    const SETTLE: f32 = 6.638_352;
+    if fraction >= 1.0 {
+        return 1.0;
+    }
+    let time = fraction.max(0.0) * SETTLE;
+    1.0 - (-time).exp() * (1.0 + time)
 }
 
 /// A CSS-style cubic-bezier easing curve `(x1, y1, x2, y2)`.
@@ -192,12 +273,20 @@ pub mod curves {
 
     pub const ICON_PACK_SWAP: CubicBezier = CubicBezier::new(0.1, 0.9, 0.2, 1.0);
     pub const ESSENTIALS_REFLOW: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
+    pub const SWITCHER_SELECTION: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
+    pub const SIDEBAR_DRAG_SETTLE: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
+    /// Shared-element pin/unpin easing from the motion specification.
+    pub const SIDEBAR_PIN: CubicBezier = CubicBezier::new(0.2, 0.8, 0.2, 1.0);
+    /// Essential reflow (`essentialsGrid.reflowEasing`).
+    pub const ESSENTIAL_REFLOW: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
+    pub const SIDEBAR_DRAG_SHIFT: CubicBezier = CubicBezier::new(0.42, 0.0, 0.58, 1.0);
     pub const TAB_DRAG_SHIFT: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
     pub const COMPACT_EASING: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
     pub const COMPACT_TOP_SLIDE: CubicBezier = CubicBezier::new(0.2, 0.0, 0.0, 1.0);
     pub const COMPACT_TOOLBAR: CubicBezier = CubicBezier::new(0.42, 0.0, 0.58, 1.0);
     pub const FOLDER_MOTION: CubicBezier = CubicBezier::new(0.42, 0.0, 0.0, 1.0);
     pub const MEDIA_NOTE_FADE: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
+    pub const DOWNLOAD_SHELF_CLIP: CubicBezier = CubicBezier::new(0.22, 1.0, 0.36, 1.0);
     pub const DOWNLOAD_ARRIVAL: CubicBezier = CubicBezier::new(0.37, 0.0, 0.63, 1.0);
     pub const QUICK_WINDOW_LOADING: CubicBezier = CubicBezier::new(0.42, 0.0, 0.58, 1.0);
     pub const LIBRARY_SPACES_DRAG: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);

@@ -8,13 +8,14 @@ mod browser_icon;
 mod browser_pages;
 mod browser_rows;
 mod containers;
+mod dropdown;
 mod general;
 mod links;
 mod local_models;
 mod privacy;
 mod search;
 mod shortcuts;
-mod style;
+pub(crate) mod style;
 mod workspaces;
 
 use std::{
@@ -28,7 +29,7 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, App, AsyncApp, Bounds, ClickEvent, Context, Entity,
     FocusHandle, Focusable as _, KeyDownEvent, MouseButton, MouseDownEvent, Role, ScrollHandle,
     SharedString, Subscription, TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, px, size,
+    WindowBounds, WindowControlArea, WindowHandle, WindowKind, WindowOptions, div, point, px, size,
 };
 use kr_core::{
     core::ids::PrivacyFeatureId,
@@ -111,7 +112,10 @@ impl SettingsHost {
         self.allow_close.set(true);
         self.visible = false;
         if let Some(window) = self.window.take() {
-            drop(window.update(cx, |_, window, _| window.remove_window()));
+            drop(window.update(cx, |_, window, cx| {
+                kr_ui::combo_box::popup::release_dropdown_owner(window, cx);
+                window.remove_window();
+            }));
         }
     }
 
@@ -130,8 +134,8 @@ impl SettingsHost {
                 self.visible = false;
                 if let Some(window) = self.window {
                     let host = Rc::clone(&self.host);
-                    let updated = window.update(cx, |_view, window, _cx| {
-                        SettingsView::prepare_hidden();
+                    let updated = window.update(cx, |view, window, cx| {
+                        view.prepare_hidden(window, cx);
                         host.tool_window_visibility_changed(
                             ToolWindowKind::Settings,
                             window,
@@ -185,6 +189,7 @@ impl SettingsHost {
                     cx,
                 )
             });
+            view.update(cx, |view, cx| view.observe_outside_press(window, cx));
             host.configure_tool_window(
                 ToolWindowKind::Settings,
                 window,
@@ -212,8 +217,8 @@ impl SettingsHost {
                     } else {
                         this.visible = false;
                         let host = Rc::clone(&this.host);
-                        drop(window.update(cx, |_view, window, _cx| {
-                            SettingsView::prepare_hidden();
+                        drop(window.update(cx, |view, window, cx| {
+                            view.prepare_hidden(window, cx);
                             host.tool_window_visibility_changed(
                                 ToolWindowKind::Settings,
                                 window,
@@ -251,7 +256,10 @@ fn settings_window_options(title: SharedString) -> WindowOptions {
         is_movable: true,
         is_resizable: true,
         is_minimizable: false,
-        window_background: WindowBackgroundAppearance::Opaque,
+        // C++ Settings uses Mica; only the navigation pane shows it, because
+        // the content pane takes the opaque Settings background
+        // (`settings_window.cpp:93, 136-140`).
+        window_background: WindowBackgroundAppearance::MicaBackdrop,
         window_min_size: Some(size(SETTINGS.minimum_width, SETTINGS.minimum_height)),
         ..WindowOptions::default()
     }
@@ -283,7 +291,7 @@ pub struct SettingsView {
     containers_ui: ContainersUiState,
     workspace_dialog: Option<WorkspaceDialogDraft>,
     search_open: bool,
-    _subscriptions: Vec<Subscription>,
+    subscriptions: Vec<Subscription>,
 }
 
 /// Creates a standalone [`SettingsView`] entity attached to `session`.
@@ -300,6 +308,30 @@ pub fn mount_settings(
 }
 
 impl SettingsView {
+    /// Light-dismisses Settings when it loses activation to an actual press
+    /// outside it (`SettingsWindow` `Activated`, `Shell::OnSettingsDeactivated`).
+    fn observe_outside_press(&mut self, window: &mut Window, cx: &Context<Self>) {
+        let subscription = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active()
+                || this.workspace_dialog.is_some()
+                || !this.host.deactivated_by_outside_press(window)
+            {
+                return;
+            }
+            let Some(session) = this.session.upgrade() else {
+                return;
+            };
+            cx.defer(move |cx| {
+                session.update(cx, |session, cx| {
+                    if session.store().should_dismiss_settings_on_deactivate() {
+                        session.close_settings(cx);
+                    }
+                });
+            });
+        });
+        self.subscriptions.push(subscription);
+    }
+
     fn new(
         session: WeakEntity<ShellSession>,
         browser: Rc<dyn Browser>,
@@ -421,6 +453,8 @@ impl SettingsView {
                 this.sync_from_session(cx);
             }));
         }
+        dropdown::install(window, session.clone(), cx);
+        crate::chrome::text_menu::install(window, session.clone(), cx);
         let close_session = session.clone();
         window.on_window_should_close(cx, move |_window, cx| {
             if allow_close.get() {
@@ -461,15 +495,17 @@ impl SettingsView {
             containers_ui: ContainersUiState::default(),
             workspace_dialog: None,
             search_open: false,
-            _subscriptions: subscriptions,
+            subscriptions,
         };
         view.sync_from_session(cx);
         view
     }
 
-    fn prepare_hidden() {
-        // Hidden windows never close dropdowns or popups here so OS popup scans
-        // and activation hand-back stay clean (AGENTS.md "Hidden windows and stale popups").
+    fn prepare_hidden(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.open_dropdown = None;
+        kr_ui::combo_box::popup::close_owned_dropdown(window, cx);
+        kr_ui::text_menu::close(window.window_handle().window_id(), cx);
+        cx.notify();
     }
 
     fn sync_from_session(&mut self, cx: &mut Context<Self>) {
@@ -1053,7 +1089,7 @@ impl Render for SettingsView {
                     .w_full()
                     .min_h(SETTINGS.button_min_height)
                     .px(px(8.0))
-                    .rounded(SETTINGS.card_radius)
+                    .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
                     .border(SETTINGS.border_width)
                     .border_color(style.border)
                     .bg(style.surface)
@@ -1119,7 +1155,7 @@ impl Render for SettingsView {
                         .bottom(SETTINGS.button_min_height + px(4.0))
                         .left_0()
                         .right_0()
-                        .rounded(SETTINGS.card_radius)
+                        .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
                         .border(SETTINGS.border_width)
                         .border_color(style.border)
                         .bg(style.surface)
@@ -1265,21 +1301,25 @@ impl Render for SettingsView {
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
-            .bg(style.background)
+            .when(style.high_contrast, |el| el.bg(style.background))
             .text_color(style.foreground)
             .flex()
             .flex_row()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    if this.open_dropdown.is_some() || this.search_open {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let dismissed =
+                        kr_ui::combo_box::popup::dismiss_on_owner_press(window, event.position, cx);
+                    if dismissed {
                         this.open_dropdown = None;
+                    }
+                    if dismissed || this.search_open {
                         this.search_open = false;
                         cx.notify();
                     }
                 }),
             )
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if let Some(recording_cmd) = this.shortcuts_ui.recording {
                     cx.stop_propagation();
                     if event.keystroke.key == "escape" {
@@ -1315,6 +1355,8 @@ impl Render for SettingsView {
                     }
                     if this.open_dropdown.is_some() {
                         this.open_dropdown = None;
+                        kr_ui::combo_box::popup::close_owned_dropdown(window, cx);
+                        kr_ui::text_menu::close(window.window_handle().window_id(), cx);
                         cx.stop_propagation();
                         cx.notify();
                         return;
@@ -1343,6 +1385,7 @@ impl Render for SettingsView {
                 div()
                     .id("settings-content-scroll")
                     .track_scroll(&self.scroll_handle)
+                    .bg(style.background)
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -1352,9 +1395,68 @@ impl Render for SettingsView {
                     .pb(page_pad)
                     .child(animated_content),
             )
+            .child(settings_caption_close(
+                style.foreground,
+                cx.theme().typography.icon_family.clone(),
+            ))
             .when_some(privacy_confirm_overlay, ParentElement::child)
             .when_some(container_dialog_overlay, ParentElement::child)
             .when_some(workspace_dialog_overlay, ParentElement::child)
             .into_any_element()
     }
+}
+
+/// The Windows caption close button C++ Settings gets from its system title
+/// bar: Segoe Fluent Icons `ChromeClose` (U+E8BB), not the chrome icon pack.
+fn settings_caption_close(ink: gpui::Rgba, icon_family: SharedString) -> impl IntoElement {
+    const CHROME_CLOSE: &str = "\u{E8BB}";
+    let tokens = kr_ui::tokens::chrome::CAPTION;
+    let glyph = move |color: gpui::Rgba| {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(icon_family.clone())
+            .text_size(tokens.glyph_size)
+            .line_height(tokens.glyph_size)
+            .text_color(color)
+            .child(CHROME_CLOSE)
+    };
+    div()
+        .id("settings-caption-close")
+        .role(Role::Button)
+        .aria_label(kr_i18n::t!("window-close-window"))
+        .window_control_area(WindowControlArea::Close)
+        .absolute()
+        .top_0()
+        .right_0()
+        .w(tokens.button_width)
+        .h(SETTINGS.title_bar_height)
+        .flex()
+        .items_center()
+        .justify_center()
+        .group("settings-caption")
+        .hover(move |el| el.bg(tokens.close_hover))
+        .active(move |el| el.bg(tokens.close_pressed))
+        .child(
+            div()
+                .relative()
+                .size(tokens.glyph_size)
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .group_hover("settings-caption", |el| el.opacity(0.0))
+                        .child(glyph(ink)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(0.0)
+                        .group_hover("settings-caption", |el| el.opacity(1.0))
+                        .child(glyph(tokens.close_glyph_hover)),
+                ),
+        )
 }

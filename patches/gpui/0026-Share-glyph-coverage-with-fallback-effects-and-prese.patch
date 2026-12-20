@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 15:45:55 +0530
+Subject: [PATCH 26/33] Share glyph coverage with fallback effects and preserve
+ final shine sweeps
+
+---
+ crates/gpui/src/window.rs                     | 45 +++++++++++++++++++
+ .../src/fast/text_shine.rs                    |  2 +-
+ 2 files changed, 46 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 4664b0bd..f4de794e 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -5921,6 +5921,51 @@ impl Window {
+         self.paint_glyph_with_state(&mut state, origin, font_id, glyph_id, font_size, color)
+     }
+ 
++    /// Rasterizes one shaped glyph into a grayscale alpha mask using the same
++    /// device-pixel placement as the sprite painter. This is intended for a
++    /// caller-owned cached mask, not for recreating glyphs on every frame.
++    ///
++    /// Returns the tightly packed mask and its bounds in window device pixels.
++    pub fn rasterize_glyph_mask(
++        &self,
++        origin: Point<Pixels>,
++        font_id: FontId,
++        glyph_id: GlyphId,
++        font_size: Pixels,
++        is_emoji: bool,
++    ) -> Result<(Bounds<DevicePixels>, Vec<u8>)> {
++        let scale_factor = self.scale_factor;
++        let glyph_origin = origin.scale(scale_factor);
++        let (integer_origin, subpixel_variant) = if is_emoji {
++            (crate::fast::glyphs::quantize_emoji_origin(glyph_origin), Point::default())
++        } else {
++            crate::fast::glyphs::quantize_origin(glyph_origin)
++        };
++        let params = RenderGlyphParams {
++            font_id,
++            glyph_id,
++            font_size,
++            subpixel_variant,
++            scale_factor,
++            is_emoji,
++            subpixel_rendering: false,
++            dilation: 0,
++        };
++        let raster_bounds = self.text_system.raster_bounds(&params)?;
++        let positions = integer_origin.map(DevicePixels::from) + raster_bounds.origin;
++        let bounds = Bounds::new(positions, raster_bounds.size);
++        if bounds.size.width.0 == 0 || bounds.size.height.0 == 0 {
++            return Ok((bounds, Vec::new()));
++        }
++        let (_, bytes) = self.text_system.rasterize_glyph_with_bounds(&params, raster_bounds)?;
++        let bytes = if is_emoji {
++            bytes.as_chunks::<4>().0.iter().map(|[_, _, _, alpha]| *alpha).collect()
++        } else {
++            bytes
++        };
++        Ok((bounds, bytes))
++    }
++
+     /// Captures what painting glyphs needs from the window, so that painting a line computes
+     /// it once rather than for every glyph.
+     pub(crate) fn glyph_paint_state(&self) -> GlyphPaintState {
+diff --git a/crates/gpui_renderer_d3d11/src/fast/text_shine.rs b/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
+index 1561a9bb..3bba3560 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
+@@ -136,7 +136,7 @@ impl TextShine {
+         );
+         let duration_changed = self.style.is_none_or(|(old, _)| old.period != style.period);
+         self.configure(compositor, style, scale)?;
+-        if self.started.is_some() && self.completion.is_none() && !restart && !duration_changed {
++        if self.started.is_some() && !restart && !duration_changed {
+             return Ok(());
+         }
+         self.stop()?;

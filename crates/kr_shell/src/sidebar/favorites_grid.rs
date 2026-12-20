@@ -1,9 +1,9 @@
 //! Sidebar Essentials grid with drag-gap shifting and reflow layout
 //! (ported from `favorites_grid.cpp:116-640`).
 
-use std::{collections::HashMap, time::Instant};
+use std::{cell::Cell, collections::HashMap, rc::Rc, time::Instant};
 
-use gpui::Pixels;
+use gpui::{Bounds, Pixels, Point as GpuiPoint};
 use kr_core::{
     core::{geometry::Point, ids::TabId},
     layout::shell_layout::ShellLayout,
@@ -12,7 +12,10 @@ use kr_core::{
 };
 use kr_ui::{
     Theme,
-    tokens::{motion::curves, tabs::TAB_DRAG},
+    tokens::{
+        motion::{CubicBezier, ESSENTIAL_REFLOW_MS, SIDEBAR_DRAG_SETTLE_MS, curves},
+        tabs::TAB_DRAG,
+    },
 };
 
 /// Active per-tile shift animation during an Essentials drag (`favorites_grid.cpp:536-558`).
@@ -24,6 +27,7 @@ struct TileShiftAnim {
     to_y: f32,
     started_at: Instant,
     duration_secs: f32,
+    easing: CubicBezier,
 }
 
 impl TileShiftAnim {
@@ -34,11 +38,20 @@ impl TileShiftAnim {
         let raw = (now.saturating_duration_since(self.started_at).as_secs_f32()
             / self.duration_secs)
             .clamp(0.0, 1.0);
-        let eased = curves::TAB_DRAG_SHIFT.evaluate(raw);
+        let eased = self.easing.evaluate(raw);
         let x = self.from_x + (self.to_x - self.from_x) * eased;
         let y = self.from_y + (self.to_y - self.from_y) * eased;
         (x, y, raw < 1.0)
     }
+}
+
+type MeasuredTile = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+struct AcceptedTile {
+    tab: TabId,
+    origin: GpuiPoint<Pixels>,
+    probe: MeasuredTile,
+    queued: bool,
 }
 
 /// Geometry, gap-shifting, and hit-testing state for the sidebar Essentials grid.
@@ -57,8 +70,10 @@ pub(crate) struct FavoritesGridState {
     accepts_tabs: bool,
     gap: Option<usize>,
     settling: bool,
+    accepted: Option<AcceptedTile>,
     shifts: HashMap<TabId, TileShiftAnim>,
-    last_bounds: Option<gpui::Bounds<Pixels>>,
+    before_reflow: HashMap<TabId, Point>,
+    last_bounds: Option<Bounds<Pixels>>,
 }
 
 impl FavoritesGridState {
@@ -74,6 +89,24 @@ impl FavoritesGridState {
         animate: bool,
     ) -> bool {
         let order_changed = self.order.as_slice() != favorites;
+        let now = Instant::now();
+        let reflow = animate && !self.dragging && order_changed;
+        self.before_reflow.clear();
+        if reflow {
+            for (index, &id) in self.order.iter().enumerate() {
+                if self.dragged != Some(id) {
+                    let rest = self.cell_origin(index, theme);
+                    let (x, y) = self.current_offset(id, now);
+                    self.before_reflow.insert(
+                        id,
+                        Point {
+                            x: rest.x + x,
+                            y: rest.y + y,
+                        },
+                    );
+                }
+            }
+        }
         if order_changed {
             self.order.clear();
             self.order.extend_from_slice(favorites);
@@ -90,6 +123,30 @@ impl FavoritesGridState {
             f32::from(theme.spacing.favorite_height)
         };
 
+        if reflow {
+            self.shifts.clear();
+            let duration_secs = theme.duration(ESSENTIAL_REFLOW_MS).as_secs_f32();
+            for (index, &id) in self.order.iter().enumerate() {
+                if let Some(first) = self.before_reflow.get(&id) {
+                    let next = self.cell_origin(index, theme);
+                    if *first != next {
+                        self.shifts.insert(
+                            id,
+                            TileShiftAnim {
+                                from_x: first.x - next.x,
+                                from_y: first.y - next.y,
+                                to_x: 0.0,
+                                to_y: 0.0,
+                                started_at: now,
+                                duration_secs,
+                                easing: curves::ESSENTIAL_REFLOW,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
         let dragged_removed = if self.dragging
             && let Some(dragged) = self.dragged
             && !self.order.contains(&dragged)
@@ -101,12 +158,70 @@ impl FavoritesGridState {
             false
         };
 
-        if self.settling {
-            self.settling = false;
-            self.settle(order_changed, theme, animate);
+        if self.settling && !animate {
+            self.finish_without_tile(theme, false);
         }
 
         dragged_removed
+    }
+
+    pub(super) fn accept_tile(&mut self, tab: TabId, origin: GpuiPoint<Pixels>) {
+        self.settling = false;
+        self.dragged = None;
+        self.gap = None;
+        self.accepted = Some(AcceptedTile {
+            tab,
+            origin,
+            probe: Rc::new(Cell::new(None)),
+            queued: false,
+        });
+    }
+
+    pub(super) fn finish_without_tile(&mut self, theme: &Theme, animate: bool) {
+        self.accepted = None;
+        if self.settling {
+            self.settling = false;
+            self.settle(false, theme, animate);
+        }
+    }
+
+    pub(super) fn tile_probe(&self, id: TabId) -> Option<MeasuredTile> {
+        self.accepted
+            .as_ref()
+            .filter(|drop| drop.tab == id)
+            .map(|drop| Rc::clone(&drop.probe))
+    }
+
+    pub(super) fn queue_tile_measurement(&mut self) -> Option<MeasuredTile> {
+        let drop = self.accepted.as_mut().filter(|drop| !drop.queued)?;
+        drop.queued = true;
+        Some(Rc::clone(&drop.probe))
+    }
+
+    pub(super) fn settle_measured_tile(&mut self, probe: &MeasuredTile, theme: &Theme) -> bool {
+        if self
+            .accepted
+            .as_ref()
+            .is_none_or(|drop| !Rc::ptr_eq(&drop.probe, probe))
+        {
+            return false;
+        }
+        if let Some((drop, bounds)) = self.accepted.take().zip(probe.get()) {
+            let from = drop.origin - bounds.origin;
+            self.shifts.insert(
+                drop.tab,
+                TileShiftAnim {
+                    from_x: from.x.into(),
+                    from_y: from.y.into(),
+                    to_x: 0.0,
+                    to_y: 0.0,
+                    started_at: Instant::now(),
+                    duration_secs: theme.duration(SIDEBAR_DRAG_SETTLE_MS).as_secs_f32(),
+                    easing: curves::SIDEBAR_DRAG_SETTLE,
+                },
+            );
+        }
+        true
     }
 
     /// Number of grid cells currently laid out (`favorites_grid.cpp:419-426`).
@@ -145,7 +260,7 @@ impl FavoritesGridState {
     }
 
     /// Records the grid's last painted window-space bounds (for drag hit testing).
-    pub(crate) fn set_bounds(&mut self, bounds: gpui::Bounds<Pixels>) {
+    pub(crate) fn set_bounds(&mut self, bounds: Bounds<Pixels>) {
         self.last_bounds = Some(bounds);
     }
 
@@ -173,6 +288,23 @@ impl FavoritesGridState {
         }
     }
 
+    /// Last painted window-space bounds of `tab`'s tile, for anchoring its flyouts
+    /// (`favorites_grid.cpp` `TileElement`).
+    #[must_use]
+    pub(crate) fn tile_bounds(&self, tab: TabId, theme: &Theme) -> Option<Bounds<Pixels>> {
+        let grid = self.last_bounds?;
+        let index = self.order.iter().position(|&id| id == tab)?;
+        let origin = self.cell_origin(index, theme);
+        let (width, height) = self.cell_size(theme);
+        Some(Bounds::new(
+            gpui::point(
+                grid.origin.x + gpui::px(origin.x),
+                grid.origin.y + gpui::px(origin.y),
+            ),
+            gpui::size(gpui::px(width), gpui::px(height)),
+        ))
+    }
+
     /// Total grid height in DIPs (`favorites_grid.cpp:427-431`).
     #[must_use]
     pub(crate) fn total_height(&self, theme: &Theme) -> f32 {
@@ -192,10 +324,7 @@ impl FavoritesGridState {
     /// preview follows the pointer. Opens a 1-cell drop target when dragging
     /// a regular/pinned tab over an empty Essentials grid.
     pub(crate) fn begin_drag(&mut self, dragged: Option<TabId>, accepts_tabs: bool, theme: &Theme) {
-        if self.settling {
-            self.settling = false;
-            self.settle(true, theme, false);
-        }
+        self.finish_without_tile(theme, false);
         self.dragging = true;
         self.dragged = dragged.filter(|id| self.order.contains(id));
         self.accepts_tabs = accepts_tabs;
@@ -313,6 +442,7 @@ impl FavoritesGridState {
                     to_y: target_dy,
                     started_at: now,
                     duration_secs,
+                    easing: curves::TAB_DRAG_SHIFT,
                 },
             );
         }
@@ -357,6 +487,7 @@ impl FavoritesGridState {
                         to_y: 0.0,
                         started_at: now,
                         duration_secs,
+                        easing: curves::TAB_DRAG_SHIFT,
                     },
                 );
             }

@@ -70,8 +70,8 @@ use crate::{
         },
     },
     sidebar::tab_drag::{
-        DisplayedRow, DragPhase, DragPressInfo, DragSource, DropTarget, TabDragState, list_target,
-        neighbours_at, render_drag_overlay, section_at,
+        DisplayedRow, DragPhase, DragPressInfo, DragSlotKey, DragSource, DropTarget, TabDragState,
+        list_target, neighbours_at, render_drag_overlay, section_at,
     },
 };
 
@@ -288,6 +288,25 @@ impl HorizontalTabStrip {
         });
     }
 
+    /// Window-space bounds of the tab pill or folder chip a title editor
+    /// anchors to (`TabList::TabRenameAnchor`, `tab_list.cpp:64-72`).
+    pub(crate) fn rename_anchor(
+        &self,
+        target: crate::session::rename::RenameTarget,
+    ) -> Option<Bounds<Pixels>> {
+        use crate::session::rename::RenameTarget;
+        let index = self.displayed_rows.iter().position(|row| match target {
+            RenameTarget::Tab(tab) => row.tab_id() == Some(tab),
+            RenameTarget::Folder(folder) => row.folder_id() == Some(folder),
+        })?;
+        let recorder = self.drag.recorder.borrow();
+        let slot = recorder.slot(index, *self.displayed_rows.get(index)?)?;
+        Some(Bounds::new(
+            gpui::point(px(slot.bounds.x), px(slot.bounds.y)),
+            gpui::size(px(slot.bounds.width), px(slot.bounds.height)),
+        ))
+    }
+
     pub(crate) fn session(&self) -> WeakEntity<ShellSession> {
         self.session.clone()
     }
@@ -297,7 +316,7 @@ impl HorizontalTabStrip {
     }
 
     pub(crate) fn cancel_drag(&mut self, cx: &mut Context<Self>) {
-        if !self.drag.is_active() {
+        if !self.drag.is_active() && !self.drag.shows_ghost() {
             return;
         }
         self.escape_subscription = None;
@@ -471,7 +490,7 @@ impl HorizontalTabStrip {
             .borrow_mut()
             .retain_below(self.displayed_rows.len());
 
-        if self.drag.is_active()
+        if (self.drag.is_active() || self.drag.shows_ghost())
             && (!window_active || !presented || dragged_missing || !horizontal_mode)
         {
             self.cancel_drag(cx);
@@ -499,10 +518,16 @@ impl HorizontalTabStrip {
         self.dismiss_tab_preview(cx);
         self.drag.begin(pointer);
         let weak = cx.entity().downgrade();
-        self.escape_subscription = Some(cx.intercept_keystrokes(move |event, _window, cx| {
+        self.escape_subscription = Some(cx.intercept_keystrokes(move |event, window, cx| {
             if event.keystroke.key == "escape" {
                 cx.stop_propagation();
-                drop(weak.update(cx, HorizontalTabStrip::cancel_drag));
+                drop(weak.update(cx, |this, cx| {
+                    this.escape_subscription = None;
+                    let animate = cx.theme().animations_enabled(cx);
+                    this.drag
+                        .return_ghost(animate, window, cx, |this| &mut this.drag);
+                    cx.notify();
+                }));
             }
         }));
     }
@@ -515,7 +540,8 @@ impl HorizontalTabStrip {
             self.cancel_drag(cx);
             return;
         }
-        if self.drag.phase == DragPhase::Pressed {
+        let starting = self.drag.phase == DragPhase::Pressed;
+        if starting {
             let threshold = drag_threshold_px(cx);
             if !self
                 .drag
@@ -526,9 +552,13 @@ impl HorizontalTabStrip {
             self.begin_drag(event.position, cx);
         }
 
+        let previous = (self.drag.target, self.drag.show_tile);
         self.drag.pointer = event.position;
         self.update_target(cx);
-        cx.notify();
+        let retained = self.drag.move_ghost(window, cx);
+        if starting || !retained || previous != (self.drag.target, self.drag.show_tile) {
+            cx.notify();
+        }
     }
 
     fn update_target(&mut self, cx: &Context<Self>) {
@@ -539,7 +569,7 @@ impl HorizontalTabStrip {
             return;
         };
         let pointer = self.drag.pointer;
-        let recorder = self.drag.recorder.borrow();
+        let mut recorder = self.drag.recorder.borrow_mut();
         let in_surface = recorder.surface_bounds.is_none_or(|b| {
             pointer.x >= b.origin.x
                 && pointer.y >= b.origin.y
@@ -550,7 +580,7 @@ impl HorizontalTabStrip {
             self.drag.target = DropTarget::None;
             return;
         }
-        let slots = recorder.measured_slots();
+        let slots = recorder.measured_slots(&self.displayed_rows, None);
         let session = session_entity.read(cx);
         let store = session.store();
         let rtl = store.window().right_to_left;
@@ -565,14 +595,14 @@ impl HorizontalTabStrip {
             source,
             self.drag.pane,
             &self.displayed_rows,
-            &slots,
+            slots,
             store.folders(),
             |dragged, target_tab| session.split_drop_at(dragged, target_tab),
         );
         self.drag.show_tile = false;
     }
 
-    fn on_mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &Window, cx: &mut Context<Self>) {
         if !self.drag.is_active() {
             return;
         }
@@ -625,7 +655,14 @@ impl HorizontalTabStrip {
         };
 
         self.escape_subscription = None;
-        self.drag.clear();
+        if matches!(target, DropTarget::None | DropTarget::SplitBlocked { .. }) {
+            let animate = cx.theme().animations_enabled(cx);
+            self.drag.move_ghost(window, cx);
+            self.drag
+                .return_ghost(animate, window, cx, |this| &mut this.drag);
+        } else {
+            self.drag.clear();
+        }
         cx.notify();
 
         let Some(tab) = pane.or(dragged_tab) else {
@@ -1077,6 +1114,7 @@ impl Render for HorizontalTabStrip {
                                 *pill_bounds_paint.borrow_mut() = Some(bounds);
                                 rec_paint.borrow_mut().record_slot(
                                     slot_index,
+                                    DragSlotKey::Tab(id),
                                     bounds,
                                     true,
                                     [None; MAX_SPLIT_MEMBERS],
@@ -1146,20 +1184,26 @@ impl Render for HorizontalTabStrip {
                                 )
                             })
                             .flatten();
-                        let title_elem = title_fade.map(|(line, three_chars, four_chars)| {
-                            div().flex_1().min_w_0().overflow_hidden().child(
-                                FadeText::new(
-                                    line,
-                                    text_color,
-                                    font_size,
-                                    px(pill_h),
-                                    three_chars,
-                                    four_chars,
+                        let rename =
+                            session.inline_rename(crate::session::rename::RenameTarget::Tab(id));
+                        let title_elem = if let Some(editor) = rename {
+                            Some(div().flex_1().min_w_0().child(editor))
+                        } else {
+                            title_fade.map(|(line, three_chars, four_chars)| {
+                                div().flex_1().min_w_0().overflow_hidden().child(
+                                    FadeText::new(
+                                        line,
+                                        text_color,
+                                        font_size,
+                                        px(pill_h),
+                                        three_chars,
+                                        four_chars,
+                                    )
+                                    .rtl(rtl)
+                                    .opacity(content_opacity),
                                 )
-                                .rtl(rtl)
-                                .opacity(content_opacity),
-                            )
-                        });
+                            })
+                        };
                         let close = content.close.then(|| {
                             div()
                                 .flex_none()
@@ -1368,14 +1412,22 @@ impl Render for HorizontalTabStrip {
                                         s.update(cx, |s, cx| s.note_tab_preview_exit(id, cx));
                                     }
                                 })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.drag.is_dragging() {
-                                        return;
-                                    }
-                                    this.request(cx, move |browser, cx| {
-                                        browser.activate_tab(id, cx);
-                                    });
-                                }))
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, _, cx| {
+                                        if this.drag.is_dragging() {
+                                            return;
+                                        }
+                                        if event.click_count() == 2 {
+                                            this.request(cx, move |browser, cx| {
+                                                browser.request_tab_rename(id, cx);
+                                            });
+                                            return;
+                                        }
+                                        this.request(cx, move |browser, cx| {
+                                            browser.activate_tab(id, cx);
+                                        });
+                                    },
+                                ))
                                 .into_any_element(),
                         )
                     }
@@ -1444,13 +1496,17 @@ impl Render for HorizontalTabStrip {
             });
         }
 
-        let drag_overlay = if self.drag.is_dragging() {
-            let rec = self.drag.recorder.borrow();
-            let slots = rec.measured_slots();
-            let origin = rec
+        self.drag
+            .tick_ghost_return(theme.animations_enabled(cx), window, cx, |this| {
+                &mut this.drag
+            });
+        let drag_overlay = if self.drag.shows_ghost() {
+            let mut recorder = self.drag.recorder.borrow_mut();
+            let origin = recorder
                 .surface_bounds
                 .map_or_else(GpuiPoint::default, |b| b.origin);
-            render_drag_overlay(&self.drag, &slots, origin, (44.0, 44.0), rtl, &theme)
+            let slots = recorder.measured_slots(&self.displayed_rows, None);
+            render_drag_overlay(&self.drag, slots, origin, (44.0, 44.0), rtl, &theme)
         } else {
             None
         };

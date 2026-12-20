@@ -1,0 +1,456 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 13:15:33 +0530
+Subject: [PATCH 21/33] Scale bounded element subtrees with matching hitboxes
+
+---
+ crates/gpui/src/elements/mod.rs      |  2 +
+ crates/gpui/src/elements/scaled.rs   | 75 ++++++++++++++++++++++++++++
+ crates/gpui/src/fast/rounded_clip.rs | 10 ++++
+ crates/gpui/src/gpui.rs              |  1 +
+ crates/gpui/src/path_winding.rs      | 14 ++++--
+ crates/gpui/src/scene.rs             | 69 ++++++++++++++++++++++++-
+ crates/gpui/src/visual_scale.rs      | 50 +++++++++++++++++++
+ crates/gpui/src/window.rs            | 51 ++++++++++++++++++-
+ 8 files changed, 266 insertions(+), 6 deletions(-)
+ create mode 100644 crates/gpui/src/elements/scaled.rs
+ create mode 100644 crates/gpui/src/visual_scale.rs
+
+diff --git a/crates/gpui/src/elements/mod.rs b/crates/gpui/src/elements/mod.rs
+index 1bb2b355..2e8282ab 100644
+--- a/crates/gpui/src/elements/mod.rs
++++ b/crates/gpui/src/elements/mod.rs
+@@ -7,6 +7,7 @@ mod div;
+ mod image_cache;
+ mod img;
+ mod list;
++mod scaled;
+ mod surface;
+ mod svg;
+ mod text;
+@@ -22,6 +23,7 @@ pub use div::*;
+ pub use image_cache::*;
+ pub use img::*;
+ pub use list::*;
++pub use scaled::*;
+ pub use surface::*;
+ pub use svg::*;
+ pub use text::*;
+diff --git a/crates/gpui/src/elements/scaled.rs b/crates/gpui/src/elements/scaled.rs
+new file mode 100644
+index 00000000..aa054193
+--- /dev/null
++++ b/crates/gpui/src/elements/scaled.rs
+@@ -0,0 +1,75 @@
++use crate::{
++    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
++    LayoutId, Pixels, Point, Window,
++};
++
++/// Uniformly scales a painted subtree about a fractional point in its bounds.
++///
++/// Layout takes the child's original size. Painting and hit testing share
++/// the transform. Use this with bounded GPUI content, without native views
++/// or deferred overlays.
++pub fn scaled(child: impl IntoElement, factor: f32, origin: Point<f32>) -> Scaled {
++    Scaled {
++        child: child.into_any_element(),
++        factor,
++        origin,
++    }
++}
++
++/// The element returned by [`scaled`].
++pub struct Scaled {
++    child: AnyElement,
++    factor: f32,
++    origin: Point<f32>,
++}
++
++impl Element for Scaled {
++    type RequestLayoutState = ();
++    type PrepaintState = ();
++
++    fn id(&self) -> Option<ElementId> {
++        None
++    }
++    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
++        None
++    }
++
++    fn request_layout(
++        &mut self,
++        _: Option<&GlobalElementId>,
++        _: Option<&InspectorElementId>,
++        window: &mut Window,
++        cx: &mut App,
++    ) -> (LayoutId, ()) {
++        (self.child.request_layout(window, cx), ())
++    }
++
++    fn prepaint(
++        &mut self,
++        _: Option<&GlobalElementId>,
++        _: Option<&InspectorElementId>,
++        bounds: Bounds<Pixels>,
++        _: &mut (),
++        window: &mut Window,
++        cx: &mut App,
++    ) {
++        window.with_visual_scale(bounds, self.factor, self.origin, |window| {
++            self.child.prepaint(window, cx);
++        });
++    }
++
++    fn paint(
++        &mut self,
++        _: Option<&GlobalElementId>,
++        _: Option<&InspectorElementId>,
++        bounds: Bounds<Pixels>,
++        _: &mut (),
++        _: &mut (),
++        window: &mut Window,
++        cx: &mut App,
++    ) {
++        window.with_visual_scale(bounds, self.factor, self.origin, |window| {
++            self.child.paint(window, cx);
++        });
++    }
++}
+diff --git a/crates/gpui/src/fast/rounded_clip.rs b/crates/gpui/src/fast/rounded_clip.rs
+index b5017e57..be051aed 100644
+--- a/crates/gpui/src/fast/rounded_clip.rs
++++ b/crates/gpui/src/fast/rounded_clip.rs
+@@ -228,6 +228,16 @@ pub(crate) fn paint_children(
+ /// and its only child paint exactly the same primitive range. Markers change
+ /// neither the bounds tree nor the primitive draw orders.
+ pub(crate) fn record(scene: &mut Scene, operation: ClipOperation) {
++    let operation = match (operation, scene.visual_scale) {
++        (ClipOperation::Begin(mut shape), Some(scale)) => {
++            shape.bounds = scale.bounds(shape.bounds);
++            shape.radii = shape
++                .radii
++                .map(|radius| radius.map(|extent| extent * scale.factor));
++            ClipOperation::Begin(shape)
++        }
++        (operation, _) => operation,
++    };
+     scene.fast_rounded_clip.compiled = false;
+     let index = scene.len();
+     match operation {
+diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
+index c7d9e4d1..27c905d9 100644
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -70,6 +70,7 @@ mod taffy;
+ mod text_system;
+ mod util;
+ mod view;
++mod visual_scale;
+ mod window;
+ 
+ #[cfg(feature = "profiler")]
+diff --git a/crates/gpui/src/path_winding.rs b/crates/gpui/src/path_winding.rs
+index c1a1751e..76dd7335 100644
+--- a/crates/gpui/src/path_winding.rs
++++ b/crates/gpui/src/path_winding.rs
+@@ -91,14 +91,18 @@ impl PathTiles {
+     /// move what they reuse. Curves keep their shape: only their end points
+     /// carry a position.
+     pub(crate) fn translated(&self, delta: Point<f32>) -> Self {
+-        let mv = |p: Point<f32>| point(p.x + delta.x, p.y + delta.y);
++        self.transformed(1.0, delta)
++    }
++
++    pub(crate) fn transformed(&self, scale: f32, delta: Point<f32>) -> Self {
++        let mv = |p: Point<f32>| point(p.x * scale + delta.x, p.y * scale + delta.y);
+         Self {
+             bounds: Bounds {
+                 origin: point(
+-                    self.bounds.origin.x + ScaledPixels(delta.x),
+-                    self.bounds.origin.y + ScaledPixels(delta.y),
++                    self.bounds.origin.x * scale + ScaledPixels(delta.x),
++                    self.bounds.origin.y * scale + ScaledPixels(delta.y),
+                 ),
+-                size: self.bounds.size,
++                size: self.bounds.size.map(|extent| extent * scale),
+             },
+             tiles: self
+                 .tiles
+@@ -118,6 +122,8 @@ impl PathTiles {
+                 .map(|curve| PathCurve {
+                     p0: mv(curve.p0),
+                     p1: mv(curve.p1),
++                    a: curve.a * scale,
++                    b: curve.b * scale,
+                     ..*curve
+                 })
+                 .collect(),
+diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
+index 1e294829..cca69557 100644
+--- a/crates/gpui/src/scene.rs
++++ b/crates/gpui/src/scene.rs
+@@ -51,6 +51,7 @@ struct Layer {
+ #[derive(Default)]
+ #[expect(missing_docs)]
+ pub struct Scene {
++    pub(crate) visual_scale: Option<crate::visual_scale::VisualScale<ScaledPixels>>,
+     pub(crate) paint_operations: Vec<PaintOperation>,
+     pub(crate) primitive_bounds: BoundsTree<ScaledPixels>,
+     layer_stack: Vec<usize>,
+@@ -103,6 +104,7 @@ impl Scene {
+     ) {
+         sprite.animation = SpriteAnimationId(self.animations.len() as u32);
+         animation.base_color = sprite.color;
++        animation.visual_scale = self.visual_scale.map(|scale| scale.matrix());
+         if self.try_insert_primitive(sprite.into()) {
+             self.animations.push(animation);
+         }
+@@ -131,7 +133,10 @@ impl Scene {
+                 continue;
+             };
+             let pose = animation.transformation.at(elapsed);
+-            sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
++            let transformation = pose.into_matrix(animation.center, animation.scale_factor);
++            sprite.transformation = animation
++                .visual_scale
++                .map_or(transformation, |scale| scale.compose(transformation));
+             sprite.color = animation.base_color.opacity(pose.alpha_factor());
+         }
+     }
+@@ -141,6 +146,9 @@ impl Scene {
+     }
+ 
+     pub fn push_layer(&mut self, bounds: Bounds<ScaledPixels>) {
++        let bounds = self
++            .visual_scale
++            .map_or(bounds, |scale| scale.bounds(bounds));
+         self.layer_stack.push(self.pending_layers.len());
+         self.pending_layers.push_back(Layer {
+             primitives: SmallVec::new(),
+@@ -238,6 +246,9 @@ impl Scene {
+ 
+     /// Returns whether the primitive was kept, rather than clipped away.
+     fn try_insert_primitive(&mut self, mut primitive: Primitive) -> bool {
++        if let Some(scale) = self.visual_scale {
++            primitive.apply_visual_scale(scale);
++        }
+         let clipped_bounds = primitive.clipped_bounds();
+         if clipped_bounds.is_empty() {
+             return false;
+@@ -531,6 +542,60 @@ pub enum Primitive {
+ 
+ #[expect(missing_docs)]
+ impl Primitive {
++    fn apply_visual_scale(&mut self, scale: crate::visual_scale::VisualScale<ScaledPixels>) {
++        macro_rules! geometry {
++            ($primitive:expr) => {
++                $primitive.bounds = scale.bounds($primitive.bounds);
++                $primitive.content_mask = scale.mask($primitive.content_mask);
++            };
++        }
++        match self {
++            Self::Quad(quad) => {
++                geometry!(quad);
++                quad.border_widths = quad.border_widths.map(|width| *width * scale.factor);
++                quad.corner_radii = quad.corner_radii.map(|radius| *radius * scale.factor);
++            }
++            Self::Shadow(shadow) => {
++                geometry!(shadow);
++                shadow.blur_radius *= scale.factor;
++                shadow.shape_bounds = scale.bounds(shadow.shape_bounds);
++                shadow.corner_radii = shadow.corner_radii.map(|radius| *radius * scale.factor);
++                shadow.shape_corner_radii = shadow
++                    .shape_corner_radii
++                    .map(|radius| *radius * scale.factor);
++            }
++            Self::Underline(line) => {
++                geometry!(line);
++                line.thickness *= scale.factor;
++                line.wave_thickness *= scale.factor;
++            }
++            Self::MonochromeSprite(sprite) => {
++                sprite.content_mask = scale.mask(sprite.content_mask);
++                sprite.transformation = scale.matrix().compose(sprite.transformation);
++            }
++            Self::SubpixelSprite(sprite) => {
++                sprite.content_mask = scale.mask(sprite.content_mask);
++                sprite.transformation = scale.matrix().compose(sprite.transformation);
++            }
++            Self::PolychromeSprite(sprite) => {
++                geometry!(sprite);
++                sprite.corner_radii = sprite.corner_radii.map(|radius| *radius * scale.factor);
++            }
++            Self::Surface(surface) => {
++                geometry!(surface);
++            }
++            Self::Path(path) => {
++                path.bounds = scale.bounds(path.bounds);
++                path.paint.bounds = scale.bounds(path.paint.bounds);
++                path.paint.content_mask = scale.mask(path.paint.content_mask);
++                path.tiles = Rc::new(
++                    path.tiles
++                        .transformed(scale.factor, point(scale.offset.x.0, scale.offset.y.0)),
++                );
++            }
++            Self::NativeView(_) => {}
++        }
++    }
+     pub(crate) fn kind(&self) -> PrimitiveKind {
+         match self {
+             Primitive::Shadow(_) => PrimitiveKind::Shadow,
+@@ -1144,6 +1209,7 @@ pub(crate) struct SpriteAnimation {
+     scale_factor: f32,
+     base_color: Hsla,
+     sprite_index: usize,
++    visual_scale: Option<TransformationMatrix>,
+ }
+ 
+ impl SpriteAnimation {
+@@ -1158,6 +1224,7 @@ impl SpriteAnimation {
+             scale_factor,
+             base_color: Hsla::default(),
+             sprite_index: usize::MAX,
++            visual_scale: None,
+         }
+     }
+ }
+diff --git a/crates/gpui/src/visual_scale.rs b/crates/gpui/src/visual_scale.rs
+new file mode 100644
+index 00000000..ac3fe6e3
+--- /dev/null
++++ b/crates/gpui/src/visual_scale.rs
+@@ -0,0 +1,50 @@
++use crate::{Bounds, ContentMask, Pixels, Point, ScaledPixels, Size, TransformationMatrix, point};
++use std::ops::{Add, Mul};
++
++#[derive(Clone, Copy)]
++pub(crate) struct VisualScale<P: Copy + std::fmt::Debug + Default + PartialEq> {
++    pub(crate) factor: f32,
++    pub(crate) offset: Point<P>,
++    pub(crate) clip: Bounds<P>,
++}
++
++impl<P: Copy + std::fmt::Debug + Default + PartialEq + Add<Output = P> + Mul<f32, Output = P>>
++    VisualScale<P>
++{
++    pub(crate) fn bounds(self, bounds: Bounds<P>) -> Bounds<P> {
++        Bounds::new(
++            point(
++                bounds.origin.x * self.factor + self.offset.x,
++                bounds.origin.y * self.factor + self.offset.y,
++            ),
++            Size::new(
++                bounds.size.width * self.factor,
++                bounds.size.height * self.factor,
++            ),
++        )
++    }
++}
++
++impl VisualScale<Pixels> {
++    pub(crate) fn device(self, dpi: f32) -> VisualScale<ScaledPixels> {
++        VisualScale {
++            factor: self.factor,
++            offset: self.offset.scale(dpi),
++            clip: self.clip.scale(dpi),
++        }
++    }
++}
++
++impl VisualScale<ScaledPixels> {
++    pub(crate) fn mask(self, mask: ContentMask<ScaledPixels>) -> ContentMask<ScaledPixels> {
++        ContentMask {
++            bounds: self.bounds(mask.bounds).intersect(&self.clip),
++        }
++    }
++
++    pub(crate) fn matrix(self) -> TransformationMatrix {
++        TransformationMatrix::unit()
++            .translate(self.offset)
++            .scale(Size::new(self.factor, self.factor))
++    }
++}
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 6f56bf41..7096627c 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1608,6 +1608,7 @@ pub struct Window {
+     pub(crate) image_cache_stack: Vec<AnyImageCache>,
+     pub(crate) rendered_frame: Frame,
+     pub(crate) next_frame: Frame,
++    pub(crate) visual_scale: Option<crate::visual_scale::VisualScale<Pixels>>,
+     next_hitbox_id: HitboxId,
+     native_views: Vec<std::rc::Weak<NativeViewState>>,
+     next_native_view_id: u64,
+@@ -2848,6 +2849,7 @@ impl Window {
+             focused_text_input: None,
+             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
++            visual_scale: None,
+             next_frame_callbacks,
+             frame_presented_callback,
+             next_hitbox_id: HitboxId(0),
+@@ -6539,7 +6541,15 @@ impl Window {
+     pub fn insert_hitbox(&mut self, bounds: Bounds<Pixels>, behavior: HitboxBehavior) -> Hitbox {
+         self.invalidator.debug_assert_prepaint();
+ 
+-        let content_mask = crate::fast::layers::input::hitbox_mask(self);
++        let mut content_mask = crate::fast::layers::input::hitbox_mask(self);
++        let bounds = if let Some(transform) = self.visual_scale {
++            content_mask.bounds = transform
++                .bounds(content_mask.bounds)
++                .intersect(&transform.clip);
++            transform.bounds(bounds)
++        } else {
++            bounds
++        };
+         let id = self.next_hitbox_id;
+         self.next_hitbox_id = self.next_hitbox_id.next();
+         let hitbox = Hitbox {
+@@ -6553,6 +6563,45 @@ impl Window {
+         hitbox
+     }
+ 
++    pub(crate) fn with_visual_scale(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        factor: f32,
++        origin: Point<f32>,
++        f: impl FnOnce(&mut Self),
++    ) {
++        use crate::visual_scale::VisualScale;
++
++        if factor == 1.0 || factor <= 0.0 || !factor.is_finite() {
++            f(self);
++            return;
++        }
++        let pivot = point(
++            bounds.origin.x + bounds.size.width * origin.x,
++            bounds.origin.y + bounds.size.height * origin.y,
++        );
++        let mask = self.content_mask().bounds;
++        let mut transform = VisualScale {
++            factor,
++            offset: pivot * (1.0 - factor),
++            clip: mask,
++        };
++        let previous = self.visual_scale;
++        if let Some(parent) = previous {
++            transform.factor *= parent.factor;
++            transform.offset = transform.offset * parent.factor + parent.offset;
++            transform.clip = parent.bounds(mask).intersect(&parent.clip);
++        }
++        self.visual_scale = Some(transform);
++        let refreshing = std::mem::replace(&mut self.refreshing, true);
++        self.next_frame.scene.visual_scale = Some(transform.device(self.scale_factor()));
++        f(self);
++        self.refreshing = refreshing;
++        self.visual_scale = previous;
++        self.next_frame.scene.visual_scale =
++            previous.map(|scale| scale.device(self.scale_factor()));
++    }
++
+     /// Set a hitbox which will act as a control area of the platform window.
+     ///
+     /// This method should only be called as part of the paint phase of element drawing.

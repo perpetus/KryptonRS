@@ -25,8 +25,8 @@ use crate::{ShellSession, host::ShellHost};
 
 use super::popup::{AnchoredCardPopup, FlyoutGeometry, FlyoutWindowController};
 
-type ChoiceSelectCallback = Box<dyn Fn(usize, &mut App)>;
-type ChoiceCloseCallback = Box<dyn Fn(&mut App)>;
+type ChoiceSelectCallback = Rc<dyn Fn(usize, &mut App)>;
+type ChoiceCloseCallback = Rc<dyn Fn(&mut App)>;
 
 /// Inline choice row used for Profile and Default Container in
 /// `SidebarSpaceCreation`.
@@ -67,11 +67,11 @@ impl SidebarCreationChoice {
     }
 
     pub(crate) fn set_on_select(&mut self, callback: impl Fn(usize, &mut App) + 'static) {
-        self.on_select = Some(Box::new(callback));
+        self.on_select = Some(Rc::new(callback));
     }
 
     pub(crate) fn set_on_close(&mut self, callback: impl Fn(&mut App) + 'static) {
-        self.on_close = Some(Box::new(callback));
+        self.on_close = Some(Rc::new(callback));
     }
 
     #[must_use]
@@ -143,13 +143,13 @@ impl SidebarCreationChoice {
         self.flyout.hide(cx);
         if was_open {
             cx.notify();
-            if let Some(cb) = self.on_close.as_ref() {
-                cb(cx);
+            if let Some(cb) = self.on_close.clone() {
+                cx.defer(move |cx| cb(cx));
             }
         }
     }
 
-    fn open_menu(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn open_menu(&self, window: &Window, cx: &mut Context<Self>) {
         if !self.enabled || self.flyout.is_open() || self.choices.is_empty() {
             return;
         }
@@ -204,8 +204,8 @@ impl SidebarCreationChoice {
                             cx.defer(move |cx| {
                                 drop(pick_inner.update(cx, |this, cx| {
                                     this.select(Some(index), cx);
-                                    if let Some(cb) = this.on_select.as_ref() {
-                                        cb(index, cx);
+                                    if let Some(cb) = this.on_select.clone() {
+                                        cx.defer(move |cx| cb(index, cx));
                                     }
                                     this.dismiss_from_popup(cx);
                                 }));

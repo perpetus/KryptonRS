@@ -6,26 +6,64 @@ use std::{
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, IntoElement, Pixels, Render, Role,
-    Subscription, Task, WeakEntity, Window, WindowHandle, canvas, div, px, size,
+    AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, IntoElement, Pixels,
+    Render, Role, Subscription, SubtreeTransform, Task, WeakEntity, Window, WindowHandle, canvas,
+    div, point, px, size,
 };
 use kr_core::{
     core::ids::MediaId,
+    layout::shell_layout::ShellLayout,
     model::{layout::TabLayout, media::MediaFlag},
     presentation::library::media::{MediaCard, media_cards},
 };
 use kr_i18n::t;
-use kr_ui::{ActiveTheme as _, IconRole, IconView, tokens::library::MEDIA_CONTROLS};
+use kr_ui::popup_card::{DropdownFrame, open_dropdown, render_dropdown};
+use kr_ui::{
+    ActiveTheme as _, IconRole, IconView,
+    tokens::{library::MEDIA_CONTROLS, motion::CubicBezier},
+};
 
 use crate::{
     ShellSession,
-    downloads::{colors, open_dropdown},
+    chrome::{
+        dropdown::{attach_dropdown_backdrop, content_limit, menu_material},
+        popup_backdrop::PopupBackdropHandle,
+    },
+    downloads::colors,
     session::DirtySignal,
 };
 
-use super::card::MediaCardView;
+use super::{card::MediaCardView, motion::DeckExits};
 
 const MAX_CARDS: usize = kr_core::metrics::library::MAX_MEDIA_CARDS;
+pub(super) const STACK_EASE: CubicBezier = CubicBezier::new(0.25, 1.0, 0.5, 1.0);
+
+#[derive(Clone, Copy)]
+struct StackMotion {
+    started: Instant,
+    moving_for: Duration,
+    fading_for: Duration,
+    from: (f32, f32),
+}
+
+impl StackMotion {
+    fn sample(self, expanded: bool) -> (f32, f32) {
+        let elapsed = self.started.elapsed().as_secs_f32();
+        let target = if expanded { 0.0 } else { 1.0 };
+        let blend = |start: f32, duration: Duration| {
+            let fraction = STACK_EASE.evaluate((elapsed / duration.as_secs_f32()).min(1.0));
+            start + (target - start) * fraction
+        };
+        (
+            blend(self.from.0, self.moving_for),
+            blend(self.from.1, self.fading_for),
+        )
+    }
+
+    fn running(self) -> bool {
+        self.started.elapsed() < self.moving_for.max(self.fading_for)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -71,6 +109,12 @@ pub(crate) struct MediaDeck {
     button_hover: bool,
     panel_hover: bool,
     sidebar_expanded: bool,
+    sidebar_hovered: bool,
+    toolbar_focus: FocusHandle,
+    stack_motion: Option<StackMotion>,
+    entrance: Option<(Instant, Duration)>,
+    exits: DeckExits,
+    was_obscured: bool,
     popup_opening: bool,
     popup_keep: bool,
     scrubbing: bool,
@@ -94,6 +138,12 @@ impl MediaDeck {
             button_hover: false,
             panel_hover: false,
             sidebar_expanded: false,
+            sidebar_hovered: false,
+            toolbar_focus: cx.focus_handle(),
+            stack_motion: None,
+            entrance: None,
+            exits: DeckExits::default(),
+            was_obscured: false,
             popup_opening: false,
             popup_keep: false,
             scrubbing: false,
@@ -103,6 +153,14 @@ impl MediaDeck {
             now: Instant::now(),
             _update: cx.observe(signal, |deck, _, cx| deck.reconcile(cx)),
         }
+    }
+
+    pub(crate) fn sidebar_reserved_height(&self, layout: &ShellLayout) -> Pixels {
+        if self.count == 0 || layout.tabs != TabLayout::Vertical || layout.sidebar_icon_only {
+            return Pixels::ZERO;
+        }
+        let levels = self.count.saturating_sub(1).min(MEDIA_CONTROLS.max_peek);
+        card_height() + MEDIA_CONTROLS.peek * f32::from(u8::try_from(levels).unwrap_or_default())
     }
 
     fn reconcile(&mut self, cx: &mut Context<Self>) {
@@ -133,6 +191,25 @@ impl MediaDeck {
             );
             count += 1;
         }
+        let entering = self.count == 0 && count > 0;
+        let vertical_chrome = presented
+            && !horizontal
+            && !layout.sidebar_icon_only
+            && (layout.sidebar_visible || layout.sidebar_overlays);
+        let theme = cx.theme();
+        if !vertical_chrome || count == 0 || !theme.animations_enabled(cx) {
+            self.entrance = None;
+        } else if entering {
+            let duration = theme.duration(MEDIA_CONTROLS.reveal_ms);
+            self.entrance = (!duration.is_zero()).then_some((now, duration));
+        }
+        self.exits.reconcile(
+            |id| samples.iter().flatten().any(|sample| sample.id == id),
+            vertical_chrome && theme.animations_enabled(cx),
+            self.was_obscured,
+            theme,
+            now,
+        );
         self.samples = samples;
         self.count = count;
         if !presented
@@ -146,6 +223,7 @@ impl MediaDeck {
         }
         if layout.sidebar_icon_only || horizontal || !presented {
             self.sidebar_expanded = false;
+            self.stack_motion = None;
         }
         self.now = now;
         self.clock(cx);
@@ -168,7 +246,10 @@ impl MediaDeck {
         self.close = None;
         if let Some(popup) = self.popup.take() {
             cx.defer(move |cx| {
-                let _closed = popup.update(cx, |_, window, _| window.remove_window());
+                let _closed = popup.update(cx, |_, window, _| {
+                    window.hide_anchored_popup();
+                    window.remove_window();
+                });
             });
         }
         self.clock(cx);
@@ -198,9 +279,26 @@ impl MediaDeck {
     }
 
     fn sidebar_hover(&mut self, hover: bool, cx: &mut Context<Self>) {
-        if self.sidebar_expanded == hover {
+        self.sidebar_hovered = hover;
+        if self.sidebar_expanded == hover || (!hover && self.scrubbing) {
             return;
         }
+        let motion = if cx.theme().animations_enabled(cx) {
+            let theme = cx.theme();
+            let rest = if self.sidebar_expanded { 0.0 } else { 1.0 };
+            let from = self
+                .stack_motion
+                .map_or((rest, rest), |motion| motion.sample(self.sidebar_expanded));
+            Some(StackMotion {
+                started: Instant::now(),
+                moving_for: theme.duration(MEDIA_CONTROLS.stack_ms),
+                fading_for: theme.duration(MEDIA_CONTROLS.reveal_ms),
+                from,
+            })
+        } else {
+            None
+        };
+        self.stack_motion = motion;
         self.sidebar_expanded = hover;
         self.now = Instant::now();
         self.clock(cx);
@@ -214,7 +312,7 @@ impl MediaDeck {
 
     /// A seek drag holds the dropdown open; its end schedules the close
     /// (`media_stack.cpp:237, 568-569`).
-    pub(super) fn scrub_changed(&mut self, active: bool, cx: &Context<Self>) {
+    pub(super) fn scrub_changed(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.scrubbing == active {
             return;
         }
@@ -223,6 +321,8 @@ impl MediaDeck {
             self.close = None;
         } else if self.popup.is_some() {
             self.schedule_close(cx);
+        } else if !self.sidebar_hovered {
+            self.sidebar_hover(false, cx);
         }
     }
 
@@ -254,7 +354,8 @@ impl MediaDeck {
         &mut self,
         parent: AnyWindowHandle,
         anchor: Bounds<Pixels>,
-        explicit: bool,
+        scale: f32,
+        keyboard: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(session) = self.session.upgrade() else {
@@ -271,15 +372,47 @@ impl MediaDeck {
         {
             return;
         }
-        self.popup_keep |= explicit;
-        if self.popup.is_some() || self.popup_opening {
+        let frame = DropdownFrame::new(Self::popup_extent(model), scale, cx);
+        if self.popup_opening || (self.popup.is_some() && (!keyboard || self.popup_keep)) {
             return;
         }
+        if self.popup.is_some() {
+            self.close_popup(cx);
+        }
+        self.popup_keep = keyboard;
         self.popup_opening = true;
         let weak = cx.weak_entity();
-        let extent = Self::popup_extent(model);
-        let pending = open_dropdown(parent, anchor, extent, cx, move |_, cx| {
-            cx.new(|_| MediaPopup { deck: weak })
+        let popup_session = self.session.clone();
+        let pending = open_dropdown(parent, anchor, frame, keyboard, cx, move |window, cx| {
+            let material = popup_session
+                .upgrade()
+                .map(|session| menu_material(session.read(cx)));
+            let backdrop =
+                material.and_then(|material| attach_dropdown_backdrop(window, frame, material, cx));
+            cx.new(|cx| {
+                let focus = cx.focus_handle();
+                let activation = keyboard.then(|| {
+                    cx.observe_window_activation(window, |this: &mut MediaPopup, window, cx| {
+                        if window.is_window_active() {
+                            this.was_active = true;
+                        } else if this.was_active {
+                            this.dismiss(cx);
+                        }
+                    })
+                });
+                if keyboard {
+                    focus.focus(window, cx);
+                    window.on_next_frame(Window::focus_next);
+                }
+                MediaPopup {
+                    deck: weak,
+                    focus,
+                    was_active: false,
+                    frame,
+                    backdrop,
+                    _activation: activation,
+                }
+            })
         });
         cx.spawn(async move |deck, cx| {
             let result = pending.await;
@@ -292,7 +425,10 @@ impl MediaDeck {
                         deck.clock(cx);
                     }
                     Ok(popup) => {
-                        let _closed = popup.update(cx, |_, window, _| window.remove_window());
+                        let _closed = popup.update(cx, |_, window, _| {
+                            window.hide_anchored_popup();
+                            window.remove_window();
+                        });
                     }
                     Err(error) => {
                         log::warn!("media: unable to open the playback dropdown: {error}");
@@ -304,9 +440,13 @@ impl MediaDeck {
         .detach();
     }
 
+    /// The stack's content extent: the dropdown width and the expanded cards
+    /// with `stack_gap` between them, both inside the popup viewport (the
+    /// rest scrolls, as `MediaStack::Render` caps the scroll viewer).
     fn popup_extent(model: &ShellSession) -> gpui::Size<Pixels> {
         let t = MEDIA_CONTROLS;
         let store = model.store();
+        let limit = content_limit(model.window_state().client);
         let height =
             media_cards(store.library(), store.tabs(), true).fold(px(0.0), |height, card| {
                 height
@@ -318,19 +458,37 @@ impl MediaDeck {
                         px(0.0)
                     }
                     + t.stack_gap
-            });
-        size(t.dropdown_width, height)
+            }) - t.stack_gap;
+        size(
+            t.dropdown_width.min(limit.width),
+            height.max(px(0.0)).min(limit.height),
+        )
     }
 
-    fn render_cards(&self, expanded: bool, horizontal: bool, cx: &App) -> Vec<MediaCardView> {
+    fn render_cards(
+        &self,
+        expanded: bool,
+        horizontal: bool,
+        reveal: f32,
+        cx: &App,
+    ) -> Vec<MediaCardView> {
         let Some(session) = self.session.upgrade() else {
             return Vec::new();
         };
         let model = session.read(cx);
         let store = model.store();
         let palette = colors(model, cx);
+        let notes_visible = model.presented()
+            && store
+                .window()
+                .window
+                .flags
+                .has(kr_core::model::window::WindowFlag::Active)
+            && !store.library().open
+            && !store.command_bar().open;
         media_cards(store.library(), store.tabs(), horizontal)
-            .map(|card| {
+            .enumerate()
+            .map(|(index, card)| {
                 let value = card.value;
                 let position = self
                     .samples
@@ -348,6 +506,7 @@ impl MediaDeck {
                     expanded,
                     palette,
                 )
+                .motion(reveal, notes_visible && index == 0)
             })
             .collect()
     }
@@ -359,86 +518,213 @@ fn card_height() -> Pixels {
 }
 
 impl Render for MediaDeck {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible = self.session.upgrade().is_some_and(|session| {
-            let model = session.read(cx);
-            model.layout().tabs == TabLayout::Vertical
-                && !model.layout().sidebar_icon_only
-                && !model.download_shelf().read(cx).sidebar_open()
-        });
-        let count = self.count;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(session) = self.session.upgrade() else {
+            return div().into_any_element();
+        };
+        let model = session.read(cx);
+        let layout = model.layout();
+        let reserved = self.sidebar_reserved_height(&layout);
+        let mounted = model.presented()
+            && (layout.sidebar_visible || layout.sidebar_overlays)
+            && layout.tabs == TabLayout::Vertical
+            && !layout.sidebar_icon_only;
+        let obscured = model.download_shelf().read(cx).sidebar_open();
+        let visible = mounted && reserved > Pixels::ZERO && !obscured;
+        let now = Instant::now();
+        let animate = mounted && cx.theme().animations_enabled(cx);
+        if obscured && !self.was_obscured {
+            self.exits
+                .reconcile(|_| false, animate, true, cx.theme(), now);
+            self.sidebar_expanded = false;
+            self.stack_motion = None;
+        } else if !obscured && self.was_obscured {
+            self.exits.finish();
+            let duration = cx.theme().duration(MEDIA_CONTROLS.reveal_ms);
+            self.entrance = (animate && visible).then_some((now, duration));
+        }
+        self.was_obscured = obscured;
+        if !animate {
+            self.exits.finish();
+        }
+        if self.exits.advance(now, window) {
+            window.request_animation_frame();
+        }
+        let entrance = if visible && cx.theme().animations_enabled(cx) {
+            self.entrance.and_then(|(started, duration)| {
+                let elapsed = started.elapsed();
+                (elapsed < duration).then(|| elapsed.as_secs_f32() / duration.as_secs_f32())
+            })
+        } else {
+            None
+        };
+        if entrance.is_some() {
+            window.request_animation_frame();
+        } else {
+            self.entrance = None;
+        }
+        let entrance_blur = MEDIA_CONTROLS.enter_blur
+            * entrance.map_or(0.0, |fraction| 1.0 - STACK_EASE.evaluate(fraction));
         let expanded = self.sidebar_expanded;
-        let cards = self.render_cards(expanded, false, cx);
+        let animating = self
+            .stack_motion
+            .filter(|motion| visible && cx.theme().animations_enabled(cx) && motion.running());
+        let rest = if expanded { 0.0 } else { 1.0 };
+        let (shift, fade) = animating.map_or((rest, rest), |motion| motion.sample(expanded));
+        if animating.is_some() {
+            window.request_animation_frame();
+        }
+        let row_reveal = if expanded {
+            animating.map_or(1.0, |motion| {
+                STACK_EASE.evaluate(
+                    (motion.started.elapsed().as_secs_f32() / motion.fading_for.as_secs_f32())
+                        .min(1.0),
+                )
+            })
+        } else {
+            1.0
+        };
+        let cards = self.render_cards(expanded, false, row_reveal, cx);
         let t = MEDIA_CONTROLS;
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "the stack contains at most three media cards"
-        )]
-        let reserved = card_height() + t.peek * count.saturating_sub(1).min(t.max_peek) as f32;
-        div()
-            .relative()
-            .w_full()
-            .flex_none()
-            .when(visible && count > 0, |el| {
-                el.h(reserved).child(
-                    div()
-                        .id("sidebar-media-stack")
-                        .absolute()
-                        .bottom_0()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(t.stack_gap)
-                        .on_hover(
-                            cx.listener(|deck, hovering, _, cx| deck.sidebar_hover(*hovering, cx)),
+        let stack =
+            div()
+                .relative()
+                .w_full()
+                .flex_none()
+                .when(mounted, |el| el.h(reserved))
+                .child(self.exits.capture_viewport())
+                .children(self.exits.render(now))
+                .when(visible, |el| {
+                    el.when(!expanded && animating.is_some(), |el| {
+                        el.child(
+                            div()
+                                .id("collapsed-media-transition-hover")
+                                .absolute()
+                                .inset_0()
+                                .on_hover(cx.listener(|deck, hovering, _, cx| {
+                                    if *hovering {
+                                        deck.sidebar_hover(true, cx);
+                                    }
+                                })),
                         )
-                        .map(|el| {
-                            if expanded {
-                                el.children(cards.into_iter().rev())
-                            } else {
-                                el.children(cards.into_iter().enumerate().rev().map(
-                                    |(level, card)| {
+                    })
+                    .child(
+                        div()
+                            .id("sidebar-media-stack")
+                            .absolute()
+                            .bottom_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(t.stack_gap)
+                            .when(!expanded && animating.is_none(), |el| el.h(reserved))
+                            .when(expanded || animating.is_none(), |el| {
+                                el.on_hover(cx.listener(|deck, hovering, _, cx| {
+                                    deck.sidebar_hover(*hovering, cx);
+                                }))
+                            })
+                            .map(|el| {
+                                if expanded || animating.is_some() {
+                                    el.children(cards.into_iter().enumerate().rev().map(
+                                    |(slot, card)| {
                                         #[expect(
                                             clippy::cast_precision_loss,
                                             reason = "the stack contains at most three media cards"
                                         )]
-                                        let level = level.min(t.max_peek) as f32;
-                                        let inset = gpui::relative(t.peek_scale * level / 2.0);
+                                        let level = slot.min(t.max_peek) as f32;
+                                        let offset = ((card_height() + t.stack_gap) * level
+                                            - t.peek * level)
+                                            * shift;
+                                        div().w_full().child(gpui::transformed(
+                                            card,
+                                            SubtreeTransform {
+                                                offset: point(Pixels::ZERO, offset),
+                                                scale: 1.0 - t.peek_scale * level * shift,
+                                                origin: point(0.5, 0.0),
+                                                opacity: 1.0 - t.peek_opacity * level * fade,
+                                                ..SubtreeTransform::default()
+                                            },
+                                        ).gaussian_blur(entrance_blur))
+                                    },
+                                ))
+                                } else {
+                                    el.children(cards.into_iter().enumerate().rev().map(
+                                    |(slot, card)| {
+                                        #[expect(
+                                            clippy::cast_precision_loss,
+                                            reason = "the stack contains at most three media cards"
+                                        )]
+                                        let level = slot.min(t.max_peek) as f32;
                                         div()
                                             .absolute()
                                             .bottom(t.peek * level)
-                                            .left(inset)
-                                            .right(inset)
-                                            .opacity(1.0 - t.peek_opacity * level)
-                                            .child(card)
+                                            .w_full()
+                                            .child(self.exits.capture(card, slot, SubtreeTransform {
+                                                scale: 1.0 - t.peek_scale * level,
+                                                origin: point(0.5, 0.0),
+                                                opacity: 1.0 - t.peek_opacity * level,
+                                                ..SubtreeTransform::default()
+                                            }, entrance_blur))
                                     },
                                 ))
-                            }
-                        }),
-                )
-            })
+                                }
+                            }),
+                    )
+                });
+        if let Some(entrance) = entrance {
+            gpui::transformed(
+                stack,
+                SubtreeTransform {
+                    offset: point(Pixels::ZERO, t.appear_offset * (1.0 - entrance)),
+                    opacity: entrance,
+                    ..SubtreeTransform::default()
+                },
+            )
+            .into_any_element()
+        } else {
+            stack.into_any_element()
+        }
     }
 }
 
 struct MediaPopup {
     deck: WeakEntity<MediaDeck>,
+    focus: FocusHandle,
+    was_active: bool,
+    frame: DropdownFrame,
+    backdrop: Option<Box<dyn PopupBackdropHandle>>,
+    _activation: Option<Subscription>,
+}
+
+impl MediaPopup {
+    fn dismiss(&self, cx: &mut Context<Self>) {
+        if let Some(deck) = self.deck.upgrade() {
+            deck.update(cx, |deck, cx| {
+                deck.close_popup(cx);
+                cx.notify();
+            });
+        }
+    }
 }
 
 impl Render for MediaPopup {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let cards = self
-            .deck
-            .upgrade()
-            .map_or_else(Vec::new, |deck| deck.read(cx).render_cards(true, true, cx));
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let cards = self.deck.upgrade().map_or_else(Vec::new, |deck| {
+            deck.read(cx).render_cards(true, true, 1.0, cx)
+        });
         let deck = self.deck.clone();
-        div()
+        let stack = div()
             .id("media-dropdown")
             .role(Role::Group)
             .aria_label(t!("library-media"))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.dismiss(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
-            .bg(theme.palette.overlay)
-            .rounded(theme.resolve_radius(theme.radii.button))
             .flex()
             .flex_col()
             .gap(MEDIA_CONTROLS.stack_gap)
@@ -448,7 +734,16 @@ impl Render for MediaPopup {
                     deck.update(cx, |deck, cx| deck.panel_hover(*hovered, cx));
                 }
             })
-            .children(cards.into_iter().rev())
+            .children(cards.into_iter().rev());
+        render_dropdown(
+            self.frame,
+            self.backdrop
+                .as_deref()
+                .is_some_and(|handle| handle.expects_backdrop(cx)),
+            stack,
+            window,
+            cx,
+        )
     }
 }
 
@@ -467,6 +762,8 @@ pub(crate) fn toolbar_button(model: &ShellSession, cx: &App) -> Option<AnyElemen
             .id("toolbar-media")
             .role(Role::Button)
             .aria_label(t!("library-media"))
+            .track_focus(&deck.read(cx).toolbar_focus)
+            .tab_stop(true)
             .relative()
             .flex_none()
             .size(theme.spacing.button_size)
@@ -478,23 +775,25 @@ pub(crate) fn toolbar_button(model: &ShellSession, cx: &App) -> Option<AnyElemen
             .hover(|el| el.bg(theme.palette.button_hover))
             .on_hover(move |hovered, window, cx| {
                 let parent = window.window_handle();
+                let scale = window.scale_factor();
                 let anchor = hover_anchor.get();
                 deck.update(cx, |deck, cx| {
                     deck.button_hover = *hovered;
                     if *hovered {
-                        deck.show_popup(parent, anchor, false, cx);
+                        deck.show_popup(parent, anchor, scale, false, cx);
                     }
                     deck.schedule_close(cx);
                 });
             })
-            .on_click(move |_, window, cx| {
+            .on_click(move |event, window, cx| {
                 let parent = window.window_handle();
+                let scale = window.scale_factor();
                 let anchor = click_anchor.get();
                 click_deck.update(cx, |deck, cx| {
                     if deck.popup_keep && deck.popup.is_some() {
                         deck.close_popup(cx);
                     } else {
-                        deck.show_popup(parent, anchor, true, cx);
+                        deck.show_popup(parent, anchor, scale, event.is_keyboard(), cx);
                     }
                 });
             })

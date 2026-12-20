@@ -27,6 +27,7 @@ use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, Icon, IconRole, IconSurface, IconView, MenuRow, MenuSectionHeader,
     MenuSeparator,
+    layout_rounding::round_layout,
     tokens::menus::{APP_MENU, CONTEXT_MENU, MenuDensity},
 };
 
@@ -93,6 +94,9 @@ pub(crate) enum MenuRowAction {
         target: Option<SubmenuTarget>,
         hovered: bool,
     },
+    ChangeFolderIcon(FolderId),
+    LiveFolderOption(FolderId, super::live_options::LiveOption),
+    LiveFolderSignIn(FolderId),
     FolderCommand {
         folder: FolderId,
         kind: FolderCommandKind,
@@ -103,11 +107,16 @@ pub(crate) enum MenuRowAction {
 
 pub(crate) type ActionCallback = Rc<dyn Fn(MenuRowAction, &mut Window, &mut App)>;
 
-fn wrap_measured_row(row_idx: usize, row_bounds: &RowBoundsMap, row: AnyElement) -> AnyElement {
+pub(super) fn wrap_measured_row(
+    row_idx: usize,
+    row_bounds: &RowBoundsMap,
+    row: AnyElement,
+) -> AnyElement {
     let bounds_sink = Rc::clone(row_bounds);
     div()
         .relative()
         .w_full()
+        .flex_none()
         .flex()
         .flex_col()
         .child(
@@ -343,6 +352,7 @@ pub(crate) fn render_flyout_items(
     image_store: &ImageStore,
     image_cache: &mut StoreImageCache,
     on_action: &ActionCallback,
+    window: &Window,
     cx: &App,
 ) -> Vec<AnyElement> {
     let items = tree.menus.get(level).map_or(&[][..], Vec::as_slice);
@@ -353,15 +363,15 @@ pub(crate) fn render_flyout_items(
     if let Some(cells) = &page_cells {
         let active_cells: Vec<_> = cells.iter().flatten().collect();
         if !active_cells.is_empty() {
+            // `PageMenuHeader`: equal cells across the presenter, each divider
+            // overlaid on its cell's leading edge, then a 1 DIP menu-border
+            // line inset inline and a block gap before the first row.
             let on_strip_hover = Rc::clone(on_action);
             let mut strip = div()
                 .id("menu-page-cmd-strip")
                 .w_full()
-                .px(CONTEXT_MENU.command_inset_inline)
-                .py(CONTEXT_MENU.command_inset_block)
                 .flex()
                 .flex_row()
-                .items_center()
                 .on_hover(move |&hovered, window, cx| {
                     on_strip_hover(
                         MenuRowAction::HoverRow {
@@ -373,16 +383,7 @@ pub(crate) fn render_flyout_items(
                         cx,
                     );
                 });
-            let count = active_cells.len();
             for (idx, cell) in active_cells.into_iter().enumerate() {
-                if idx > 0 {
-                    strip = strip.child(
-                        div()
-                            .w(CONTEXT_MENU.command_divider_width)
-                            .h(CONTEXT_MENU.command_divider_height)
-                            .bg(theme.palette.separator),
-                    );
-                }
                 let label = kr_i18n::text(cell.label.fluent_id());
                 let icon = map_icon_role(Some(cell.icon)).unwrap_or(Icon::Role(IconRole::More));
                 let enabled = cell.enabled;
@@ -403,6 +404,7 @@ pub(crate) fn render_flyout_items(
                         .id(("page-cmd-cell", idx))
                         .role(gpui::Role::MenuItem)
                         .aria_label(label.clone())
+                        .relative()
                         .flex_1()
                         .min_w(CONTEXT_MENU.command_cell_min_width)
                         .min_h(CONTEXT_MENU.command_cell_min_height)
@@ -448,12 +450,39 @@ pub(crate) fn render_flyout_items(
                                 .text_size(theme.scale_font(CONTEXT_MENU.command_font_size))
                                 .text_color(ink)
                                 .child(label),
-                        ),
+                        )
+                        .when(idx > 0, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .w(round_layout(
+                                                CONTEXT_MENU.command_divider_width,
+                                                window,
+                                            ))
+                                            .h(CONTEXT_MENU.command_divider_height)
+                                            .bg(theme.menu.border),
+                                    ),
+                            )
+                        }),
                 );
-                let _ = count;
             }
             out.push(strip.into_any_element());
-            out.push(MenuSeparator::new().into_any_element());
+            out.push(
+                div()
+                    .flex_none()
+                    .h(round_layout(CONTEXT_MENU.command_divider_width, window))
+                    .mx(CONTEXT_MENU.command_inset_inline)
+                    .mb(CONTEXT_MENU.command_inset_block)
+                    .bg(theme.menu.border)
+                    .into_any_element(),
+            );
         }
     }
 
@@ -605,10 +634,37 @@ pub(crate) fn collect_folder_interactive_rows(
                     },
                 });
                 row_idx += 1;
+                if item.command == FolderCommandKind::Rename {
+                    rows.push(MenuInteractiveRow {
+                        row_idx,
+                        enabled: true,
+                        submenu: None,
+                        activate: MenuRowAction::ChangeFolderIcon(folder_id),
+                    });
+                    row_idx += 1;
+                }
             }
         }
-        FolderMenuLevel::Live => {
-            for item in &items {
+        FolderMenuLevel::Live | FolderMenuLevel::LiveInterval | FolderMenuLevel::LiveFilter => {
+            for row in super::live_options::live_menu_rows(folder, level) {
+                use super::live_options::LiveMenuContent;
+                let submenu = if let LiveMenuContent::Submenu(level) = row.content {
+                    Some(SubmenuTarget::Folder(level))
+                } else {
+                    None
+                };
+                let action = row.content.action(folder).or_else(|| {
+                    submenu.map(|target| MenuRowAction::OpenSubmenu { row_idx, target })
+                });
+                rows.push(MenuInteractiveRow {
+                    row_idx,
+                    submenu,
+                    enabled: action.is_some(),
+                    activate: action.unwrap_or(MenuRowAction::Dismiss),
+                });
+                row_idx += 1;
+            }
+            for item in items.iter().filter(|_| level == FolderMenuLevel::Live) {
                 if item.section != FolderMenuSection::Live {
                     continue;
                 }
@@ -699,17 +755,32 @@ pub(crate) fn render_folder_menu_items(
                             id: (&'static str, usize),
                             label: SharedString,
                             enabled: bool,
-                            command: FolderCommandKind,
-                            live_provider: Option<LiveFolderProvider>,
+                            action: MenuRowAction,
                             icon: Option<Icon>| {
         let current_idx = *row_idx;
         *row_idx += 1;
         let on_click_action = Rc::clone(on_action);
         let on_hover_action = Rc::clone(on_action);
+        let provider = if let MenuRowAction::FolderCommand { live_provider, .. } = &action {
+            *live_provider
+        } else {
+            None
+        };
+        let checked = if let MenuRowAction::LiveFolderOption(_, option) = &action {
+            Some(match *option {
+                super::live_options::LiveOption::Interval(minutes) => {
+                    minutes == folder.live_interval_minutes
+                }
+                super::live_options::LiveOption::Filter(source) => source == folder.live_source,
+            })
+        } else {
+            None
+        };
         let mut row = MenuRow::new(id, label)
             .enabled(enabled)
             .selected(flyout.selected_row == Some(current_idx))
             .reserve_icon_slot(true)
+            .when_some(checked, MenuRow::toggle)
             .on_hover(move |&hovered, window, cx| {
                 on_hover_action(
                     MenuRowAction::HoverRow {
@@ -721,21 +792,14 @@ pub(crate) fn render_folder_menu_items(
                     cx,
                 );
             });
-        if let Some(ic) = icon {
+        if let Some(path) = provider.and_then(crate::session::live_folder::provider_icon) {
+            row = row.svg_asset(path);
+        } else if let Some(ic) = icon {
             row = row.icon(ic);
         }
         let el = row
             .on_click(move |_, window, cx| {
-                on_click_action(
-                    MenuRowAction::FolderCommand {
-                        folder: folder_id,
-                        kind: command,
-                        space: None,
-                        live_provider,
-                    },
-                    window,
-                    cx,
-                );
+                on_click_action(action.clone(), window, cx);
             })
             .into_any_element();
         out.push(wrap_measured_row(current_idx, flyout.row_bounds, el));
@@ -770,7 +834,17 @@ pub(crate) fn render_folder_menu_items(
                     cx,
                 );
             });
-        if let Some(ic) = icon {
+        if target_level == FolderMenuLevel::Live
+            && let Some(path) = crate::session::live_folder::provider_icon(
+                if folder.live_kind == LiveFolderProvider::Off {
+                    LiveFolderProvider::Rss
+                } else {
+                    folder.live_kind
+                },
+            )
+        {
+            row = row.svg_asset(path);
+        } else if let Some(ic) = icon {
             row = row.icon(ic);
         }
         let el = row
@@ -830,14 +904,66 @@ pub(crate) fn render_folder_menu_items(
                     ("folder-main", idx),
                     kr_i18n::text(item.label.fluent_id()),
                     item.enabled,
-                    item.command,
-                    item.live_provider,
+                    MenuRowAction::FolderCommand {
+                        folder: folder_id,
+                        kind: item.command,
+                        space: None,
+                        live_provider: item.live_provider,
+                    },
                     icon,
                 );
+                if item.command == FolderCommandKind::Rename {
+                    push_folder_leaf(
+                        &mut out,
+                        &mut row_idx,
+                        ("folder-change-icon", idx),
+                        t!("folders-change-icon"),
+                        true,
+                        MenuRowAction::ChangeFolderIcon(folder_id),
+                        map_icon_role(folder_menu_icon(FolderMenuLabel::Folder(
+                            FoldersText::ChangeIcon,
+                        ))),
+                    );
+                }
             }
         }
-        FolderMenuLevel::Live => {
-            for (idx, item) in items.iter().enumerate() {
+        FolderMenuLevel::Live | FolderMenuLevel::LiveInterval | FolderMenuLevel::LiveFilter => {
+            for (idx, row) in super::live_options::live_menu_rows(folder, level)
+                .into_iter()
+                .enumerate()
+            {
+                if let super::live_options::LiveMenuContent::Submenu(target) = row.content {
+                    push_folder_submenu(
+                        &mut out,
+                        &mut row_idx,
+                        if target == FolderMenuLevel::LiveInterval {
+                            "live-interval-options"
+                        } else {
+                            "live-filter-options"
+                        },
+                        row.label,
+                        true,
+                        None,
+                        target,
+                    );
+                } else {
+                    let action = row.content.action(folder);
+                    push_folder_leaf(
+                        &mut out,
+                        &mut row_idx,
+                        ("live-option", idx),
+                        row.label,
+                        action.is_some(),
+                        action.unwrap_or(MenuRowAction::Dismiss),
+                        None,
+                    );
+                }
+            }
+            for (idx, item) in items
+                .iter()
+                .enumerate()
+                .filter(|_| level == FolderMenuLevel::Live)
+            {
                 if item.section != FolderMenuSection::Live {
                     continue;
                 }
@@ -851,8 +977,12 @@ pub(crate) fn render_folder_menu_items(
                     ("folder-live", idx),
                     kr_i18n::text(item.label.fluent_id()),
                     item.enabled,
-                    item.command,
-                    item.live_provider,
+                    MenuRowAction::FolderCommand {
+                        folder: folder_id,
+                        kind: item.command,
+                        space: None,
+                        live_provider: item.live_provider,
+                    },
                     icon,
                 );
             }
@@ -880,8 +1010,12 @@ pub(crate) fn render_folder_menu_items(
                         ("folder-move-root", idx),
                         kr_i18n::text(item.label.fluent_id()),
                         item.enabled,
-                        item.command,
-                        None,
+                        MenuRowAction::FolderCommand {
+                            folder: folder_id,
+                            kind: item.command,
+                            space: None,
+                            live_provider: None,
+                        },
                         icon,
                     );
                 }

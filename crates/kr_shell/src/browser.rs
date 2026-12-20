@@ -138,6 +138,11 @@ pub trait Browser: 'static {
     /// Pointer click on the inline address bar pill (`OnAddressPointerRequested`).
     fn request_address(&self, _cx: &mut App) {}
 
+    /// Opens the address input and then its editing flyout at a frame-client point.
+    fn request_address_edit_menu(&self, _position: Rect, cx: &mut App) {
+        self.request_address(cx);
+    }
+
     /// Keyboard activation of the command bar (`OnCommandBarRequested`).
     fn request_command_bar(&self, _cx: &mut App) {}
 
@@ -291,6 +296,14 @@ pub trait Browser: 'static {
 
     /// Opens the workspace switcher or space context menu.
     fn request_space_menu(&self, _space: Option<SpaceId>, _cx: &mut App) {}
+
+    /// Asks the browser to publish the current rename text and open the tab editor.
+    fn request_tab_rename(&self, _tab: TabId, _cx: &mut App) {}
+
+    /// Submits the edited tab title to its browser model.
+    fn rename_tab(&self, _tab: TabId, _title: &str, _cx: &mut App) -> CoreResult {
+        Err(Error::new(ErrorCode::Unsupported, "tab rename unsupported"))
+    }
 
     /// Whether the host supports folder commands (`abi.h:2653`).
     fn can_folders(&self) -> bool {

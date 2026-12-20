@@ -5,13 +5,13 @@
 //! is active, replacing the tab strip and workspace switcher while keeping the
 //! footer buttons disabled (`sidebar_chrome.cpp:26-50`).
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Bounds, Context, ElementId, Entity, FocusHandle,
-    Focusable as _, FontWeight, KeyDownEvent, Pixels, Render, Rgba, Role, SharedString,
-    Subscription, WeakEntity, Window, WindowId, canvas, div, px,
+    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable as _, FontWeight,
+    KeyDownEvent, Pixels, Render, Rgba, Role, SharedString, Subscription, WeakEntity, Window,
+    WindowId, canvas, div, px,
 };
 use kr_core::{
     core::{
@@ -40,6 +40,7 @@ use crate::{
 
 use super::{
     choice::SidebarCreationChoice,
+    creation_motion::{self, FormMotion, FormRows, Row},
     icon_picker::WorkspaceIconPicker,
     popup::{AnchoredCardPopup, FlyoutGeometry, FlyoutWindowController},
 };
@@ -78,8 +79,10 @@ pub(crate) struct SidebarSpaceCreation {
     pending_initial_focus: bool,
     error_visible: bool,
     exit_serial: u64,
+    motion: Option<FormMotion>,
     focus_window: Option<WindowId>,
     subscriptions: Vec<Subscription>,
+    _motion_policy: Subscription,
 }
 
 impl SidebarSpaceCreation {
@@ -239,8 +242,18 @@ impl SidebarSpaceCreation {
             pending_initial_focus: false,
             error_visible: false,
             exit_serial: 0,
+            motion: None,
             focus_window: None,
             subscriptions: Vec::new(),
+            _motion_policy: cx.observe_global::<kr_ui::Theme>(|this, cx| {
+                if !cx.theme().animations_enabled(cx) && this.motion.take().is_some() {
+                    if this.closing {
+                        this.exit_serial = this.exit_serial.wrapping_add(1);
+                        this.finish_close(cx);
+                    }
+                    cx.notify();
+                }
+            }),
         }
     }
 
@@ -452,6 +465,9 @@ impl SidebarSpaceCreation {
         self.accent = creation_vm.accent;
         self.sync_profiles(&profiles, primary_profile, profile_locked, cx);
         self.sync_containers(catalog_entries.as_deref(), cx);
+        if opening && cx.theme().animations_enabled(cx) {
+            self.motion = Some(FormMotion::new(self.motion_rows(), false, cx.theme()));
+        }
         cx.notify();
     }
 
@@ -686,7 +702,7 @@ impl SidebarSpaceCreation {
         self.accent_flyout.hide(cx);
     }
 
-    fn open_accent_picker(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn open_accent_picker(&self, window: &Window, cx: &mut Context<Self>) {
         if !self.open || self.closing || self.accent_flyout.is_open() {
             return;
         }
@@ -746,6 +762,14 @@ impl SidebarSpaceCreation {
         cx.notify();
     }
 
+    const fn motion_rows(&self) -> FormRows {
+        FormRows {
+            profile: self.profiles_shown,
+            container: self.container_available,
+            error: self.error_visible,
+        }
+    }
+
     fn request_close(&mut self, create: bool, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.open
             || self.closing
@@ -779,6 +803,7 @@ impl SidebarSpaceCreation {
             let browser = Rc::clone(&self.browser);
             let serial = self.serial;
             self.closing = true;
+            self.motion = None;
             self.close_popups(cx);
             self.publish_editor_surface(None, cx);
             cx.defer(move |cx| {
@@ -814,17 +839,18 @@ impl SidebarSpaceCreation {
             && cx.theme().animations_enabled(cx)
             && cx.theme().customization.motion_speed.scale() > 0.0;
         if !animate {
+            self.motion = None;
             self.finish_close(cx);
             return;
         }
         self.exit_serial = self.exit_serial.wrapping_add(1);
         let expected_exit = self.exit_serial;
         let weak = cx.weak_entity();
-        let ms = SPACE_CREATION.exit_ms;
+        let motion = FormMotion::new(self.motion_rows(), true, cx.theme());
+        self.motion = Some(motion);
+        let duration = motion.duration();
         cx.spawn(async move |_, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs_f32((ms / 1000.0).max(0.05)))
-                .await;
+            cx.background_executor().timer(duration).await;
             drop(weak.update(cx, |this, cx| {
                 if this.closing && this.exit_serial == expected_exit {
                     this.finish_close(cx);
@@ -877,6 +903,7 @@ impl SidebarSpaceCreation {
             let new_profile_trimmed = new_profile.trim_matches([' ', '\t', '\r', '\n']);
             if valid.is_err() || (make_profile && new_profile_trimmed.is_empty()) {
                 self.closing = false;
+                self.motion = None;
                 self.error_visible = true;
                 cx.notify();
                 return;
@@ -943,6 +970,7 @@ impl SidebarSpaceCreation {
         self.waiting_for_popups = false;
         self.create_on_close = false;
         self.pending_initial_focus = false;
+        self.motion = None;
         self.exit_serial = self.exit_serial.wrapping_add(1);
         self.close_popups(cx);
         self.publish_editor_surface(None, cx);
@@ -975,6 +1003,17 @@ impl Render for SidebarSpaceCreation {
         }
 
         let theme = cx.theme().clone();
+        let now = Instant::now();
+        let motion = self
+            .motion
+            .filter(|run| theme.animations_enabled(cx) && run.running(now));
+        if motion.is_some() {
+            window.request_animation_frame();
+        } else if !self.closing || !theme.animations_enabled(cx) {
+            self.motion = None;
+        }
+        let animated =
+            |row, element| creation_motion::wrap(row, element, motion.or(self.motion), now);
         let contrast = theme.system.high_contrast;
         let theme_ink = if matches!(theme.appearance, Appearance::Dark) {
             SPACE_CREATION.dark_ink
@@ -1067,7 +1106,7 @@ impl Render for SidebarSpaceCreation {
             .flex()
             .flex_col()
             .gap(SPACE_CREATION.row_gap)
-            .child(name_row);
+            .child(animated(Row::Name, name_row.into_any_element()));
 
         if self.profiles_shown {
             let mut profile_col = div()
@@ -1095,11 +1134,14 @@ impl Render for SidebarSpaceCreation {
                         ),
                 );
             }
-            fields = fields.child(profile_col);
+            fields = fields.child(animated(Row::Profile, profile_col.into_any_element()));
         }
 
         if self.container_available {
-            fields = fields.child(self.container_choice.clone());
+            fields = fields.child(animated(
+                Row::Container,
+                self.container_choice.clone().into_any_element(),
+            ));
         }
 
         let theme_btn = div()
@@ -1132,17 +1174,19 @@ impl Render for SidebarSpaceCreation {
                     .border(MENU.border_width)
                     .border_color(theme.menu.border),
             );
-        fields = fields.child(theme_btn);
+        fields = fields.child(animated(Row::Theme, theme_btn.into_any_element()));
 
         if self.error_visible {
-            fields = fields.child(
+            fields = fields.child(animated(
+                Row::Error,
                 div()
                     .w_full()
                     .font_family(font_family.clone())
                     .text_size(body_size)
                     .text_color(theme.palette.text)
-                    .child(t!("space-creation-failed")),
-            );
+                    .child(t!("space-creation-failed"))
+                    .into_any_element(),
+            ));
         }
 
         let footer = div()
@@ -1150,7 +1194,8 @@ impl Render for SidebarSpaceCreation {
             .flex()
             .flex_col()
             .gap(SPACE_CREATION.footer_gap)
-            .child(
+            .child(animated(
+                Row::Submit,
                 div()
                     .id("space-creation-submit")
                     .role(Role::Button)
@@ -1180,9 +1225,11 @@ impl Render for SidebarSpaceCreation {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.request_close(true, window, cx);
                     }))
-                    .child(t!("space-creation-create")),
-            )
-            .child(
+                    .child(t!("space-creation-create"))
+                    .into_any_element(),
+            ))
+            .child(animated(
+                Row::Cancel,
                 div()
                     .id("space-creation-cancel")
                     .role(Role::Button)
@@ -1203,11 +1250,13 @@ impl Render for SidebarSpaceCreation {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.request_close(false, window, cx);
                     }))
-                    .child(t!("workspace-cancel")),
-            );
+                    .child(t!("workspace-cancel"))
+                    .into_any_element(),
+            ));
 
         let content = div()
             .id("space-creation-form")
+            .relative()
             .w_full()
             .flex_1()
             .min_h_0()
@@ -1229,7 +1278,8 @@ impl Render for SidebarSpaceCreation {
                             .flex_col()
                             .items_center()
                             .gap(SPACE_CREATION.heading_gap)
-                            .child(
+                            .child(animated(
+                                Row::Heading,
                                 div()
                                     .w_full()
                                     .text_center()
@@ -1237,9 +1287,11 @@ impl Render for SidebarSpaceCreation {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_size(heading_size)
                                     .text_color(theme.chrome_ink.text)
-                                    .child(t!("space-creation-title")),
-                            )
-                            .child(
+                                    .child(t!("space-creation-title"))
+                                    .into_any_element(),
+                            ))
+                            .child(animated(
+                                Row::Description,
                                 div()
                                     .w_full()
                                     .text_center()
@@ -1247,36 +1299,16 @@ impl Render for SidebarSpaceCreation {
                                     .text_size(body_size)
                                     .text_color(theme.chrome_ink.text)
                                     .opacity(description_opacity)
-                                    .child(t!("space-creation-description")),
-                            ),
+                                    .child(t!("space-creation-description"))
+                                    .into_any_element(),
+                            )),
                     )
                     .child(fields),
             )
-            .child(footer);
-
-        if self.closing && theme.animations_enabled(cx) {
-            let duration = Duration::from_secs_f32((SPACE_CREATION.exit_ms / 1000.0).max(0.05));
-            let offset = SPACE_CREATION.offset;
-            return content
-                .with_animation(
-                    ElementId::Name(format!("space-creation-exit-{}", self.exit_serial).into()),
-                    Animation::new(duration),
-                    move |el, progress| el.opacity(1.0 - progress).top(offset * progress),
-                )
-                .into_any_element();
-        }
-
-        if theme.animations_enabled(cx) {
-            let duration = Duration::from_secs_f32((SPACE_CREATION.exit_ms / 1000.0).max(0.05));
-            let offset = SPACE_CREATION.offset;
-            return content
-                .with_animation(
-                    ElementId::Name(format!("space-creation-enter-{}", self.serial).into()),
-                    Animation::new(duration),
-                    move |el, progress| el.opacity(progress).top(offset * (1.0 - progress)),
-                )
-                .into_any_element();
-        }
+            .child(footer)
+            .when(self.closing, |el| {
+                el.child(div().absolute().inset_0().occlude())
+            });
 
         content.into_any_element()
     }

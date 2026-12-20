@@ -59,8 +59,9 @@ pub(super) fn render_footer(
     // Default panel footer: divider + single row where the first visible child
     // fills available width with icon + label and trailing children are icon-only.
     let separator = div()
+        .flex_none()
         .w_full()
-        .h(APP_MENU.separator_width)
+        .h(ctx.hairline)
         .mt(SITE_DATA_MENU.section_gap)
         .mb(SITE_DATA_MENU.gap)
         .bg(theme.menu.border)
@@ -80,7 +81,7 @@ pub(super) fn render_footer(
         }
         let trailing = column != 0;
         let opts = CommandOptions {
-            compact: true,
+            compact: trailing,
             show_shortcut: true,
             icon_only: trailing,
             bg_override: Some(theme.palette.pill),

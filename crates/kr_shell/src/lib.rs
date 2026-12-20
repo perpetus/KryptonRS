@@ -7,6 +7,7 @@
 //! [`ChromeRoot`] views.
 
 mod address;
+mod appearance_sync;
 mod browser;
 mod browser_tools;
 mod calendar;

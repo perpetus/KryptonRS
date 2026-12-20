@@ -3,6 +3,7 @@
 //! (ported from `chrome_header.cpp` and `top_chrome.cpp`).
 
 pub(crate) mod address_pill;
+pub(crate) mod seamless_motion;
 pub(crate) mod tab_closing;
 pub(crate) mod tab_icon_slot;
 pub(crate) mod tab_motion;
@@ -36,7 +37,7 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, EllipsisCache, Icon, IconArtwork, IconButton, IconRole, IconSurface, Theme,
+    ActiveTheme as _, FadeTextCache, Icon, IconArtwork, IconButton, IconRole, IconSurface, Theme,
     tokens::chrome::ADDRESS_CONTROLS,
 };
 
@@ -67,6 +68,20 @@ pub(crate) struct ToolbarColors {
 }
 
 impl ToolbarColors {
+    pub(crate) fn blend_ink(self, ink: kr_ui::ChromeInk) -> Self {
+        if matches!(self.surface, IconSurface::Chrome) {
+            Self {
+                icon: ink.icon,
+                text: ink.text,
+                muted: ink.muted,
+                field: ink.pill,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
     /// Resolves either the page-matched seamless toolbar palette or the theme's
     /// default chrome ink.
     #[must_use]
@@ -289,8 +304,8 @@ pub(crate) fn address_field_height(layout: &ShellLayout, theme: &Theme) -> Pixel
     px(btn.min((row_h - 2.0 * margin).max(0.0)))
 }
 
-/// Builds the inline [`AddressPill`] using a retained [`EllipsisCache`] for
-/// DirectWrite-shaped URL trimming.
+/// Builds the inline [`AddressPill`] using a retained [`FadeTextCache`] for
+/// the shaped URL, whose tail fades where the field clips it.
 #[expect(
     clippy::too_many_arguments,
     reason = "Header address pill combines browser intent handle, layout, nav state, palette, width, and retained cache"
@@ -301,7 +316,7 @@ pub(crate) fn build_address_pill(
     nav: &NavState,
     colors: ToolbarColors,
     available_width: f32,
-    ellipsis_cache: &mut EllipsisCache,
+    fade_cache: &mut FadeTextCache,
     session_weak: &WeakEntity<ShellSession>,
     session: Option<&ShellSession>,
     collector: &Rc<RefCell<CaptionControlsCollector>>,
@@ -340,23 +355,12 @@ pub(crate) fn build_address_pill(
         };
         (raw, is_placeholder, nav.security, true)
     };
-    let progress_entity: Option<Entity<AddressProgressState>> =
-        session.map(ShellSession::address_progress_entity);
+    let progress_entity: Option<Entity<AddressProgressState>> = session
+        .filter(|_| !single || !layout.sidebar_creating_space)
+        .map(ShellSession::address_progress_entity);
     let field_height = address_field_height(layout, theme);
 
-    let outer_pad: f32 = if single {
-        kr_ui::tokens::chrome::SINGLE_SIDEBAR
-            .address_outer_padding
-            .into()
-    } else {
-        theme.spacing.field_padding.into()
-    };
-    let sec_w: f32 = if show_security {
-        field_height.min(theme.spacing.button_size).into()
-    } else {
-        0.0
-    };
-    let (actions, actions_width) = session.map_or_else(
+    let (actions, _) = session.map_or_else(
         || (Vec::new(), 0.0),
         |session| {
             ActionStrip::new(session, session_weak, collector, colors, single).page(
@@ -366,35 +370,25 @@ pub(crate) fn build_address_pill(
             )
         },
     );
-    let text_budget = (available_width - 2.0 * outer_pad - sec_w - 4.0 - actions_width).max(0.0);
-
-    let display_text = if text_budget > 0.0 {
-        let font = Font {
-            family: theme.typography.family.clone(),
-            weight: FontWeight::MEDIUM,
-            ..Font::default()
-        };
-        let color = if is_placeholder {
-            colors.muted.into()
-        } else {
-            colors.text.into()
-        };
-        ellipsis_cache.truncate(
-            &raw_text,
-            px(text_budget),
-            theme.scale_font(theme.typography.size),
-            &font,
-            color,
-            window,
-        )
-    } else {
-        raw_text
+    let font = Font {
+        family: theme.typography.family.clone(),
+        weight: FontWeight::MEDIUM,
+        ..Font::default()
     };
+    let display_line = fade_cache.shape(
+        &raw_text,
+        theme.scale_font(theme.typography.size),
+        &font,
+        window,
+    );
 
     let browser_addr = Rc::clone(browser);
     let session_sec = session_weak.clone();
+    let edit_session = session_weak.clone();
+    let browser_edit = Rc::clone(browser);
     AddressPill::new(
-        display_text,
+        raw_text,
+        display_line,
         is_placeholder,
         security,
         field_height,
@@ -414,6 +408,15 @@ pub(crate) fn build_address_pill(
     .on_activate(move |_, _, cx| {
         let browser = Rc::clone(&browser_addr);
         cx.defer(move |cx| browser.request_address(cx));
+    })
+    .on_edit(move |event, _, cx| {
+        if let Some(session) = edit_session.upgrade() {
+            let position = session
+                .read(cx)
+                .surface_point_to_frame(single, event.position);
+            let browser = Rc::clone(&browser_edit);
+            cx.defer(move |cx| browser.request_address_edit_menu(position, cx));
+        }
     })
     .on_security(move |event, _, cx| {
         if let Some(session_entity) = session_sec.upgrade() {
@@ -440,13 +443,18 @@ pub(crate) fn render_single_sidebar_header(
     session: &WeakEntity<ShellSession>,
     layout: &ShellLayout,
     nav: &NavState,
-    ellipsis_cache: &mut EllipsisCache,
+    fade_cache: &mut FadeTextCache,
     collector: &Rc<RefCell<CaptionControlsCollector>>,
+    address_opacity: Option<f32>,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let colors = ToolbarColors::resolve(theme, None, false);
+    let session_entity = session.upgrade();
+    let ink = session_entity.as_ref().map_or(theme.chrome_ink, |session| {
+        session.read(cx).control_ink(cx).0
+    });
+    let colors = ToolbarColors::resolve(theme, None, false).blend_ink(ink);
     let row_h = if layout.chrome_row_height > 0.0 {
         px(layout.chrome_row_height)
     } else {
@@ -456,21 +464,37 @@ pub(crate) fn render_single_sidebar_header(
     let sidebar_pad: f32 = theme.spacing.sidebar_padding.into();
     let avail_w = (layout.sidebar.width - 2.0 * sidebar_pad).max(0.0);
 
-    let session_entity = session.upgrade();
-    let pill = build_address_pill(
-        browser,
-        layout,
-        nav,
-        colors,
-        avail_w,
-        ellipsis_cache,
-        session,
-        session_entity.as_ref().map(|s| s.read(cx)),
-        collector,
-        window,
-        theme,
-    )
-    .caption_probe(address_anchor_probe(Rc::clone(collector), true));
+    let pill = address_opacity.map(|opacity| {
+        let pill = build_address_pill(
+            browser,
+            layout,
+            nav,
+            colors,
+            avail_w,
+            fade_cache,
+            session,
+            session_entity.as_ref().map(|s| s.read(cx)),
+            collector,
+            window,
+            theme,
+        )
+        .caption_probe(address_anchor_probe(Rc::clone(collector), true));
+        let row = div()
+            .relative()
+            .flex_none()
+            .h(row_h)
+            .w_full()
+            .flex()
+            .items_center()
+            .opacity(opacity)
+            .child(pill);
+        if layout.sidebar_creating_space {
+            row.child(div().absolute().inset_0().occlude())
+        } else {
+            row
+        }
+    });
+
     let toolbar_actions = session_entity.as_ref().map_or_else(Vec::new, |entity| {
         ActionStrip::new(entity.read(cx), session, collector, colors, true)
             .toolbar(avail_w, 0.0, theme)
@@ -516,17 +540,7 @@ pub(crate) fn render_single_sidebar_header(
                     Some(sidebar_control_probe(Rc::clone(collector))),
                 )),
         )
-        .when(!layout.sidebar_creating_space, |el| {
-            el.child(
-                div()
-                    .flex_none()
-                    .h(row_h)
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .child(pill),
-            )
-        })
+        .children(pill)
         .when(!toolbar_actions.is_empty(), |el| {
             el.child(
                 div()

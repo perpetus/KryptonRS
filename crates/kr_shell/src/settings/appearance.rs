@@ -400,7 +400,6 @@ pub(crate) fn render_appearance(
                 )
                 .selected(Some(behavior_idx))
                 .open(open)
-                .width(px(236.0))
                 .surface_color(style.surface)
                 .border_color(style.border)
                 .text_color(style.foreground)

@@ -84,7 +84,7 @@ fn render_zoom_strip(
     );
 
     let mut row = div()
-        .w_full()
+        .self_stretch()
         .mx(APP_MENU.row_margin_inline)
         .flex()
         .flex_row()
@@ -111,7 +111,7 @@ fn render_zoom_strip(
                 ),
         );
 
-    let sep_margin = (APP_MENU.zoom_fullscreen_gap - APP_MENU.separator_width) / 2.0;
+    let sep_margin = (APP_MENU.zoom_fullscreen_gap - ctx.hairline) / 2.0;
     for (c_idx, ctrl) in controls.iter().enumerate() {
         if !ctrl.is_visible() {
             continue;
@@ -119,7 +119,7 @@ fn render_zoom_strip(
         if c_idx + 1 == controls.len() {
             row = row.child(
                 div()
-                    .w(APP_MENU.separator_width)
+                    .w(ctx.hairline)
                     .h(APP_MENU.app_row_min_height - APP_MENU.separator_margin_block * 2.0)
                     .mx(sep_margin)
                     .my(APP_MENU.separator_margin_block)
@@ -278,7 +278,7 @@ fn render_labelled_controls(
         if child.kind == MenuItemType::Separator {
             row = row.child(
                 div()
-                    .w(APP_MENU.separator_width)
+                    .w(ctx.hairline)
                     .h(APP_MENU.app_row_min_height - APP_MENU.separator_margin_block * 2.0)
                     .mx(APP_MENU.separator_margin_inline)
                     .my(APP_MENU.separator_margin_block)

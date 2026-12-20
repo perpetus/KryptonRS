@@ -151,7 +151,7 @@ impl RenderOnce for NumberBox {
             .flex_none()
             .w(FIELD_WIDTH)
             .min_h(SETTINGS.button_min_height)
-            .rounded(SETTINGS.card_radius)
+            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
             .border(SETTINGS.border_width)
             .border_color(border)
             .bg(surface)

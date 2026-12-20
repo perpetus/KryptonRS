@@ -139,7 +139,7 @@ pub(crate) fn render_browser_icon(
                 .flex_1()
                 .min_w_0()
                 .min_h(t.card_min_height)
-                .rounded(SETTINGS.card_radius)
+                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
                 .border(outline)
                 .border_color(border_color)
                 .p(t.card_padding + inset)

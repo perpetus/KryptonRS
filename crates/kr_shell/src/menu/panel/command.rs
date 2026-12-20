@@ -14,7 +14,13 @@ use super::{
     PanelContext, focus_ring_color, render_role_icon, render_shortcut_hint, resolve_item_icon,
     subview_title, translation_border_width,
 };
-use crate::{menu::rows::MenuRowAction, toolbar::ExtensionReorder};
+use crate::{
+    menu::{
+        cascade::SubmenuTarget,
+        rows::{MenuRowAction, wrap_measured_row},
+    },
+    toolbar::ExtensionReorder,
+};
 
 /// Options controlling one `AppMenuPresenter::Command` button.
 pub(super) struct CommandOptions {
@@ -128,7 +134,17 @@ pub(super) fn render_command(
 ) -> AnyElement {
     let theme = ctx.theme;
     let enabled = item.enabled && item.kind != MenuItemType::Title;
+    let cascade_row = ctx.flags.app && !opts.compact;
+    let row_idx = ctx.focus_targets.len();
+    let target = if cascade_row && enabled && item.kind == MenuItemType::Submenu {
+        item.submenu.map(|level| SubmenuTarget::Browser { level })
+    } else {
+        None
+    };
     let activate = opts.custom_action.unwrap_or_else(|| {
+        if let Some(target) = target {
+            return MenuRowAction::OpenSubmenu { row_idx, target };
+        }
         if let Some(sub_level) = item.submenu {
             MenuRowAction::NavigateSubmenu {
                 level: sub_level,
@@ -141,7 +157,8 @@ pub(super) fn render_command(
             }
         }
     });
-    let (_, focused) = ctx.register_focus_target(enabled, activate.clone());
+    let (index, focused) = ctx.register_focus_target(enabled, activate.clone());
+    let submenu_open = index.is_some_and(|index| ctx.open_submenu_row == Some(index));
 
     let ink = opts.fg_override.unwrap_or_else(|| {
         if !item.enabled && item.role_icon.is_some() {
@@ -392,15 +409,16 @@ pub(super) fn render_command(
             .map_or_else(|| item.label.clone(), |meta| meta.accessible_name.clone()),
     );
     let on_action = Rc::clone(ctx.on_action);
+    let on_hover = Rc::clone(ctx.on_action);
     let suppress_click_reorder = opts.suppress_click_reorder;
     let interactive = enabled && !opts.dragging;
 
-    div()
+    let row = div()
         .id(id)
         .role(gpui::Role::Button)
         .aria_label(aria_label)
         .when(opts.flex_grow, |el| el.flex_1().min_w_0())
-        .when(!opts.compact && !opts.flex_grow, Styled::w_full)
+        .when(!opts.compact && !opts.flex_grow, Styled::self_stretch)
         .when(ctx.flags.app && opts.height_override.is_none(), |el| {
             el.min_h(APP_MENU.app_row_min_height)
         })
@@ -413,6 +431,7 @@ pub(super) fn render_command(
         .border(border_w)
         .border_color(border_color)
         .when_some(bg, Styled::bg)
+        .when(submenu_open, |el| el.bg(hover))
         .opacity(opacity)
         .flex()
         .items_center()
@@ -421,6 +440,19 @@ pub(super) fn render_command(
             el.cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .active(move |s| s.bg(pressed))
+        })
+        .when(cascade_row, |row| {
+            row.on_hover(move |&hovered, window, cx| {
+                on_hover(
+                    MenuRowAction::HoverRow {
+                        row_idx: index.unwrap_or(usize::MAX),
+                        target,
+                        hovered,
+                    },
+                    window,
+                    cx,
+                );
+            })
         })
         .when(enabled, |el| {
             el.on_click(move |_, window, cx| {
@@ -434,5 +466,10 @@ pub(super) fn render_command(
             })
         })
         .child(content)
-        .into_any_element()
+        .into_any_element();
+    if cascade_row && let Some(index) = index {
+        wrap_measured_row(index, ctx.row_bounds, row)
+    } else {
+        row
+    }
 }

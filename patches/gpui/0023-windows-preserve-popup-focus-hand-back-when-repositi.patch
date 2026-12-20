@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 23:04:19 +0530
+Subject: [PATCH 23/33] windows: preserve popup focus hand-back when
+ repositioning
+
+---
+ crates/gpui_platform_windows/src/window.rs | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 543b7a79..6bedc44a 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1482,7 +1482,14 @@ impl PlatformWindow for WindowsWindow {
+             return;
+         };
+         let previous_owner = popup.owner_hwnd.get();
+-        popup.update(placement.owner, options.grab);
++        // An in-place reposition must retain the activation generation, so
++        // hiding the popup still hands focus back to its original owner.
++        let same_visible_popup = previous_owner == placement.owner
++            && popup.grab.get() == options.grab
++            && unsafe { IsWindowVisible(self.inner.hwnd) }.as_bool();
++        if !same_visible_popup {
++            popup.update(placement.owner, options.grab);
++        }
+         let show = if options.grab && focus {
+             SW_SHOW
+         } else {

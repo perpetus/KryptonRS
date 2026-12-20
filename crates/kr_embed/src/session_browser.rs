@@ -178,6 +178,25 @@ impl Browser for EmbedBrowser {
         self.schedule_address_open(true, cx, |s, cx| s.focus_address(true, cx));
     }
 
+    fn request_address_edit_menu(&self, position: Rect, cx: &mut App) {
+        let id = self.id;
+        self.schedule_address_open(true, cx, move |session, cx| {
+            let Some(generation) =
+                read_live(id, |shell| shell.address_focus_generation(false)).flatten()
+            else {
+                return;
+            };
+            session.focus_address_edit_menu(
+                position,
+                move || {
+                    read_live(id, |shell| shell.address_focus_generation(false))
+                        == Some(Some(generation))
+                },
+                cx,
+            );
+        });
+    }
+
     fn request_command_bar(&self, cx: &mut App) {
         self.schedule_address_open(false, cx, ShellSession::open_launcher);
     }
@@ -363,6 +382,14 @@ impl Browser for EmbedBrowser {
 
     fn request_space_menu(&self, _space: Option<SpaceId>, _cx: &mut App) {
         log::debug!("embed: request_space_menu awaits anchored menu request");
+    }
+
+    fn request_tab_rename(&self, tab: TabId, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.request_tab_rename(tab, cx));
+    }
+
+    fn rename_tab(&self, tab: TabId, title: &str, cx: &mut App) -> CoreResult {
+        self.host.rename_tab(tab, title, cx)
     }
 
     fn can_folders(&self) -> bool {

@@ -6,8 +6,9 @@ use std::{
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Entity, FontWeight, IntoElement, MouseButton, ObjectFit, Pixels,
-    RenderImage, Rgba, Role, SharedString, WeakEntity, Window, canvas, deferred, div, img, px,
+    AnyElement, App, Bounds, ElementId, Entity, FontWeight, IntoElement, MouseButton, ObjectFit,
+    Pixels, RenderImage, Rgba, Role, SharedString, WeakEntity, Window, canvas, deferred, div, img,
+    px,
 };
 use kr_core::{
     core::{color::Color, ids::ActionId},
@@ -34,11 +35,15 @@ use crate::{
         caption_controls::{
             CaptionControlsCollector, sidebar_control_probe, toolbar_control_probe,
         },
+        tooltip::{tooltip_dismiss, tooltip_hover, tooltip_leave},
     },
     header::ToolbarColors,
 };
 
-use super::ExtensionReorder;
+use super::{
+    ExtensionReorder,
+    bookmark_feedback::{BookmarkContext, BookmarkFeedback, is_bookmark},
+};
 
 #[derive(IntoElement)]
 pub(super) struct ActionTile {
@@ -199,9 +204,12 @@ impl ActionTile {
                 .relative()
                 .size(image_size)
                 .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(
                     IconView::new(Icon::Standalone(name))
-                        .size(image_size)
+                        .size(theme.spacing.icon_size)
                         .color(self.colors.icon),
                 )
                 .children(indicator)
@@ -289,7 +297,20 @@ impl RenderOnce for ActionTile {
         let state = window.use_keyed_state(key, cx, |_, _| TileInput::default());
         let indicator = self.tools_indicator(window, cx);
         let theme = cx.theme();
+        let bookmark = is_bookmark(self.kind, &self.glyph);
         let content = self.content(theme, indicator);
+        let content = if bookmark {
+            let context = self
+                .session
+                .upgrade()
+                .and_then(|session| BookmarkContext::read(session.read(cx)));
+            state
+                .read(cx)
+                .bookmark
+                .paint(content, context, self.active, window, cx)
+        } else {
+            content
+        };
         let tooltip = self.tooltip;
         let id = self.id;
         let sidebar = self.sidebar;
@@ -321,8 +342,10 @@ impl RenderOnce for ActionTile {
         }
         let click_reorder = reorder.clone();
         let paint_session = self.session.clone();
+        let hover_session = self.session.clone();
         let menu_session = self.session;
         let enabled = self.enabled;
+        let bookmark_unchecked = bookmark && !self.active;
         // A drag owns the pointer: siblings show no hover or press state, as
         // the strip's pointer capture keeps them from seeing it.
         let interactive = enabled && !visual.dragging;
@@ -334,9 +357,8 @@ impl RenderOnce for ActionTile {
             .aria_disabled(!self.enabled)
             .relative()
             .flex_none()
-            .mx(margin)
             .h(size)
-            .when(!self.field, |el| el.my(margin))
+            .when(!self.field, |el| el.mx(margin).my(margin))
             .when(zoom, |el| {
                 el.px(ADDRESS_CONTROLS.zoom_chip_padding).bg(color.field)
             })
@@ -375,8 +397,23 @@ impl RenderOnce for ActionTile {
                     && let Some((session, rect)) =
                         anchor_rect(&click_session, &click_state, sidebar, cx)
                 {
-                    let browser = Rc::clone(session.read(cx).browser());
-                    cx.defer(move |cx| browser.invoke_action(id, rect, cx));
+                    let owner = session.read(cx);
+                    let browser = Rc::clone(owner.browser());
+                    let pending = bookmark_unchecked
+                        .then(|| BookmarkContext::read(owner))
+                        .flatten();
+                    let feedback = click_state.downgrade();
+                    let session = session.downgrade();
+                    cx.defer(move |cx| {
+                        if let Some(pending) = pending
+                            && let Some(session) = session.upgrade()
+                            && BookmarkContext::read(session.read(cx)) == Some(pending)
+                            && let Some(feedback) = feedback.upgrade()
+                        {
+                            feedback.read(cx).bookmark.arm(pending);
+                        }
+                        browser.invoke_action(id, rect, cx);
+                    });
                 }
             })
             .when(enabled && !zoom, |el| {
@@ -410,7 +447,16 @@ impl RenderOnce for ActionTile {
                 })
             })
             .when(!tooltip.is_empty(), |el| {
-                el.tooltip(move |_, cx| cx.new(|_| ActionTooltip(tooltip.clone())).into())
+                let owner = ElementId::from(key);
+                el.on_hover(move |&hovered, window, cx| {
+                    if !hovered {
+                        tooltip_leave(&owner, cx);
+                    } else if let Some(session) = hover_session.upgrade() {
+                        let host = Rc::clone(session.read(cx).host());
+                        tooltip_hover(owner.clone(), tooltip.clone(), host, window, cx);
+                    }
+                })
+                .on_any_mouse_down(|_, _, cx| tooltip_dismiss(cx))
             })
             .children(probe)
             .child(
@@ -455,6 +501,7 @@ struct ToolsIndicator {
 struct TileInput {
     bounds: Cell<Bounds<Pixels>>,
     right_pressed: Cell<bool>,
+    bookmark: BookmarkFeedback,
 }
 
 fn badge_color(host: Color, fallback: Rgba) -> Rgba {
@@ -473,20 +520,4 @@ fn anchor_rect(
         .read(cx)
         .surface_bounds_to_frame(sidebar, input.read(cx).bounds.get());
     (!rect.is_empty()).then_some((session, rect))
-}
-
-struct ActionTooltip(SharedString);
-
-impl Render for ActionTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .bg(theme.palette.overlay)
-            .text_color(theme.palette.text)
-            .rounded(theme.resolve_radius(theme.radii.button))
-            .px(theme.spacing.field_padding)
-            .py(theme.spacing.button_margin)
-            .text_size(theme.scale_font(theme.typography.size_small))
-            .child(self.0.clone())
-    }
 }
