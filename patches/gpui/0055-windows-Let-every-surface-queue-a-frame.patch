@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 17:05:00 +0530
-Subject: [PATCH 55/59] windows: Let every surface queue a frame
+Subject: [PATCH 55/62] windows: Let every surface queue a frame
 
 DXGI limits queued frames per device, and all windows and composition
 surfaces share one. With the default limit of three, presenting the
@@ -12,7 +12,7 @@ handles input, by several milliseconds while the GPU was busy.
  1 file changed, 14 insertions(+), 1 deletion(-)
 
 diff --git a/crates/gpui_renderer_d3d11/src/directx_devices.rs b/crates/gpui_renderer_d3d11/src/directx_devices.rs
-index b198e887..b51f8fd6 100644
+index b198e8873..b51f8fd61 100644
 --- a/crates/gpui_renderer_d3d11/src/directx_devices.rs
 +++ b/crates/gpui_renderer_d3d11/src/directx_devices.rs
 @@ -15,7 +15,7 @@ use windows::Win32::{

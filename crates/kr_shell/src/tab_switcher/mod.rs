@@ -21,6 +21,7 @@ use kr_core::{
     presentation::tab_switcher::measure_tab_switcher,
 };
 
+use crate::chrome::hidden_popups;
 use crate::{Browser, DirtySignal, ShellHost, ShellSession};
 
 use self::view::TabSwitcherView;
@@ -89,9 +90,9 @@ impl TabSwitcherHost {
         }
         self.visible = false;
         let host = Rc::clone(&self.host);
-        let updated = popup.update(cx, |view, window, _| {
+        let updated = popup.update(cx, |view, window, cx| {
             view.prepare_hidden(window);
-            window.hide_anchored_popup();
+            hidden_popups::hide(window, cx);
             host.popup_visibility_changed(window, false);
         });
         if updated.is_err() {
@@ -232,7 +233,7 @@ impl TabSwitcherHost {
             let shown = popup.update(cx, |view, window, cx| {
                 view.sync_from_session(page_rect, metrics, window, cx);
                 view.prepare_shown(window, cx);
-                window.show_anchored_popup(&popup_options, window_size, false);
+                hidden_popups::show(window, &popup_options, window_size, false, cx);
                 host.popup_visibility_changed(window, true);
             });
             if shown.is_ok() {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 14:54:43 +0530
-Subject: [PATCH 24/59] Paint color glyphs with affine transformations
+Subject: [PATCH 24/62] Paint color glyphs with affine transformations
 
 ---
  crates/gpui/src/fast/glyph_transform.rs      | 10 +++---
@@ -12,7 +12,7 @@ Subject: [PATCH 24/59] Paint color glyphs with affine transformations
  5 files changed, 56 insertions(+), 26 deletions(-)
 
 diff --git a/crates/gpui/src/fast/glyph_transform.rs b/crates/gpui/src/fast/glyph_transform.rs
-index 55c003c7..42d38d17 100644
+index 55c003c7f..42d38d173 100644
 --- a/crates/gpui/src/fast/glyph_transform.rs
 +++ b/crates/gpui/src/fast/glyph_transform.rs
 @@ -10,9 +10,9 @@
@@ -40,7 +40,7 @@ index 55c003c7..42d38d17 100644
          &self,
          origin: Point<Pixels>,
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 15d12060..158de970 100644
+index 15d120604..158de970d 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -6071,17 +6071,31 @@ impl Window {
@@ -87,7 +87,7 @@ index 15d12060..158de970 100644
          Ok(())
      }
 diff --git a/crates/gpui_platform_apple/src/shaders.metal b/crates/gpui_platform_apple/src/shaders.metal
-index 8bf1a165..4202dea2 100644
+index 8bf1a165a..4202dea29 100644
 --- a/crates/gpui_platform_apple/src/shaders.metal
 +++ b/crates/gpui_platform_apple/src/shaders.metal
 @@ -673,6 +673,7 @@ struct MonochromeSpriteFragmentInput {
@@ -124,7 +124,7 @@ index 8bf1a165..4202dea2 100644
  
  struct PolychromeSpriteFragmentInput {
 diff --git a/crates/gpui_renderer_d3d11/src/shaders.hlsl b/crates/gpui_renderer_d3d11/src/shaders.hlsl
-index f598e8f4..5aba0831 100644
+index f598e8f4b..5aba08319 100644
 --- a/crates/gpui_renderer_d3d11/src/shaders.hlsl
 +++ b/crates/gpui_renderer_d3d11/src/shaders.hlsl
 @@ -1269,6 +1269,7 @@ struct MonochromeSpriteFragmentInput {
@@ -161,7 +161,7 @@ index f598e8f4..5aba0831 100644
  
  MonochromeSpriteFragmentInput subpixel_sprite_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
 diff --git a/crates/gpui_renderer_wgpu/src/shaders.wgsl b/crates/gpui_renderer_wgpu/src/shaders.wgsl
-index 41d0029b..3f1f7a71 100644
+index 41d0029bb..3f1f7a71b 100644
 --- a/crates/gpui_renderer_wgpu/src/shaders.wgsl
 +++ b/crates/gpui_renderer_wgpu/src/shaders.wgsl
 @@ -1454,6 +1454,7 @@ struct MonoSpriteVarying {

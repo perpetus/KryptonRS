@@ -356,6 +356,8 @@ pub enum ChromeRootEvent {
         /// Whether the reveal surface is visible after settling.
         visible: bool,
     },
+    /// The closed Library has gone unused long enough to give its window back.
+    LibraryIdle,
 }
 
 /// View rendering one [`ChromeSurface`] over its own client rectangle.
@@ -567,6 +569,9 @@ impl ChromeRoot {
             let _dropped = this.update(cx, |this, cx| {
                 this.library_idle = None;
                 this.content.update(cx, |content, _| content.library = None);
+                this.session
+                    .update(cx, ShellSession::release_library_backdrop);
+                cx.emit(ChromeRootEvent::LibraryIdle);
             });
         }));
     }

@@ -168,16 +168,9 @@ pub(super) fn render_command(
         }
     });
     let icon_size = opts.icon_size_override.unwrap_or(APP_MENU.icon_size);
-    let icon = opts.tile_icon.or_else(|| {
-        resolve_item_icon(
-            item,
-            icon_size,
-            ink,
-            ctx.image_store,
-            ctx.image_cache,
-            theme,
-        )
-    });
+    let icon = opts
+        .tile_icon
+        .or_else(|| resolve_item_icon(item, icon_size, ink, ctx.images, theme));
 
     let secondary = item
         .metadata

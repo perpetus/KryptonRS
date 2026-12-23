@@ -2695,8 +2695,9 @@ impl ShellSession {
             return;
         }
         let sub = cx.subscribe(root, move |this, _, event: &ChromeRootEvent, cx| {
-            let ChromeRootEvent::RevealSettled { visible } = *event;
-            this.on_reveal_settled(surface, visible, cx);
+            if let ChromeRootEvent::RevealSettled { visible } = *event {
+                this.on_reveal_settled(surface, visible, cx);
+            }
         });
         self.reveal_subscriptions.push(sub);
     }

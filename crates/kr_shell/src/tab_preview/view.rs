@@ -21,10 +21,7 @@ use kr_ui::{ActiveTheme as _, Icon, IconRole, IconView, tokens::tabs::TAB_HOVER}
 
 use crate::{
     ShellSession,
-    chrome::{
-        backdrop::{core_color_to_rgba, rgba_to_core_color},
-        image_cache::StoreImageCache,
-    },
+    chrome::backdrop::{core_color_to_rgba, rgba_to_core_color},
 };
 
 struct PreviewSnapshot {
@@ -41,7 +38,6 @@ struct PreviewSnapshot {
 /// `WindowKind::AnchoredPopup`.
 pub(super) struct TabPreviewView {
     session: WeakEntity<ShellSession>,
-    image_cache: StoreImageCache,
     card_width: f32,
     thumbnail_height: f32,
     last_request_id: u32,
@@ -66,7 +62,6 @@ impl TabPreviewView {
         window.on_window_should_close(cx, move |_, _| allow_close.get());
         let mut this = Self {
             session,
-            image_cache: StoreImageCache::default(),
             card_width,
             thumbnail_height,
             last_request_id: 0,
@@ -89,7 +84,6 @@ impl TabPreviewView {
         self.last_request_id = 0;
         self.fade_start = None;
         self.fade_running = false;
-        self.image_cache.clear();
         cx.notify();
     }
 
@@ -124,7 +118,6 @@ impl TabPreviewView {
         };
         let guard = session_entity.read(cx);
         let store = guard.store();
-        self.image_cache.reconcile(store.images());
         let Some(preview) = present_tab_preview(
             store.tab_preview(),
             store.tabs(),
@@ -162,12 +155,8 @@ impl TabPreviewView {
         self.snapshot = Some(PreviewSnapshot {
             title: SharedString::from(preview.title.to_owned()),
             domain: SharedString::from(preview.domain.to_owned()),
-            favicon: preview
-                .favicon
-                .and_then(|id| self.image_cache.resolve(id, store.images())),
-            thumbnail: preview
-                .thumbnail
-                .and_then(|id| self.image_cache.resolve(id, store.images())),
+            favicon: preview.favicon.and_then(|id| guard.resolve_image(id)),
+            thumbnail: preview.thumbnail.and_then(|id| guard.resolve_image(id)),
             show_image: preview.show_image,
             memory: SharedString::from(memory),
             status: SharedString::from(status),

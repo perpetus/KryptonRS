@@ -105,8 +105,8 @@ impl BrowserToolsHost {
                 self.tasks_visible = false;
                 if let Some(window) = self.tasks_window {
                     let host = Rc::clone(&self.host);
-                    let updated = window.update(cx, |view, window, cx| {
-                        view.prepare_hidden(cx);
+                    let updated = window.update(cx, |_, window, cx| {
+                        TaskManagerView::prepare_hidden(cx);
                         host.tool_window_visibility_changed(
                             ToolWindowKind::TaskManager,
                             window,

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 15:03:58 +0530
-Subject: [PATCH 54/59] windows: Move a window's surfaces together on the
+Subject: [PATCH 54/62] windows: Move a window's surfaces together on the
  compositor
 
 A sliding panel or an opening popup moves everything its window shows, but
@@ -16,7 +16,7 @@ motion that interrupts another continues from where the compositor has it.
  4 files changed, 91 insertions(+), 3 deletions(-)
 
 diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
-index 3ef9d667..e6984a71 100644
+index 3ef9d6675..e6984a713 100644
 --- a/crates/gpui/src/fast/composition.rs
 +++ b/crates/gpui/src/fast/composition.rs
 @@ -994,6 +994,34 @@ impl WindowComposition<'_> {
@@ -55,7 +55,7 @@ index 3ef9d667..e6984a71 100644
      pub fn fade_window_group(&self, from: f32, to: f32, duration: std::time::Duration) -> Result<()> {
          self.platform_window.apply_compositor_motion(
 diff --git a/crates/gpui/src/fast/keyframe_motion.rs b/crates/gpui/src/fast/keyframe_motion.rs
-index a41d9c52..d5afba76 100644
+index a41d9c525..d5afba76d 100644
 --- a/crates/gpui/src/fast/keyframe_motion.rs
 +++ b/crates/gpui/src/fast/keyframe_motion.rs
 @@ -67,6 +67,15 @@ pub enum PlatformMotion<'a> {
@@ -75,7 +75,7 @@ index a41d9c52..d5afba76 100644
      Stop,
  }
 diff --git a/crates/gpui_renderer_d3d11/src/fast/keyframe_motion.rs b/crates/gpui_renderer_d3d11/src/fast/keyframe_motion.rs
-index 8aa40469..ea0ce69a 100644
+index 8aa404690..ea0ce69a6 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/keyframe_motion.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/keyframe_motion.rs
 @@ -26,6 +26,19 @@ impl KeyframeMotion {
@@ -108,7 +108,7 @@ index 8aa40469..ea0ce69a 100644
                  key.time,
                  Vector3::new(
 diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
-index db4ebb4a..c384ea37 100644
+index db4ebb4a2..c384ea374 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 @@ -3,7 +3,7 @@

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 23:55:40 +0530
-Subject: [PATCH 18/59] windows: compose external text and URL drop fallback
+Subject: [PATCH 18/62] windows: compose external text and URL drop fallback
  with IDropTarget
 
 Allow windows to register a fallback handler for external text and URL drags sharing the existing RegisterDragDrop registration instead of colliding with DRAGDROP_E_ALREADYREGISTERED. Keep CF_HDROP handling unchanged and report DROPEFFECT_NONE on DragOver when no drag format is active.
@@ -12,7 +12,7 @@ Allow windows to register a fallback handler for external text and URL drags sha
  3 files changed, 302 insertions(+), 52 deletions(-)
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 0aeeadaa..41781e81 100644
+index 0aeeadaa3..41781e810 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1215,6 +1215,21 @@ pub enum TextInputStateChange {
@@ -52,7 +52,7 @@ index 0aeeadaa..41781e81 100644
      fn set_exclusive_zone(&self, _zone: Pixels) {}
      #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index e9445e1b..6f56bf41 100644
+index e9445e1bf..6f56bf41c 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -3101,6 +3101,18 @@ impl Window {
@@ -75,7 +75,7 @@ index e9445e1b..6f56bf41 100644
      pub fn replace_root<E>(
          &mut self,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 63a069d8..861d705f 100644
+index 63a069d87..861d705fd 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -8,7 +8,7 @@ use std::{

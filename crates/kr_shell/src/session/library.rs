@@ -335,6 +335,15 @@ impl ShellSession {
         placement.open || self.library_swiping()
     }
 
+    /// Frees the closed panel's background picture. The next opening draws it
+    /// again.
+    pub(crate) fn release_library_backdrop(&mut self, cx: &mut Context<Self>) {
+        if !self.library_shown() {
+            self.library_backdrop
+                .update(cx, |backdrop, cx| backdrop.clear(cx));
+        }
+    }
+
     /// Whether a swipe is moving the panel.
     pub(crate) fn library_swiping(&self) -> bool {
         self.library_placement.swipe == LibrarySwipe::Holding

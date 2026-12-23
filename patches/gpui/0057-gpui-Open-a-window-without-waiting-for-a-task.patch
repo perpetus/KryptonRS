@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 17:05:01 +0530
-Subject: [PATCH 57/59] gpui: Open a window without waiting for a task
+Subject: [PATCH 57/62] gpui: Open a window without waiting for a task
 
 open_window draws the first frame in a task. An embedder whose thread is
 busy starting up waits a long time for that turn, and shows its native
@@ -14,7 +14,7 @@ window empty meanwhile. open_window_now returns with the frame drawn.
  create mode 100644 crates/gpui/src/fast/open_window.rs
 
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index 47bd6433..95c73a97 100644
+index 47bd6433e..95c73a972 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
 @@ -1100,7 +1100,7 @@ pub struct App {
@@ -27,7 +27,7 @@ index 47bd6433..95c73a97 100644
      // We need to ensure the leak detector drops last, after all tasks, callbacks and things have been dropped.
      // Otherwise it may report false positives.
 diff --git a/crates/gpui/src/fast/mod.rs b/crates/gpui/src/fast/mod.rs
-index eb90b55e..3cd6d81f 100644
+index eb90b55ec..3cd6d81f6 100644
 --- a/crates/gpui/src/fast/mod.rs
 +++ b/crates/gpui/src/fast/mod.rs
 @@ -44,6 +44,7 @@ pub(crate) mod list_measure;
@@ -40,7 +40,7 @@ index eb90b55e..3cd6d81f 100644
  pub(crate) mod pointer;
 diff --git a/crates/gpui/src/fast/open_window.rs b/crates/gpui/src/fast/open_window.rs
 new file mode 100644
-index 00000000..788cc0be
+index 000000000..788cc0bec
 --- /dev/null
 +++ b/crates/gpui/src/fast/open_window.rs
 @@ -0,0 +1,19 @@

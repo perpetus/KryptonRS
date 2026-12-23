@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 17:57:30 +0530
-Subject: [PATCH 01/59] windows: Pace demand frames by the display refresh
+Subject: [PATCH 01/62] windows: Pace demand frames by the display refresh
  interval
 
 Use the existing parked worker and keep its device and deferred visibility wakeups. Skip the vblank wait when a parked worker resumes after one display refresh interval.
@@ -16,7 +16,7 @@ Use the existing parked worker and keep its device and deferred visibility wakeu
 
 diff --git a/crates/gpui_platform_windows/src/fast/cloak_wake.rs b/crates/gpui_platform_windows/src/fast/cloak_wake.rs
 new file mode 100644
-index 00000000..76b4812c
+index 000000000..76b4812c2
 --- /dev/null
 +++ b/crates/gpui_platform_windows/src/fast/cloak_wake.rs
 @@ -0,0 +1,89 @@
@@ -110,7 +110,7 @@ index 00000000..76b4812c
 +    }
 +}
 diff --git a/crates/gpui_platform_windows/src/fast/frame_schedule.rs b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
-index d71d5887..edd38991 100644
+index d71d5887a..edd38991e 100644
 --- a/crates/gpui_platform_windows/src/fast/frame_schedule.rs
 +++ b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
 @@ -19,21 +19,14 @@ use windows::Win32::{
@@ -333,7 +333,7 @@ index d71d5887..edd38991 100644
      // Joining here would deadlock a worker sending a synchronous window message.
      stop.store(true, Ordering::Release);
 diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
-index 19659937..0719a0dc 100644
+index 196599374..0719a0dc1 100644
 --- a/crates/gpui_platform_windows/src/fast/mod.rs
 +++ b/crates/gpui_platform_windows/src/fast/mod.rs
 @@ -11,6 +11,7 @@ pub(crate) mod app_borrow;
@@ -345,7 +345,7 @@ index 19659937..0719a0dc 100644
  pub(crate) mod device_recovery;
  pub(crate) mod device_wake;
 diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
-index 832e494e..8d2f7dfc 100644
+index 832e494ed..8d2f7dfce 100644
 --- a/crates/gpui_platform_windows/src/platform.rs
 +++ b/crates/gpui_platform_windows/src/platform.rs
 @@ -61,6 +61,7 @@ pub struct WindowsPlatform {
@@ -432,7 +432,7 @@ index 832e494e..8d2f7dfc 100644
              crate::fast::frame_schedule::stop_vsync(stop, &self.inner.state.draw_coordinator);
          }
 diff --git a/crates/gpui_platform_windows/src/vsync.rs b/crates/gpui_platform_windows/src/vsync.rs
-index 5121c41b..d5211735 100644
+index 5121c41b6..d52117354 100644
 --- a/crates/gpui_platform_windows/src/vsync.rs
 +++ b/crates/gpui_platform_windows/src/vsync.rs
 @@ -38,6 +38,11 @@ impl VSyncProvider {

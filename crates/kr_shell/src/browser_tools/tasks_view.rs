@@ -22,7 +22,7 @@ use kr_ui::{
     },
 };
 
-use crate::{Browser, ShellSession, chrome::image_cache::StoreImageCache};
+use crate::{Browser, ShellSession};
 
 use super::icons::task_icon_role;
 
@@ -46,7 +46,6 @@ pub(super) struct TaskManagerView {
     focus: FocusHandle,
     search: Entity<TextInput>,
     scroll: UniformListScrollHandle,
-    image_cache: StoreImageCache,
     task_rows: TaskRows,
     rows: Vec<CachedTaskRow>,
     filter: TaskFilter,
@@ -111,7 +110,6 @@ impl TaskManagerView {
             focus,
             search,
             scroll: UniformListScrollHandle::new(),
-            image_cache: StoreImageCache::default(),
             task_rows: TaskRows::default(),
             rows: Vec::new(),
             filter: TaskFilter::default(),
@@ -128,10 +126,9 @@ impl TaskManagerView {
         this
     }
 
-    pub(super) fn prepare_hidden(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prepare_hidden(cx: &mut Context<Self>) {
         // Deliberately do NOT close dropdown popups from an inactive hide path
-        // (AGENTS.md "Hidden windows and stale popups"); only release decoded images.
-        self.image_cache.clear();
+        // (AGENTS.md "Hidden windows and stale popups").
         cx.notify();
     }
 
@@ -144,7 +141,6 @@ impl TaskManagerView {
             let guard = session_entity.read(cx);
             let store = guard.store();
             let tasks = store.tasks();
-            self.image_cache.reconcile(store.images());
             self.task_rows.rebuild(tasks);
             let status = self.task_rows.status(tasks);
             self.visible_count = status.visible;
@@ -165,9 +161,7 @@ impl TaskManagerView {
                     network_amount: row.network,
                     process_id: row.process_id,
                     category: row.category,
-                    icon: row
-                        .icon
-                        .and_then(|id| self.image_cache.resolve(id, store.images())),
+                    icon: row.icon.and_then(|id| guard.resolve_image(id)),
                     selected: row.selected,
                 });
             }

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 17:20:01 +0530
-Subject: [PATCH 13/59] windows: pretranslate attached window key-downs
+Subject: [PATCH 13/62] windows: pretranslate attached window key-downs
 
 Let a host-owned Windows message loop run the existing accelerator path before TranslateMessage. Leave unhandled system keys and non-GPUI windows with the host.
 ---
@@ -11,7 +11,7 @@ Let a host-owned Windows message loop run the existing accelerator path before T
  3 files changed, 53 insertions(+), 1 deletion(-)
 
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index fbd60bc6..9b27c291 100644
+index fbd60bc6c..9b27c2914 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
 @@ -222,9 +222,29 @@ pub struct Application(Rc<AppCell>);
@@ -58,7 +58,7 @@ index fbd60bc6..9b27c291 100644
  
      /// Register a handler to be invoked when the platform instructs the application
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 84029ca2..15b35be9 100644
+index 84029ca21..15b35be95 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -367,6 +367,17 @@ pub trait Platform: 'static {
@@ -80,7 +80,7 @@ index 84029ca2..15b35be9 100644
      /// Switches a capable platform between headless and windowed modes. See
      /// [`App::request_windowing`].
 diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
-index 8fc191cd..0e24a626 100644
+index 8fc191cd7..0e24a6262 100644
 --- a/crates/gpui_platform_windows/src/platform.rs
 +++ b/crates/gpui_platform_windows/src/platform.rs
 @@ -603,6 +603,23 @@ fn encode_restart_arguments(arguments: &[OsString]) -> OsString {

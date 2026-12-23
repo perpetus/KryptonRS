@@ -17,6 +17,7 @@ use gpui::{
 use kr_core::model::menu::MenuKind;
 use kr_ui::tokens::menus::SUBMENU_SHOW_DELAY_MS;
 
+use crate::chrome::hidden_popups;
 use crate::{Browser, ShellHost, ShellSession};
 
 use super::{
@@ -428,7 +429,7 @@ impl MenuCascade {
             if let Some(popup) = slot.popup {
                 let updated = popup.update(cx, |view, window, cx| {
                     view.prepare_hidden(window, cx);
-                    window.hide_anchored_popup();
+                    hidden_popups::hide(window, cx);
                     host.popup_visibility_changed(window, false);
                 });
                 if updated.is_err() {
@@ -681,7 +682,7 @@ impl MenuCascade {
                     cx,
                 );
                 view.set_placement(popup_options.clone());
-                window.show_anchored_popup(&popup_options, window_size, true);
+                hidden_popups::show(window, &popup_options, window_size, true, cx);
                 view.play_entry(window, cx);
                 host.popup_visibility_changed(window, true);
             });

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 17:05:01 +0530
-Subject: [PATCH 58/59] windows: Create a window's renderer at its size
+Subject: [PATCH 58/62] windows: Create a window's renderer at its size
 
 Every window began with a swap chain of one pixel and replaced it at the
 first WM_SIZE, which arrives while the window is still being created.
@@ -11,7 +11,7 @@ first WM_SIZE, which arrives while the window is still being created.
  2 files changed, 23 insertions(+), 5 deletions(-)
 
 diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
-index 9b6a3f23..b068eb9a 100644
+index 9b6a3f237..b068eb9a5 100644
 --- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 +++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 @@ -70,7 +70,7 @@ const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
@@ -47,7 +47,7 @@ index 9b6a3f23..b068eb9a 100644
              fast_frame,
              fast_composition: crate::fast::composition::DirectXComposition::default(),
 diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-index 4a472b0c..47cd485c 100644
+index 4a472b0c1..47cd485cb 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
 @@ -52,6 +52,23 @@ pub fn set_present_hook(hook: fn(windows::Win32::Foundation::HWND, bool, i32)) {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 11:32:18 +0530
-Subject: [PATCH 36/59] Support paint-only transforms and wider bounded
+Subject: [PATCH 36/62] Support paint-only transforms and wider bounded
  Gaussian kernels
 
 ---
@@ -11,7 +11,7 @@ Subject: [PATCH 36/59] Support paint-only transforms and wider bounded
  3 files changed, 42 insertions(+), 10 deletions(-)
 
 diff --git a/crates/gpui/src/elements/scaled.rs b/crates/gpui/src/elements/scaled.rs
-index 123a3e10..9ca723ef 100644
+index 123a3e100..9ca723ef6 100644
 --- a/crates/gpui/src/elements/scaled.rs
 +++ b/crates/gpui/src/elements/scaled.rs
 @@ -53,6 +53,7 @@ pub fn transformed(child: impl IntoElement, transform: SubtreeTransform) -> Tran
@@ -57,7 +57,7 @@ index 123a3e10..9ca723ef 100644
  
      fn paint(
 diff --git a/crates/gpui_renderer_d3d11/src/fast/blur.rs b/crates/gpui_renderer_d3d11/src/fast/blur.rs
-index 3f153c61..32607ef6 100644
+index 3f153c611..32607ef66 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/blur.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/blur.rs
 @@ -32,8 +32,11 @@ use crate::fast::{
@@ -133,7 +133,7 @@ index 3f153c61..32607ef6 100644
          return false;
      };
 diff --git a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
-index 6df543ae..24572409 100644
+index 6df543ae9..245724094 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
 @@ -130,7 +130,7 @@ cbuffer BlurParams : register(b3) {{

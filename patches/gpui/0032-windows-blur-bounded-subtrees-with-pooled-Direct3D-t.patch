@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 21:17:01 +0530
-Subject: [PATCH 32/59] windows: blur bounded subtrees with pooled Direct3D
+Subject: [PATCH 32/62] windows: blur bounded subtrees with pooled Direct3D
  targets
 
 ---
@@ -21,7 +21,7 @@ Subject: [PATCH 32/59] windows: blur bounded subtrees with pooled Direct3D
  create mode 100644 crates/gpui_renderer_d3d11/src/fast/blur.rs
 
 diff --git a/crates/gpui/src/elements/scaled.rs b/crates/gpui/src/elements/scaled.rs
-index 5bd93f17..123a3e10 100644
+index 5bd93f178..123a3e100 100644
 --- a/crates/gpui/src/elements/scaled.rs
 +++ b/crates/gpui/src/elements/scaled.rs
 @@ -52,6 +52,7 @@ pub fn transformed(child: impl IntoElement, transform: SubtreeTransform) -> Tran
@@ -62,7 +62,7 @@ index 5bd93f17..123a3e10 100644
      }
  }
 diff --git a/crates/gpui/src/fast/rounded_clip.rs b/crates/gpui/src/fast/rounded_clip.rs
-index be051aed..8af35f35 100644
+index be051aed8..8af35f352 100644
 --- a/crates/gpui/src/fast/rounded_clip.rs
 +++ b/crates/gpui/src/fast/rounded_clip.rs
 @@ -64,6 +64,12 @@ impl ClipOperation {
@@ -133,7 +133,7 @@ index be051aed..8af35f35 100644
      let index = scene.len();
      match operation {
 diff --git a/crates/gpui/src/fast/rounded_clip_scene.rs b/crates/gpui/src/fast/rounded_clip_scene.rs
-index 6a520880..e3d4105e 100644
+index 6a5208805..e3d4105e0 100644
 --- a/crates/gpui/src/fast/rounded_clip_scene.rs
 +++ b/crates/gpui/src/fast/rounded_clip_scene.rs
 @@ -87,7 +87,7 @@ pub(crate) fn compile(scene: &mut Scene) {
@@ -157,7 +157,7 @@ index 6a520880..e3d4105e 100644
                          texture_id: AtlasTextureId {
                              index: CLIP_TEXTURE_BASE + key.0 - 0x0100_0000,
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 96d3f1f5..be5588d5 100644
+index 96d3f1f5b..be5588d57 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -1574,7 +1574,7 @@ pub struct Window {
@@ -170,7 +170,7 @@ index 96d3f1f5..be5588d5 100644
      /// The stack of override values for the window's rem size.
      ///
 diff --git a/crates/gpui_renderer_d3d11/build.rs b/crates/gpui_renderer_d3d11/build.rs
-index 27a67c1c..42b8e710 100644
+index 27a67c1c0..42b8e710c 100644
 --- a/crates/gpui_renderer_d3d11/build.rs
 +++ b/crates/gpui_renderer_d3d11/build.rs
 @@ -8,7 +8,7 @@ use std::{
@@ -191,7 +191,7 @@ index 27a67c1c..42b8e710 100644
  
  /// Pairs of (entry point suffix, compiled file suffix).
 diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
-index 427beb4b..ad04af1f 100644
+index 427beb4b5..ad04af1f0 100644
 --- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 +++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 @@ -2050,6 +2050,7 @@ pub(crate) mod shader_resources {
@@ -213,7 +213,7 @@ index 427beb4b..ad04af1f 100644
          anyhow::ensure!(
 diff --git a/crates/gpui_renderer_d3d11/src/fast/blur.rs b/crates/gpui_renderer_d3d11/src/fast/blur.rs
 new file mode 100644
-index 00000000..3f153c61
+index 000000000..3f153c611
 --- /dev/null
 +++ b/crates/gpui_renderer_d3d11/src/fast/blur.rs
 @@ -0,0 +1,497 @@
@@ -715,7 +715,7 @@ index 00000000..3f153c61
 +    result
 +}
 diff --git a/crates/gpui_renderer_d3d11/src/fast/frame.rs b/crates/gpui_renderer_d3d11/src/fast/frame.rs
-index 742ae902..d9f36540 100644
+index 742ae9026..d9f365407 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/frame.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/frame.rs
 @@ -44,6 +44,7 @@ pub(crate) struct FrameState {
@@ -727,7 +727,7 @@ index 742ae902..d9f36540 100644
      pub(crate) skip_occlusion: bool,
  }
 diff --git a/crates/gpui_renderer_d3d11/src/fast/layers/raster.rs b/crates/gpui_renderer_d3d11/src/fast/layers/raster.rs
-index 50f88c3d..2c3db437 100644
+index 50f88c3dc..2c3db4376 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/layers/raster.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/layers/raster.rs
 @@ -28,6 +28,7 @@ use crate::fast::layers::composite;
@@ -739,7 +739,7 @@ index 50f88c3d..2c3db437 100644
          return Ok(());
      }
 diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-index 531fdc0d..b2b58820 100644
+index 531fdc0de..b2b588209 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
 @@ -6,6 +6,7 @@
@@ -751,7 +751,7 @@ index 531fdc0d..b2b58820 100644
  pub(crate) mod composition_scene;
  pub mod device_recovery;
 diff --git a/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs b/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
-index d6860dc6..86afd189 100644
+index d6860dc69..86afd189c 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
 @@ -143,6 +143,9 @@ pub(crate) fn draw_group(
@@ -765,7 +765,7 @@ index d6860dc6..86afd189 100644
      let radii = child
          .layers
 diff --git a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
-index f32bb8a6..6df543ae 100644
+index f32bb8a63..6df543ae9 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
 @@ -27,6 +27,10 @@ pub fn source(original: &str, alpha: &str) -> String {

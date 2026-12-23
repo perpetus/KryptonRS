@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 00:32:32 +0530
-Subject: [PATCH 08/59] gpui: Add per-window frame presented callback
+Subject: [PATCH 08/62] gpui: Add per-window frame presented callback
 
 ---
  crates/gpui/src/app.rs    | 21 +++++++++++++++++++--
@@ -9,7 +9,7 @@ Subject: [PATCH 08/59] gpui: Add per-window frame presented callback
  2 files changed, 47 insertions(+), 2 deletions(-)
 
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index ed9a9046..aa30ce17 100644
+index ed9a9046d..aa30ce176 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
 @@ -1795,7 +1795,8 @@ impl App {
@@ -57,7 +57,7 @@ index ed9a9046..aa30ce17 100644
  
      /// Instructs the platform to activate the application by bringing it to the foreground.
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index e7b7b247..ab3a4636 100644
+index e7b7b2477..ab3a46368 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -1554,6 +1554,8 @@ impl WindowGlyphCache {

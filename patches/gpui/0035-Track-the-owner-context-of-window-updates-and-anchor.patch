@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 11:26:00 +0530
-Subject: [PATCH 35/59] Track the owner context of window updates and anchored
+Subject: [PATCH 35/62] Track the owner context of window updates and anchored
  popups
 
 ---
@@ -10,7 +10,7 @@ Subject: [PATCH 35/59] Track the owner context of window updates and anchored
  2 files changed, 69 insertions(+), 5 deletions(-)
 
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index 9b27c291..706f139e 100644
+index 9b27c2914..706f139e8 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
 @@ -1112,6 +1112,7 @@ pub struct App {
@@ -118,7 +118,7 @@ index 9b27c291..706f139e 100644
              });
              update(Some((root_view, &mut window, cx)));
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index ffdc2035..a214fc28 100644
+index ffdc20359..a214fc28e 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -1559,6 +1559,7 @@ type FramePresentedCallback = Box<dyn FnMut(Duration)>;

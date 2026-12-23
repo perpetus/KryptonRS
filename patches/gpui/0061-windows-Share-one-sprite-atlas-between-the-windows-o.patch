@@ -1,0 +1,306 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:40:41 +0530
+Subject: [PATCH 61/62] windows: Share one sprite atlas between the windows on
+ a device
+
+Every window filled textures of its own with the same glyphs and icons, 1 to 9 MB for each window that drew any, on a device they all share. They now draw from one atlas. A window still removes only its own use of a tile: the tile goes with the last window that used it, or when that window closes. Software adapters keep an atlas per window, because partial redraw and overdraw culling there follow one window's uploads.
+---
+ .../gpui_renderer_d3d11/src/directx_atlas.rs  |   5 +
+ .../src/directx_renderer.rs                   |   9 +-
+ crates/gpui_renderer_d3d11/src/fast/mod.rs    |   1 +
+ .../src/fast/shared_atlas.rs                  | 223 ++++++++++++++++++
+ 4 files changed, 235 insertions(+), 3 deletions(-)
+ create mode 100644 crates/gpui_renderer_d3d11/src/fast/shared_atlas.rs
+
+diff --git a/crates/gpui_renderer_d3d11/src/directx_atlas.rs b/crates/gpui_renderer_d3d11/src/directx_atlas.rs
+index 7cf0fd290..6c72c6593 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_atlas.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_atlas.rs
+@@ -78,6 +78,11 @@ impl DirectXAtlas {
+         }
+     }
+ 
++    /// Whether the textures belong to `device`.
++    pub(crate) fn is_on(&self, device: &ID3D11Device) -> bool {
++        self.state.lock().backend.device == *device
++    }
++
+     /// Returns the view backing `id`, or `None` once every tile in it has been
+     /// removed. A scene can still reference such a texture when a cached view
+     /// replays a paint from before the image was dropped, so callers must skip
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index 28d20b651..c9c8cf922 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -61,7 +61,6 @@ use windows::{
+ };
+ 
+ use crate::FontRenderingParams;
+-use crate::directx_atlas::DirectXAtlas;
+ use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
+ use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
+ 
+@@ -98,7 +97,7 @@ impl RenderTargetKind {
+ /// Renders GPUI scenes into a window using Direct3D 11.
+ pub struct D3D11Renderer {
+     target: RenderTargetKind,
+-    pub(crate) atlas: Arc<DirectXAtlas>,
++    pub(crate) atlas: Arc<crate::fast::shared_atlas::WindowAtlas>,
+     pub(crate) devices: Option<DirectXRendererDevices>,
+     pub(crate) resources: Option<DirectXResources>,
+     pub(crate) globals: DirectXGlobalElements,
+@@ -273,7 +272,11 @@ impl D3D11Renderer {
+         let devices =
+             DirectXRendererDevices::new(directx_devices, !target.uses_direct_composition())
+                 .context("Creating DirectX devices")?;
+-        let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
++        let atlas = Arc::new(crate::fast::shared_atlas::WindowAtlas::new(
++            &devices.device,
++            &devices.device_context,
++            &devices.adapter,
++        ));
+         crate::fast::dynamic_textures::init(&devices.device, &devices.device_context);
+         crate::fast::frame::set_font_params(font_rendering_params);
+ 
+diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+index 81efef51c..957da9cf0 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+@@ -24,6 +24,7 @@ pub(crate) mod partial;
+ pub mod popup_exit;
+ pub mod popup_surface;
+ pub(crate) mod rounded_clip;
++pub(crate) mod shared_atlas;
+ pub(crate) mod system_composition;
+ pub(crate) mod text_shine;
+ 
+diff --git a/crates/gpui_renderer_d3d11/src/fast/shared_atlas.rs b/crates/gpui_renderer_d3d11/src/fast/shared_atlas.rs
+new file mode 100644
+index 000000000..7bfeb1fad
+--- /dev/null
++++ b/crates/gpui_renderer_d3d11/src/fast/shared_atlas.rs
+@@ -0,0 +1,223 @@
++//! One sprite atlas for all the windows on a device.
++//!
++//! Every window used to fill textures of its own with the same glyphs and
++//! icons: 1 MB for monochrome masks, 4 MB for subpixel glyphs and 4 MB for
++//! images, for each window that drew any, on a device they all share. An app
++//! with a few popups spent tens of megabytes on copies, and each new window
++//! rasterized its text again.
++//!
++//! Windows still see an atlas of their own ([`WindowAtlas`]): a tile that one
++//! of them removes stays for the others, and goes with the last window that
++//! used it. Software adapters keep an atlas per window, since partial redraw
++//! and overdraw culling there follow the uploads of one window
++//! ([`crate::fast::partial`], [`crate::fast::occlusion`]).
++
++use std::borrow::Cow;
++use std::ops::Deref;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Arc, Weak};
++
++use anyhow::Result;
++use gpui::{
++    AtlasInvalidationFlag, AtlasKey, AtlasTextureId, AtlasTile, DevicePixels, PlatformAtlas, Size,
++};
++use gpui_util::collections::{FxHashMap, FxHashSet};
++use parking_lot::{Mutex, MutexGuard};
++use windows::Win32::Graphics::{
++    Direct3D11::{ID3D11Device, ID3D11DeviceContext},
++    Dxgi::IDXGIAdapter1,
++};
++
++use crate::directx_atlas::DirectXAtlas;
++
++/// The atlas that new windows join. It lives as long as a window uses it.
++static CURRENT: Mutex<Weak<SharedAtlas>> = Mutex::new(Weak::new());
++
++struct SharedAtlas {
++    textures: DirectXAtlas,
++    /// How many windows use each tile.
++    uses: Mutex<FxHashMap<AtlasKey, u32>>,
++    /// Counts the times a lost device emptied the atlas.
++    generation: AtomicU64,
++}
++
++impl SharedAtlas {
++    fn new(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Arc<Self> {
++        Arc::new(Self {
++            textures: DirectXAtlas::new(device, device_context),
++            uses: Mutex::default(),
++            generation: AtomicU64::new(0),
++        })
++    }
++
++    /// The atlas of the windows on `device`.
++    fn on(device: &ID3D11Device, device_context: &ID3D11DeviceContext) -> Arc<Self> {
++        let mut current = CURRENT.lock();
++        if let Some(shared) = current.upgrade()
++            && shared.textures.is_on(device)
++        {
++            return shared;
++        }
++        let shared = Self::new(device, device_context);
++        *current = Arc::downgrade(&shared);
++        shared
++    }
++
++    /// Lets go of one window's use of `key`, and of the tile with the last.
++    fn release(&self, key: &AtlasKey) {
++        let mut uses = self.uses.lock();
++        if let Some(count) = uses.get_mut(key) {
++            *count -= 1;
++            if *count > 0 {
++                return;
++            }
++            uses.remove(key);
++        }
++        self.textures.remove(key);
++    }
++}
++
++/// The tiles a window uses, as of a generation of the atlas.
++#[derive(Default)]
++struct Held {
++    generation: u64,
++    keys: FxHashSet<AtlasKey>,
++}
++
++/// One window's view of the atlas.
++pub(crate) struct WindowAtlas {
++    shared: Arc<SharedAtlas>,
++    held: Mutex<Held>,
++    glyphs_invalidated: AtlasInvalidationFlag,
++}
++
++impl WindowAtlas {
++    pub(crate) fn new(
++        device: &ID3D11Device,
++        device_context: &ID3D11DeviceContext,
++        adapter: &IDXGIAdapter1,
++    ) -> Self {
++        let own = crate::fast::partial::wanted(adapter) || crate::fast::occlusion::wanted(adapter);
++        Self::using(if own {
++            SharedAtlas::new(device, device_context)
++        } else {
++            SharedAtlas::on(device, device_context)
++        })
++    }
++
++    fn using(shared: Arc<SharedAtlas>) -> Self {
++        let generation = shared.generation.load(Ordering::Acquire);
++        Self {
++            shared,
++            held: Mutex::new(Held {
++                generation,
++                keys: FxHashSet::default(),
++            }),
++            glyphs_invalidated: AtlasInvalidationFlag::default(),
++        }
++    }
++
++    /// Moves the atlas to a recreated device. The first window to recover
++    /// empties it; the others only learn that their tiles are gone.
++    pub(crate) fn handle_device_lost(
++        &self,
++        device: &ID3D11Device,
++        device_context: &ID3D11DeviceContext,
++    ) {
++        if self.shared.textures.is_on(device) {
++            crate::fast::dynamic_textures::handle_device_lost(device, device_context);
++        } else {
++            self.shared.uses.lock().clear();
++            self.shared
++                .textures
++                .handle_device_lost(device, device_context);
++            self.shared.generation.fetch_add(1, Ordering::AcqRel);
++        }
++        drop(self.held());
++    }
++
++    /// The tiles this window uses, forgotten if the atlas was emptied since.
++    fn held(&self) -> MutexGuard<'_, Held> {
++        let mut held = self.held.lock();
++        let generation = self.shared.generation.load(Ordering::Acquire);
++        if held.generation != generation {
++            held.generation = generation;
++            held.keys.clear();
++            self.glyphs_invalidated.mark();
++        }
++        held
++    }
++}
++
++impl Deref for WindowAtlas {
++    type Target = DirectXAtlas;
++
++    fn deref(&self) -> &DirectXAtlas {
++        &self.shared.textures
++    }
++}
++
++impl PlatformAtlas for WindowAtlas {
++    fn get_or_insert_with<'a>(
++        &self,
++        key: AtlasKey,
++        build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
++    ) -> Result<Option<AtlasTile>> {
++        let mut held = self.held();
++        if held.keys.contains(&key) {
++            return self.shared.textures.get_or_insert_with(key, build);
++        }
++        let tile = self
++            .shared
++            .textures
++            .get_or_insert_with(key.clone(), build)?;
++        if tile.is_some() {
++            *self.shared.uses.lock().entry(key.clone()).or_default() += 1;
++            held.keys.insert(key);
++        }
++        Ok(tile)
++    }
++
++    fn remove(&self, key: &AtlasKey) {
++        if self.held().keys.remove(key) {
++            self.shared.release(key);
++            if matches!(key, AtlasKey::Glyph(_)) {
++                self.glyphs_invalidated.mark();
++            }
++        }
++    }
++
++    fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
++        let mut removed_glyph = false;
++        self.held().keys.retain(|key| {
++            if !predicate(key) {
++                return true;
++            }
++            removed_glyph |= matches!(key, AtlasKey::Glyph(_));
++            self.shared.release(key);
++            false
++        });
++        if removed_glyph {
++            self.glyphs_invalidated.mark();
++        }
++    }
++
++    fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize {
++        self.shared.textures.texture_bytes(texture_id)
++    }
++
++    fn take_glyphs_invalidated(&self) -> bool {
++        // An emptied atlas marks the flag when it is noticed.
++        drop(self.held());
++        self.glyphs_invalidated.take()
++    }
++}
++
++impl Drop for WindowAtlas {
++    fn drop(&mut self) {
++        let keys = std::mem::take(&mut self.held().keys);
++        for key in &keys {
++            self.shared.release(key);
++        }
++    }
++}

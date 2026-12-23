@@ -23,10 +23,7 @@ use kr_ui::{
 
 use crate::{
     ShellHost,
-    chrome::{
-        image_cache::StoreImageCache,
-        tooltip::{tooltip_hover, tooltip_leave},
-    },
+    chrome::tooltip::{tooltip_hover, tooltip_leave},
 };
 
 use super::{geometry::row_height, suggestion_motion::SuggestionMotion};
@@ -42,7 +39,6 @@ struct PressedRemove {
 pub(crate) struct SuggestionListState {
     pub(crate) scroll: ListState,
     row_batch: Option<(u64, bool, bool)>,
-    pub(crate) images: StoreImageCache,
     pub(super) motion: SuggestionMotion,
     last_selected: Option<usize>,
     pub(crate) hovered_row: Option<usize>,
@@ -54,7 +50,6 @@ impl Default for SuggestionListState {
         Self {
             scroll: ListState::new(0, ListAlignment::Top, OVERLAY.row_height),
             row_batch: None,
-            images: StoreImageCache::default(),
             motion: SuggestionMotion::default(),
             last_selected: None,
             hovered_row: None,
@@ -65,7 +60,6 @@ impl Default for SuggestionListState {
 
 impl SuggestionListState {
     pub(crate) fn reset(&mut self) {
-        self.images.clear();
         self.scroll.reset(0);
         self.row_batch = None;
         self.last_selected = None;

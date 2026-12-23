@@ -23,6 +23,7 @@ use kr_core::{
 };
 
 use self::card::{CardContent, CardKind, CardLook, CardView, quick_window};
+use crate::chrome::hidden_popups;
 use crate::{DirtySignal, ShellHost, ShellSession};
 
 /// One card's window, kept while its notice exists.
@@ -375,7 +376,7 @@ impl QuickWindowCards {
                     point(margin, margin),
                     size(px(frame.width), px(frame.height)),
                 )));
-                window.show_anchored_popup(&options, extent, false);
+                hidden_popups::show(window, &options, extent, false, cx);
             }
             if previous.is_none() {
                 host.notice_visibility_changed(window, true);
@@ -436,8 +437,8 @@ fn hide(card: &mut Popup, host: &dyn ShellHost, cx: &mut App) {
         return;
     }
     if let Some(window) = card.window {
-        let hidden = window.update(cx, |_, window, _| {
-            window.hide_anchored_popup();
+        let hidden = window.update(cx, |_, window, cx| {
+            hidden_popups::hide(window, cx);
             host.notice_visibility_changed(window, false);
         });
         if hidden.is_err() {

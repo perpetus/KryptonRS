@@ -15,6 +15,7 @@ pub(crate) mod floating;
 mod gradient_native;
 pub(crate) mod gradient_renderer;
 pub(crate) mod gradient_transition;
+pub(crate) mod hidden_popups;
 pub(crate) mod host_anchors;
 pub(crate) mod hover_handle;
 pub(crate) mod image_cache;

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 23:04:19 +0530
-Subject: [PATCH 23/59] windows: preserve popup focus hand-back when
+Subject: [PATCH 23/62] windows: preserve popup focus hand-back when
  repositioning
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 23/59] windows: preserve popup focus hand-back when
  1 file changed, 8 insertions(+), 1 deletion(-)
 
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 543b7a79..6bedc44a 100644
+index 543b7a796..6bedc44a3 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -1482,7 +1482,14 @@ impl PlatformWindow for WindowsWindow {

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 00:32:01 +0530
-Subject: [PATCH 19/59] windows: play keyframe motion on retained compositor
+Subject: [PATCH 19/62] windows: play keyframe motion on retained compositor
  surfaces
 
 ---
@@ -21,7 +21,7 @@ Subject: [PATCH 19/59] windows: play keyframe motion on retained compositor
  create mode 100644 crates/gpui_renderer_d3d11/src/fast/keyframe_motion.rs
 
 diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
-index b547fece..577f7872 100644
+index b547fece4..577f78720 100644
 --- a/crates/gpui/src/fast/composition.rs
 +++ b/crates/gpui/src/fast/composition.rs
 @@ -949,6 +949,37 @@ pub struct WindowComposition<'a> {
@@ -64,7 +64,7 @@ index b547fece..577f7872 100644
      /// OS-managed child views need no handler and keep their platform input path.
 diff --git a/crates/gpui/src/fast/keyframe_motion.rs b/crates/gpui/src/fast/keyframe_motion.rs
 new file mode 100644
-index 00000000..0a65b0ae
+index 000000000..0a65b0aed
 --- /dev/null
 +++ b/crates/gpui/src/fast/keyframe_motion.rs
 @@ -0,0 +1,44 @@
@@ -113,7 +113,7 @@ index 00000000..0a65b0ae
 +    Stop,
 +}
 diff --git a/crates/gpui/src/fast/mod.rs b/crates/gpui/src/fast/mod.rs
-index 3f2db261..eb90b55e 100644
+index 3f2db2612..eb90b55ec 100644
 --- a/crates/gpui/src/fast/mod.rs
 +++ b/crates/gpui/src/fast/mod.rs
 @@ -32,6 +32,7 @@ pub(crate) mod glyphs;
@@ -125,7 +125,7 @@ index 3f2db261..eb90b55e 100644
  pub(crate) mod layout;
  pub(crate) mod layout_bounds;
 diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
-index a78b1bba..c7d9e4d1 100644
+index a78b1bbac..c7d9e4d15 100644
 --- a/crates/gpui/src/gpui.rs
 +++ b/crates/gpui/src/gpui.rs
 @@ -135,6 +135,7 @@ pub use fast::dynamic_textures::{
@@ -137,7 +137,7 @@ index a78b1bba..c7d9e4d1 100644
      LAYER_TILE_TEXTURE_BASE, LayerContent, LayerFrame, LayerKey, SceneLayers, TileCoord,
      decode_layer_tile, layer_tile_id, layer_tile_texture_id, painted_path_key,
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 41781e81..ed536607 100644
+index 41781e810..ed536607d 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1391,6 +1391,15 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -157,7 +157,7 @@ index 41781e81..ed536607 100644
          &self,
      ) -> Result<Rc<dyn crate::fast::composition::PlatformSurfaceAttachment>> {
 diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
-index ad6b59cc..bc932449 100644
+index ad6b59cc9..bc932449c 100644
 --- a/crates/gpui_platform_windows/src/fast/composition.rs
 +++ b/crates/gpui_platform_windows/src/fast/composition.rs
 @@ -114,6 +114,21 @@ pub(crate) fn swap_chain_presents(window: &WindowsWindow) -> Option<u64> {
@@ -183,7 +183,7 @@ index ad6b59cc..bc932449 100644
  pub(crate) fn create_native_surface(
      window: &WindowsWindow,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 861d705f..543b7a79 100644
+index 861d705fd..543b7a796 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -1427,6 +1427,14 @@ impl PlatformWindow for WindowsWindow {
@@ -202,7 +202,7 @@ index 861d705f..543b7a79 100644
          crate::fast::composition::create_native_surface(self)
      }
 diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
-index 560a1766..b40cbbd1 100644
+index 560a1766b..b40cbbd1a 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
 @@ -171,6 +171,24 @@ pub fn apply_edge_shimmer(
@@ -232,7 +232,7 @@ index 560a1766..b40cbbd1 100644
      renderer: &mut DirectXRenderer,
 diff --git a/crates/gpui_renderer_d3d11/src/fast/keyframe_motion.rs b/crates/gpui_renderer_d3d11/src/fast/keyframe_motion.rs
 new file mode 100644
-index 00000000..8aa40469
+index 000000000..8aa404690
 --- /dev/null
 +++ b/crates/gpui_renderer_d3d11/src/fast/keyframe_motion.rs
 @@ -0,0 +1,116 @@
@@ -353,7 +353,7 @@ index 00000000..8aa40469
 +    Ok(())
 +}
 diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-index 67aff635..531fdc0d 100644
+index 67aff6352..531fdc0de 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
 @@ -14,6 +14,7 @@ pub(crate) mod dynamic_textures;
@@ -365,7 +365,7 @@ index 67aff635..531fdc0d 100644
  pub(crate) mod occlusion;
  pub(crate) mod opaque_tiles;
 diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
-index c9f347fe..739b2a84 100644
+index c9f347fea..739b2a845 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 @@ -21,7 +21,11 @@ use windows::{

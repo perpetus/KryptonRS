@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 17:05:01 +0530
-Subject: [PATCH 59/59] windows: Leave a frame for later while the GPU is
+Subject: [PATCH 59/62] windows: Leave a frame for later while the GPU is
  behind
 
 Once the GPU falls some frames behind, the driver blocks the thread that
@@ -20,7 +20,7 @@ follow the clock, so they only skip a step.
  create mode 100644 crates/gpui_renderer_d3d11/src/fast/frames_in_flight.rs
 
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index b39985e1..59adfd58 100644
+index b39985e1c..59adfd586 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
 @@ -335,6 +335,9 @@ impl WindowsWindowInner {
@@ -34,7 +34,7 @@ index b39985e1..59adfd58 100644
      }
  
 diff --git a/crates/gpui_platform_windows/src/fast/frame_schedule.rs b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
-index cc8a3ebf..eb212c95 100644
+index cc8a3ebf4..eb212c95d 100644
 --- a/crates/gpui_platform_windows/src/fast/frame_schedule.rs
 +++ b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
 @@ -355,6 +355,28 @@ pub(crate) fn on_visibility_change(
@@ -67,7 +67,7 @@ index cc8a3ebf..eb212c95 100644
      // Validate nested paints now and retry at VSync instead of spinning a modal message loop.
      validate_current_paint(handle);
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 5bc6213f..56321637 100644
+index 5bc6213f7..563216374 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -63,6 +63,7 @@ pub(crate) struct WindowsWindowState {
@@ -87,7 +87,7 @@ index 5bc6213f..56321637 100644
              ime_enabled: Cell::new(true),
              pending_surrogate: Cell::new(pending_surrogate),
 diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
-index b068eb9a..28d20b65 100644
+index b068eb9a5..28d20b651 100644
 --- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 +++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 @@ -122,6 +122,7 @@ pub struct D3D11Renderer {
@@ -135,7 +135,7 @@ index b068eb9a..28d20b65 100644
      }
  
 diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
-index 32c5bf19..1bb41455 100644
+index 32c5bf190..1bb414554 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
 @@ -421,6 +421,7 @@ fn draw_surfaces(
@@ -148,7 +148,7 @@ index 32c5bf19..1bb41455 100644
          renderer.fast_composition.blank_base = base_blank;
 diff --git a/crates/gpui_renderer_d3d11/src/fast/frames_in_flight.rs b/crates/gpui_renderer_d3d11/src/fast/frames_in_flight.rs
 new file mode 100644
-index 00000000..1abd555b
+index 000000000..1abd555b5
 --- /dev/null
 +++ b/crates/gpui_renderer_d3d11/src/fast/frames_in_flight.rs
 @@ -0,0 +1,75 @@
@@ -228,7 +228,7 @@ index 00000000..1abd555b
 +    frames.pending.len() >= BEHIND
 +}
 diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-index 47cd485c..81efef51 100644
+index 47cd485cb..81efef51c 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
 @@ -14,6 +14,7 @@ pub(crate) mod draw_state;

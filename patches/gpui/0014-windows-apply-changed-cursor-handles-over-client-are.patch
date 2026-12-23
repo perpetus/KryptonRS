@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 17:20:02 +0530
-Subject: [PATCH 14/59] windows: apply changed cursor handles over client areas
+Subject: [PATCH 14/62] windows: apply changed cursor handles over client areas
 
 Use the effective native hit test before applying a posted cursor style change, including when both cursor handles are non-null.
 ---
@@ -10,7 +10,7 @@ Use the effective native hit test before applying a posted cursor style change, 
  2 files changed, 21 insertions(+), 14 deletions(-)
 
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index c1ea2d11..8641843b 100644
+index c1ea2d118..8641843b3 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
 @@ -1415,17 +1415,12 @@ impl WindowsWindowInner {
@@ -68,7 +68,7 @@ index c1ea2d11..8641843b 100644
              #[cfg(feature = "d3d11")]
              WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
 diff --git a/crates/gpui_platform_windows/src/fast/pointer_exit.rs b/crates/gpui_platform_windows/src/fast/pointer_exit.rs
-index bdd64aa1..0062571d 100644
+index bdd64aa14..0062571d4 100644
 --- a/crates/gpui_platform_windows/src/fast/pointer_exit.rs
 +++ b/crates/gpui_platform_windows/src/fast/pointer_exit.rs
 @@ -31,7 +31,7 @@ use windows::Win32::{

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 13:21:04 +0530
-Subject: [PATCH 02/59] windows: Implement WindowKind::AnchoredPopup as owned
+Subject: [PATCH 02/62] windows: Implement WindowKind::AnchoredPopup as owned
  WS_POPUP windows
 
 Previously WindowResources::open rejected WindowKind::AnchoredPopup with PopupNotSupportedError, forcing Windows callers to fall back to in-window popovers clipped to the host window's bounds.
@@ -24,7 +24,7 @@ Passive popups answer MA_NOACTIVATE on mouse activation and never alter focus.
  create mode 100644 crates/gpui_platform_windows/src/window/anchored_popup.rs
 
 diff --git a/crates/gpui_platform_windows/src/display.rs b/crates/gpui_platform_windows/src/display.rs
-index aec41870..ad806542 100644
+index aec418706..ad8065427 100644
 --- a/crates/gpui_platform_windows/src/display.rs
 +++ b/crates/gpui_platform_windows/src/display.rs
 @@ -215,7 +215,7 @@ unsafe extern "system" fn monitor_enum_proc(
@@ -37,7 +37,7 @@ index aec41870..ad806542 100644
      monitor_info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
      let status = unsafe {
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index 70f6ec5e..6c4d99a2 100644
+index 70f6ec5e1..6c4d99a2b 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
 @@ -81,6 +81,16 @@ impl Drop for DrawWindowGuard<'_> {
@@ -217,7 +217,7 @@ index 70f6ec5e..6c4d99a2 100644
              return None;
          }
 diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
-index 8d2f7dfc..8fc11371 100644
+index 8d2f7dfce..8fc11371a 100644
 --- a/crates/gpui_platform_windows/src/platform.rs
 +++ b/crates/gpui_platform_windows/src/platform.rs
 @@ -80,6 +80,7 @@ pub struct WindowsPlatform {
@@ -267,7 +267,7 @@ index 8d2f7dfc..8fc11371 100644
          if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
              return false;
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index d113f748..1a10770d 100644
+index d113f748e..1a10770de 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -1,5 +1,7 @@
@@ -735,7 +735,7 @@ index d113f748..1a10770d 100644
      fn visibility(&self) -> WindowVisibility {
 diff --git a/crates/gpui_platform_windows/src/window/anchored_popup.rs b/crates/gpui_platform_windows/src/window/anchored_popup.rs
 new file mode 100644
-index 00000000..708e7357
+index 000000000..708e7357b
 --- /dev/null
 +++ b/crates/gpui_platform_windows/src/window/anchored_popup.rs
 @@ -0,0 +1,368 @@

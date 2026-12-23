@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 15:18:04 +0530
-Subject: [PATCH 50/59] windows: Fade retained window surfaces as a single
+Subject: [PATCH 50/62] windows: Fade retained window surfaces as a single
  visual
 
 ---
@@ -11,7 +11,7 @@ Subject: [PATCH 50/59] windows: Fade retained window surfaces as a single
  3 files changed, 99 insertions(+), 5 deletions(-)
 
 diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
-index ee2b9946..3ef9d667 100644
+index ee2b99464..3ef9d6675 100644
 --- a/crates/gpui/src/fast/composition.rs
 +++ b/crates/gpui/src/fast/composition.rs
 @@ -994,6 +994,24 @@ impl WindowComposition<'_> {
@@ -40,7 +40,7 @@ index ee2b9946..3ef9d667 100644
      /// Capture runs first; coordinates are in window-content logical pixels.
      /// OS-managed child views need no handler and keep their platform input path.
 diff --git a/crates/gpui/src/fast/keyframe_motion.rs b/crates/gpui/src/fast/keyframe_motion.rs
-index 72138c69..a41d9c52 100644
+index 72138c698..a41d9c525 100644
 --- a/crates/gpui/src/fast/keyframe_motion.rs
 +++ b/crates/gpui/src/fast/keyframe_motion.rs
 @@ -56,6 +56,17 @@ pub enum PlatformMotion<'a> {
@@ -62,7 +62,7 @@ index 72138c69..a41d9c52 100644
      Stop,
  }
 diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
-index d49eb749..db4ebb4a 100644
+index d49eb749e..db4ebb4a2 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 @@ -17,7 +17,7 @@ use windows::{

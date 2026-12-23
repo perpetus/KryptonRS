@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 16:57:55 +0530
-Subject: [PATCH 11/59] windows: let anchored popup margins pass pointer input
+Subject: [PATCH 11/62] windows: let anchored popup margins pass pointer input
  through
 
 Store client hit bounds on the popup so native hit tests can run during layout without re-entering the application. Keep drag capture and the default full-client hit area.
@@ -14,7 +14,7 @@ Store client hit bounds on the popup so native hit tests can run during layout w
  5 files changed, 37 insertions(+), 1 deletion(-)
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 728ed76d..76a04642 100644
+index 728ed76de..76a046429 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1353,6 +1353,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -26,7 +26,7 @@ index 728ed76d..76a04642 100644
          &self,
          _options: &popup::PopupOptions,
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 07746559..e80cfd70 100644
+index 077465598..e80cfd70d 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -3691,6 +3691,13 @@ impl Window {
@@ -44,7 +44,7 @@ index 07746559..e80cfd70 100644
      pub fn show_anchored_popup(
          &mut self,
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index 58b31b1e..c1ea2d11 100644
+index 58b31b1ef..c1ea2d118 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
 @@ -1142,7 +1142,26 @@ impl WindowsWindowInner {
@@ -76,7 +76,7 @@ index 58b31b1e..c1ea2d11 100644
          }
          if self.state.is_fullscreen() {
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 624beef4..5b7cd1c0 100644
+index 624beef4b..5b7cd1c06 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -1392,6 +1392,12 @@ impl PlatformWindow for WindowsWindow {
@@ -93,7 +93,7 @@ index 624beef4..5b7cd1c0 100644
          if self.inner.anchored_popup.is_none() || self.inner.destroyed.get() {
              return;
 diff --git a/crates/gpui_platform_windows/src/window/anchored_popup.rs b/crates/gpui_platform_windows/src/window/anchored_popup.rs
-index 8fd294a1..22a96e9b 100644
+index 8fd294a1c..22a96e9b3 100644
 --- a/crates/gpui_platform_windows/src/window/anchored_popup.rs
 +++ b/crates/gpui_platform_windows/src/window/anchored_popup.rs
 @@ -126,6 +126,8 @@ impl PopupFocusTracker {

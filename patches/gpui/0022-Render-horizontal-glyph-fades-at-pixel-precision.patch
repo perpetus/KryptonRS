@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 18:21:37 +0530
-Subject: [PATCH 22/59] Render horizontal glyph fades at pixel precision
+Subject: [PATCH 22/62] Render horizontal glyph fades at pixel precision
 
 ---
  crates/gpui/src/fast/dynamic_textures.rs      |  2 +
@@ -36,7 +36,7 @@ Subject: [PATCH 22/59] Render horizontal glyph fades at pixel precision
  29 files changed, 239 insertions(+), 19 deletions(-)
 
 diff --git a/crates/gpui/src/fast/dynamic_textures.rs b/crates/gpui/src/fast/dynamic_textures.rs
-index fa567b8d..5bdec4ce 100644
+index fa567b8d6..5bdec4cef 100644
 --- a/crates/gpui/src/fast/dynamic_textures.rs
 +++ b/crates/gpui/src/fast/dynamic_textures.rs
 @@ -370,6 +370,7 @@ pub(crate) fn paint(
@@ -56,7 +56,7 @@ index fa567b8d..5bdec4ce 100644
              pad,
              tile: AtlasTile {
 diff --git a/crates/gpui/src/fast/glyphs.rs b/crates/gpui/src/fast/glyphs.rs
-index 9963631e..b8b53098 100644
+index 9963631e1..b8b530980 100644
 --- a/crates/gpui/src/fast/glyphs.rs
 +++ b/crates/gpui/src/fast/glyphs.rs
 @@ -228,6 +228,7 @@ impl Window {
@@ -76,7 +76,7 @@ index 9963631e..b8b53098 100644
                      animation: Default::default(),
                      bounds,
 diff --git a/crates/gpui/src/fast/layers/paint.rs b/crates/gpui/src/fast/layers/paint.rs
-index 4bd3698f..76246a34 100644
+index 4bd3698f4..76246a34e 100644
 --- a/crates/gpui/src/fast/layers/paint.rs
 +++ b/crates/gpui/src/fast/layers/paint.rs
 @@ -579,6 +579,7 @@ pub(crate) fn insert_tile_quads(
@@ -88,7 +88,7 @@ index 4bd3698f..76246a34 100644
                  pad: 0,
                  grayscale: false.into(),
 diff --git a/crates/gpui/src/fast/layers/scene.rs b/crates/gpui/src/fast/layers/scene.rs
-index 5f2d9818..34349023 100644
+index 5f2d9818e..343490235 100644
 --- a/crates/gpui/src/fast/layers/scene.rs
 +++ b/crates/gpui/src/fast/layers/scene.rs
 @@ -333,15 +333,18 @@ pub(crate) fn move_primitive(primitive: &mut Primitive, delta: Point<ScaledPixel
@@ -111,7 +111,7 @@ index 5f2d9818..34349023 100644
          Primitive::Surface(surface) => {
              mv(&mut surface.bounds);
 diff --git a/crates/gpui/src/fast/layers/tiles.rs b/crates/gpui/src/fast/layers/tiles.rs
-index 2be86113..df53ec0b 100644
+index 2be86113e..df53ec0b7 100644
 --- a/crates/gpui/src/fast/layers/tiles.rs
 +++ b/crates/gpui/src/fast/layers/tiles.rs
 @@ -276,6 +276,7 @@ fn hash_primitive(primitive: &Primitive, tile: &Bounds<ScaledPixels>, hasher: &m
@@ -154,7 +154,7 @@ index 2be86113..df53ec0b 100644
      hash_f32(bounds.origin.x.0, hasher);
      hash_f32(bounds.origin.y.0, hasher);
 diff --git a/crates/gpui/src/fast/layers/verify.rs b/crates/gpui/src/fast/layers/verify.rs
-index f43eb417..99082b5e 100644
+index f43eb417b..99082b5e5 100644
 --- a/crates/gpui/src/fast/layers/verify.rs
 +++ b/crates/gpui/src/fast/layers/verify.rs
 @@ -196,6 +196,7 @@ fn describe(primitive: &Primitive) -> String {
@@ -182,7 +182,7 @@ index f43eb417..99082b5e 100644
                  tile: neutral(p.tile),
                  ..*p
 diff --git a/crates/gpui/src/fast/rounded_clip_fixtures.rs b/crates/gpui/src/fast/rounded_clip_fixtures.rs
-index 1b1c8eab..f3914681 100644
+index 1b1c8eab2..f39146813 100644
 --- a/crates/gpui/src/fast/rounded_clip_fixtures.rs
 +++ b/crates/gpui/src/fast/rounded_clip_fixtures.rs
 @@ -229,6 +229,7 @@ pub(super) fn tiled_scene(
@@ -194,7 +194,7 @@ index 1b1c8eab..f3914681 100644
          pad: 0,
          grayscale: false.into(),
 diff --git a/crates/gpui/src/fast/rounded_clip_scene.rs b/crates/gpui/src/fast/rounded_clip_scene.rs
-index 1dbe8fbb..6a520880 100644
+index 1dbe8fbb1..6a5208805 100644
 --- a/crates/gpui/src/fast/rounded_clip_scene.rs
 +++ b/crates/gpui/src/fast/rounded_clip_scene.rs
 @@ -94,6 +94,7 @@ pub(crate) fn compile(scene: &mut Scene) {
@@ -206,7 +206,7 @@ index 1dbe8fbb..6a520880 100644
                      pad: 0,
                      grayscale: false.into(),
 diff --git a/crates/gpui/src/fast/tests/layers.rs b/crates/gpui/src/fast/tests/layers.rs
-index b124a4f5..47031384 100644
+index b124a4f50..470313843 100644
 --- a/crates/gpui/src/fast/tests/layers.rs
 +++ b/crates/gpui/src/fast/tests/layers.rs
 @@ -379,6 +379,7 @@ fn translation_moves_every_position_a_primitive_carries() {
@@ -242,7 +242,7 @@ index b124a4f5..47031384 100644
              animation: Default::default(),
              bounds: sp(440., 100., 70., 70.),
 diff --git a/crates/gpui/src/fast/tests/layers_oracle.rs b/crates/gpui/src/fast/tests/layers_oracle.rs
-index 8ca654d4..2d547ffe 100644
+index 8ca654d41..2d547ffed 100644
 --- a/crates/gpui/src/fast/tests/layers_oracle.rs
 +++ b/crates/gpui/src/fast/tests/layers_oracle.rs
 @@ -122,6 +122,7 @@ fn scenes(tiles: &[TileCoord], nudge: f32) -> (Scene, Scene) {
@@ -254,7 +254,7 @@ index 8ca654d4..2d547ffe 100644
              pad: 0,
              grayscale: false.into(),
 diff --git a/crates/gpui/src/fast/tests/scene_order.rs b/crates/gpui/src/fast/tests/scene_order.rs
-index 135834b1..fba30baf 100644
+index 135834b12..fba30bafd 100644
 --- a/crates/gpui/src/fast/tests/scene_order.rs
 +++ b/crates/gpui/src/fast/tests/scene_order.rs
 @@ -194,6 +194,7 @@ fn paint(scene: &mut Scene, rng: &mut StdRng) -> Vec<Painted> {
@@ -282,7 +282,7 @@ index 135834b1..fba30baf 100644
                              pad: 0,
                              grayscale: false.into(),
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index cca69557..d7059e4c 100644
+index cca695572..d7059e4c5 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
 @@ -572,14 +572,17 @@ impl Primitive {
@@ -388,7 +388,7 @@ index cca69557..d7059e4c 100644
  
  impl From<PolychromeSprite> for Primitive {
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 7096627c..15d12060 100644
+index 7096627c8..15d120604 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -1599,6 +1599,7 @@ pub struct Window {
@@ -485,7 +485,7 @@ index 7096627c..15d12060 100644
              pad: 0,
              grayscale: grayscale.into(),
 diff --git a/crates/gpui_platform/benches/atlas_upload.rs b/crates/gpui_platform/benches/atlas_upload.rs
-index 9ad76e2b..edfe7451 100644
+index 9ad76e2b0..edfe7451d 100644
 --- a/crates/gpui_platform/benches/atlas_upload.rs
 +++ b/crates/gpui_platform/benches/atlas_upload.rs
 @@ -223,6 +223,7 @@ fn tile_scene(tile: AtlasTile) -> Scene {
@@ -505,7 +505,7 @@ index 9ad76e2b..edfe7451 100644
              pad: 0,
              tile,
 diff --git a/crates/gpui_platform/benches/primitives.rs b/crates/gpui_platform/benches/primitives.rs
-index 61bab263..04fd3b01 100644
+index 61bab263e..04fd3b01b 100644
 --- a/crates/gpui_platform/benches/primitives.rs
 +++ b/crates/gpui_platform/benches/primitives.rs
 @@ -344,6 +344,7 @@ fn insert_primitives(scene: &mut Scene, rectangles: &[Rectangle]) {
@@ -517,7 +517,7 @@ index 61bab263..04fd3b01 100644
                          animation: gpui::SpriteAnimationId::NONE,
                          tile: glyph_tile(index + glyph),
 diff --git a/crates/gpui_platform/tests/renderer.rs b/crates/gpui_platform/tests/renderer.rs
-index 7eda0881..62b15b3f 100644
+index 7eda0881c..62b15b3ff 100644
 --- a/crates/gpui_platform/tests/renderer.rs
 +++ b/crates/gpui_platform/tests/renderer.rs
 @@ -216,6 +216,7 @@ fn monochrome_sprites_sample_only_inside_their_tile() -> Result<()> {
@@ -537,7 +537,7 @@ index 7eda0881..62b15b3f 100644
          pad: 0,
          tile,
 diff --git a/crates/gpui_platform_apple/build.rs b/crates/gpui_platform_apple/build.rs
-index 58633272..edf38519 100644
+index 58633272f..edf385197 100644
 --- a/crates/gpui_platform_apple/build.rs
 +++ b/crates/gpui_platform_apple/build.rs
 @@ -80,6 +80,7 @@ mod apple_build {
@@ -549,7 +549,7 @@ index 58633272..edf38519 100644
              "PolychromeSprite".into(),
              "SurfaceInputIndex".into(),
 diff --git a/crates/gpui_platform_apple/src/fast/layers/tests.rs b/crates/gpui_platform_apple/src/fast/layers/tests.rs
-index 8df69048..b77fa92c 100644
+index 8df690486..b77fa92c9 100644
 --- a/crates/gpui_platform_apple/src/fast/layers/tests.rs
 +++ b/crates/gpui_platform_apple/src/fast/layers/tests.rs
 @@ -575,6 +575,7 @@ fn tile_sprite(
@@ -585,7 +585,7 @@ index 8df69048..b77fa92c 100644
          animation: Default::default(),
          bounds: sp(204. + ox, 334. + oy, 16., 16.),
 diff --git a/crates/gpui_platform_apple/src/shaders.metal b/crates/gpui_platform_apple/src/shaders.metal
-index 72d499c6..8bf1a165 100644
+index 72d499c6d..8bf1a165a 100644
 --- a/crates/gpui_platform_apple/src/shaders.metal
 +++ b/crates/gpui_platform_apple/src/shaders.metal
 @@ -672,8 +672,20 @@ struct MonochromeSpriteFragmentInput {
@@ -667,7 +667,7 @@ index 72d499c6..8bf1a165 100644
  }
  
 diff --git a/crates/gpui_platform_linux/src/fast/composition/occluders.rs b/crates/gpui_platform_linux/src/fast/composition/occluders.rs
-index f4081661..146eaf2c 100644
+index f4081661f..146eaf2cc 100644
 --- a/crates/gpui_platform_linux/src/fast/composition/occluders.rs
 +++ b/crates/gpui_platform_linux/src/fast/composition/occluders.rs
 @@ -211,6 +211,7 @@ mod tests {
@@ -679,7 +679,7 @@ index f4081661..146eaf2c 100644
              pad: 0,
              grayscale: false.into(),
 diff --git a/crates/gpui_renderer_d3d11/src/fast/layers/tests.rs b/crates/gpui_renderer_d3d11/src/fast/layers/tests.rs
-index cc6f2aab..2bbcad7a 100644
+index cc6f2aab5..2bbcad7a3 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/layers/tests.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/layers/tests.rs
 @@ -270,6 +270,7 @@ fn composited_scene(
@@ -763,7 +763,7 @@ index cc6f2aab..2bbcad7a 100644
              animation: Default::default(),
              bounds,
 diff --git a/crates/gpui_renderer_d3d11/src/fast/occlusion.rs b/crates/gpui_renderer_d3d11/src/fast/occlusion.rs
-index a1f0ba3c..c33b579d 100644
+index a1f0ba3c8..c33b579df 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/occlusion.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/occlusion.rs
 @@ -181,7 +181,7 @@ pub(crate) fn is_occluder(quad: &Quad) -> bool {
@@ -776,7 +776,7 @@ index a1f0ba3c..c33b579d 100644
  
  /// `bounds` within `mask`, its own edges (not the mask's) moved in by
 diff --git a/crates/gpui_renderer_d3d11/src/fast/partial.rs b/crates/gpui_renderer_d3d11/src/fast/partial.rs
-index 18b91253..6e4821d3 100644
+index 18b91253f..6e4821d33 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/partial.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/partial.rs
 @@ -318,6 +318,17 @@ impl Key {
@@ -822,7 +822,7 @@ index 18b91253..6e4821d3 100644
          let mut s = sig(key, p.order, &p.bounds, &p.content_mask, 1.0);
          s.fresh = fresh(&p.tile);
 diff --git a/crates/gpui_renderer_d3d11/src/shaders.hlsl b/crates/gpui_renderer_d3d11/src/shaders.hlsl
-index 836d0e6a..f598e8f4 100644
+index 836d0e6ab..f598e8f4b 100644
 --- a/crates/gpui_renderer_d3d11/src/shaders.hlsl
 +++ b/crates/gpui_renderer_d3d11/src/shaders.hlsl
 @@ -1259,6 +1259,7 @@ struct MonochromeSprite {
@@ -922,7 +922,7 @@ index 836d0e6a..f598e8f4 100644
      return color;
  }
 diff --git a/crates/gpui_renderer_wgpu/src/fast/layers/tests.rs b/crates/gpui_renderer_wgpu/src/fast/layers/tests.rs
-index 69613595..53154851 100644
+index 696135952..531548518 100644
 --- a/crates/gpui_renderer_wgpu/src/fast/layers/tests.rs
 +++ b/crates/gpui_renderer_wgpu/src/fast/layers/tests.rs
 @@ -267,6 +267,7 @@ fn composite_and_compare(harness: &mut Harness, translation: (f32, f32), paths:
@@ -974,7 +974,7 @@ index 69613595..53154851 100644
          animation: Default::default(),
          bounds: sp(204. + ox, 334. + oy, 16., 16.),
 diff --git a/crates/gpui_renderer_wgpu/src/shaders.wgsl b/crates/gpui_renderer_wgpu/src/shaders.wgsl
-index bc39c7b4..41d0029b 100644
+index bc39c7b47..41d0029bb 100644
 --- a/crates/gpui_renderer_wgpu/src/shaders.wgsl
 +++ b/crates/gpui_renderer_wgpu/src/shaders.wgsl
 @@ -1435,6 +1435,15 @@ struct MonochromeSprite {
@@ -1063,7 +1063,7 @@ index bc39c7b4..41d0029b 100644
  
  // --- surfaces --- //
 diff --git a/crates/gpui_renderer_wgpu/src/shaders_subpixel.wgsl b/crates/gpui_renderer_wgpu/src/shaders_subpixel.wgsl
-index 47d02833..cf89caf9 100644
+index 47d028330..cf89caf97 100644
 --- a/crates/gpui_renderer_wgpu/src/shaders_subpixel.wgsl
 +++ b/crates/gpui_renderer_wgpu/src/shaders_subpixel.wgsl
 @@ -25,6 +25,6 @@ fn fs_subpixel_sprite(input: MonoSpriteVarying) -> SubpixelSpriteFragmentOutput
@@ -1075,7 +1075,7 @@ index 47d02833..cf89caf9 100644
      return out;
  }
 diff --git a/crates/gpui_renderer_wgpu/src/shaders_webgl.wgsl b/crates/gpui_renderer_wgpu/src/shaders_webgl.wgsl
-index 6ad3efea..7de396d0 100644
+index 6ad3efea4..7de396d0b 100644
 --- a/crates/gpui_renderer_wgpu/src/shaders_webgl.wgsl
 +++ b/crates/gpui_renderer_wgpu/src/shaders_webgl.wgsl
 @@ -259,7 +259,7 @@ fn load_underline(instance_id: u32) -> Underline {
@@ -1113,7 +1113,7 @@ index 6ad3efea..7de396d0 100644
 +    return array<f32, 4>(read_f32(cursor), read_f32(cursor), read_f32(cursor), read_f32(cursor));
 +}
 diff --git a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
-index 6c4d4ada..d4c03be0 100644
+index 6c4d4ada5..d4c03be05 100644
 --- a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
 @@ -3100,9 +3100,9 @@ mod tests {

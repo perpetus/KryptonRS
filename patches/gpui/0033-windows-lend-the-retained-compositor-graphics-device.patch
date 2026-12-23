@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 21:19:24 +0530
-Subject: [PATCH 33/59] windows: lend the retained compositor graphics device
+Subject: [PATCH 33/62] windows: lend the retained compositor graphics device
 
 ---
  crates/gpui/src/fast/composition.rs              | 14 ++++++++++++++
@@ -12,7 +12,7 @@ Subject: [PATCH 33/59] windows: lend the retained compositor graphics device
  5 files changed, 51 insertions(+)
 
 diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
-index ab07899c..161808b8 100644
+index ab07899cf..161808b8e 100644
 --- a/crates/gpui/src/fast/composition.rs
 +++ b/crates/gpui/src/fast/composition.rs
 @@ -1444,6 +1444,20 @@ impl WindowComposition<'_> {
@@ -37,7 +37,7 @@ index ab07899c..161808b8 100644
      ///
      /// Call outside prepaint and paint. The glyph surface supplies the
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 33f6af7b..de8cae66 100644
+index 33f6af7b1..de8cae667 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1382,6 +1382,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -56,7 +56,7 @@ index 33f6af7b..de8cae66 100644
          None
      }
 diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
-index bb0bdd82..49614eff 100644
+index bb0bdd820..49614eff3 100644
 --- a/crates/gpui_platform_windows/src/fast/composition.rs
 +++ b/crates/gpui_platform_windows/src/fast/composition.rs
 @@ -105,6 +105,22 @@ pub(crate) fn apply_text_shine(
@@ -83,7 +83,7 @@ index bb0bdd82..49614eff 100644
      window: &WindowsWindow,
      surface: gpui::CompositionSurfaceId,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 272fa077..f56adc6e 100644
+index 272fa0778..f56adc6e3 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -1416,6 +1416,14 @@ impl PlatformWindow for WindowsWindow {
@@ -102,7 +102,7 @@ index 272fa077..f56adc6e 100644
          crate::fast::composition::swap_chain_presents(self)
      }
 diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
-index b40cbbd1..374a83a6 100644
+index b40cbbd1a..374a83a6e 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
 @@ -51,6 +51,11 @@ use crate::directx_renderer::{

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 18:24:41 +0530
-Subject: [PATCH 37/59] Clip scrolled list content with a feathered leading
+Subject: [PATCH 37/62] Clip scrolled list content with a feathered leading
  edge
 
 ---
@@ -13,7 +13,7 @@ Subject: [PATCH 37/59] Clip scrolled list content with a feathered leading
  5 files changed, 64 insertions(+), 13 deletions(-)
 
 diff --git a/crates/gpui/src/elements/list.rs b/crates/gpui/src/elements/list.rs
-index 3f1ecdb7..34b93a24 100644
+index 3f1ecdb7f..34b93a243 100644
 --- a/crates/gpui/src/elements/list.rs
 +++ b/crates/gpui/src/elements/list.rs
 @@ -30,6 +30,7 @@ pub fn list(
@@ -81,7 +81,7 @@ index 3f1ecdb7..34b93a24 100644
      }
  }
 diff --git a/crates/gpui/src/fast/rounded_clip.rs b/crates/gpui/src/fast/rounded_clip.rs
-index 8af35f35..c48f0505 100644
+index 8af35f352..c48f0505b 100644
 --- a/crates/gpui/src/fast/rounded_clip.rs
 +++ b/crates/gpui/src/fast/rounded_clip.rs
 @@ -171,6 +171,32 @@ pub(crate) fn blur(
@@ -118,7 +118,7 @@ index 8af35f35..c48f0505 100644
  /// receives a pointer where its opening was painted, including ancestor clips.
  pub(crate) fn hit_native_view(
 diff --git a/crates/gpui_platform_apple/src/fast/rounded_clip_shader.rs b/crates/gpui_platform_apple/src/fast/rounded_clip_shader.rs
-index 7251d4da..d8ac6ee4 100644
+index 7251d4da6..d8ac6ee4c 100644
 --- a/crates/gpui_platform_apple/src/fast/rounded_clip_shader.rs
 +++ b/crates/gpui_platform_apple/src/fast/rounded_clip_shader.rs
 @@ -60,7 +60,8 @@ float fast_rounded_clip_coverage(float2 position, constant FastRoundedClip &shap
@@ -132,7 +132,7 @@ index 7251d4da..d8ac6ee4 100644
  float4 fast_rounded_clip_color(float4 color, float2 position, constant FastRoundedClip *shapes, uint count, bool premultiplied) {
    float coverage = 1;
 diff --git a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
-index 24572409..6c65239f 100644
+index 245724094..6c65239f9 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
 @@ -116,7 +116,8 @@ float fast_rounded_clip_coverage(float2 position, FastRoundedClip shape) {{
@@ -146,7 +146,7 @@ index 24572409..6c65239f 100644
  Texture2D<float4> fast_clip_shapes : register(t15);
  cbuffer FastClipParams : register(b2) {{ uint fast_clip_enabled; uint3 fast_clip_pad; }};
 diff --git a/crates/gpui_renderer_wgpu/src/fast/rounded_clip.rs b/crates/gpui_renderer_wgpu/src/fast/rounded_clip.rs
-index d8d9eb5f..95fef962 100644
+index d8d9eb5f6..95fef962c 100644
 --- a/crates/gpui_renderer_wgpu/src/fast/rounded_clip.rs
 +++ b/crates/gpui_renderer_wgpu/src/fast/rounded_clip.rs
 @@ -510,7 +510,11 @@ fn fast_clip_shape(position: vec2<f32>, index: u32) -> f32 {

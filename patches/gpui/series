@@ -59,3 +59,6 @@
 0057-gpui-Open-a-window-without-waiting-for-a-task.patch
 0058-windows-Create-a-window-s-renderer-at-its-size.patch
 0059-windows-Leave-a-frame-for-later-while-the-GPU-is-beh.patch
+0060-gpui-Build-only-the-image-formats-that-ImageFormat-n.patch
+0061-windows-Share-one-sprite-atlas-between-the-windows-o.patch
+0062-windows-Free-a-closed-window-s-graphics-memory-at-on.patch

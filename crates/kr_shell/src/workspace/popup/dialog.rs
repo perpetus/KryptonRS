@@ -10,6 +10,7 @@ use super::{
     forward_unhandled_root_key,
 };
 use crate::chrome::content_dialog::DialogLook;
+use crate::chrome::hidden_popups;
 
 impl FlyoutGeometry {
     /// A window over all of `client`. The dialog draws its own card inside.
@@ -62,7 +63,7 @@ impl AnchoredCardPopup {
                 &theme,
                 move |window, cx| {
                     drop(view.update(cx, |view, _| view.prepare_hidden(window)));
-                    window.hide_anchored_popup();
+                    hidden_popups::hide(window, cx);
                 },
                 cx,
             )

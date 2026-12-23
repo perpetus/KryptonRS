@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 15:16:19 +0530
-Subject: [PATCH 49/59] windows: Prepare passive popup exit windows before
+Subject: [PATCH 49/62] windows: Prepare passive popup exit windows before
  dismissal
 
 ---
@@ -12,7 +12,7 @@ Subject: [PATCH 49/59] windows: Prepare passive popup exit windows before
  4 files changed, 116 insertions(+), 6 deletions(-)
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 24dfd2ca..49d41e05 100644
+index 24dfd2ca3..49d41e053 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1441,6 +1441,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -26,7 +26,7 @@ index 24dfd2ca..49d41e05 100644
      fn play_anchored_popup_exit(
          &self,
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 8dc61bb1..d26a6c64 100644
+index 8dc61bb17..d26a6c64f 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -3777,6 +3777,11 @@ impl Window {
@@ -42,7 +42,7 @@ index 8dc61bb1..d26a6c64 100644
      /// pointer routing stay with the live windows throughout the exit.
      pub fn play_anchored_popup_exit(
 diff --git a/crates/gpui_platform_windows/src/fast/popup_exit.rs b/crates/gpui_platform_windows/src/fast/popup_exit.rs
-index 96203579..d88eb4e3 100644
+index 96203579a..d88eb4e3b 100644
 --- a/crates/gpui_platform_windows/src/fast/popup_exit.rs
 +++ b/crates/gpui_platform_windows/src/fast/popup_exit.rs
 @@ -27,10 +27,11 @@ use crate::{WindowsWindow, platform::WindowsPlatformInner};
@@ -204,7 +204,7 @@ index 96203579..d88eb4e3 100644
  }
  
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index fe35c87d..847863bf 100644
+index fe35c87d8..847863bf5 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -1527,6 +1527,10 @@ impl PlatformWindow for WindowsWindow {

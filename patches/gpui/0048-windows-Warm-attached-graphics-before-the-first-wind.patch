@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 15:11:29 +0530
-Subject: [PATCH 48/59] windows: Warm attached graphics before the first window
+Subject: [PATCH 48/62] windows: Warm attached graphics before the first window
 
 ---
  crates/gpui_platform/src/gpui_platform.rs     | 12 +++
@@ -14,7 +14,7 @@ Subject: [PATCH 48/59] windows: Warm attached graphics before the first window
  create mode 100644 crates/gpui_platform_windows/src/fast/attached_graphics.rs
 
 diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
-index 8057578f..ce23d8e6 100644
+index 8057578f2..ce23d8e6f 100644
 --- a/crates/gpui_platform/src/gpui_platform.rs
 +++ b/crates/gpui_platform/src/gpui_platform.rs
 @@ -27,6 +27,18 @@ pub fn application_attached() -> gpui::Result<gpui::Application> {
@@ -37,7 +37,7 @@ index 8057578f..ce23d8e6 100644
      gpui::Application::with_platform(current_platform(true))
  }
 diff --git a/crates/gpui_platform_windows/src/fast/attached.rs b/crates/gpui_platform_windows/src/fast/attached.rs
-index 2e0d1be0..ffa6be9c 100644
+index 2e0d1be05..ffa6be9c5 100644
 --- a/crates/gpui_platform_windows/src/fast/attached.rs
 +++ b/crates/gpui_platform_windows/src/fast/attached.rs
 @@ -8,7 +8,7 @@ use windows::{
@@ -70,7 +70,7 @@ index 2e0d1be0..ffa6be9c 100644
          require_sta()?;
 diff --git a/crates/gpui_platform_windows/src/fast/attached_graphics.rs b/crates/gpui_platform_windows/src/fast/attached_graphics.rs
 new file mode 100644
-index 00000000..4e1d349d
+index 000000000..4e1d349d2
 --- /dev/null
 +++ b/crates/gpui_platform_windows/src/fast/attached_graphics.rs
 @@ -0,0 +1,84 @@
@@ -159,7 +159,7 @@ index 00000000..4e1d349d
 +    }
 +}
 diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
-index 231cc180..788a47dd 100644
+index 231cc1807..788a47dd9 100644
 --- a/crates/gpui_platform_windows/src/fast/mod.rs
 +++ b/crates/gpui_platform_windows/src/fast/mod.rs
 @@ -9,6 +9,7 @@
@@ -171,7 +171,7 @@ index 231cc180..788a47dd 100644
  pub(crate) mod caption_buttons;
  pub(crate) mod class_names;
 diff --git a/crates/gpui_platform_windows/src/gpui_platform_windows.rs b/crates/gpui_platform_windows/src/gpui_platform_windows.rs
-index 838a16a9..3becb905 100644
+index 838a16a96..3becb9052 100644
 --- a/crates/gpui_platform_windows/src/gpui_platform_windows.rs
 +++ b/crates/gpui_platform_windows/src/gpui_platform_windows.rs
 @@ -34,6 +34,7 @@ pub(crate) use vsync::*;
@@ -183,7 +183,7 @@ index 838a16a9..3becb905 100644
  
  // `cfg(test)` here doesn't build `gpui_renderer_d3d11`'s headless renderer; only its features do.
 diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
-index 350727f1..f5f463d7 100644
+index 350727f16..f5f463d7d 100644
 --- a/crates/gpui_platform_windows/src/platform.rs
 +++ b/crates/gpui_platform_windows/src/platform.rs
 @@ -39,6 +39,11 @@ use crate::*;

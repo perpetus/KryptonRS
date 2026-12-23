@@ -20,7 +20,6 @@ use gpui::{
 use kr_core::{
     model::menu::{MenuItem, MenuItemType, MenuKind, MenuTree},
     presentation::menus::shortcut::menu_shortcut_label,
-    state::image_store::ImageStore,
 };
 use kr_i18n::t;
 use kr_ui::{
@@ -29,11 +28,7 @@ use kr_ui::{
     tokens::menus::{APP_MENU, MENU_LINE_HEIGHT, SITE_DATA_MENU, TRANSLATION},
 };
 
-use crate::{
-    ShellSession,
-    chrome::{backdrop::core_color_to_rgba, image_cache::StoreImageCache},
-    toolbar::ExtensionReorder,
-};
+use crate::{ShellSession, chrome::backdrop::core_color_to_rgba, toolbar::ExtensionReorder};
 
 use super::rows::{ActionCallback, MenuRowAction, RowBoundsMap, map_icon_role};
 
@@ -67,8 +62,7 @@ pub(super) struct PanelContext<'a> {
     pub(super) flags: PanelFlags,
     pub(super) shortcut_symbols: bool,
     pub(super) rtl: bool,
-    pub(super) image_store: &'a ImageStore,
-    pub(super) image_cache: &'a mut StoreImageCache,
+    pub(super) images: &'a ShellSession,
     pub(super) on_action: &'a ActionCallback,
     pub(super) session: &'a WeakEntity<ShellSession>,
     pub(super) can_move_extension_action: bool,
@@ -122,8 +116,7 @@ pub(crate) struct PanelRenderParams<'a> {
     pub(crate) can_move_extension_action: bool,
     pub(crate) extension_reorder: &'a Rc<ExtensionReorder>,
     pub(crate) focus_targets: &'a mut Vec<PanelFocusTarget>,
-    pub(crate) image_store: &'a ImageStore,
-    pub(crate) image_cache: &'a mut StoreImageCache,
+    pub(crate) images: &'a ShellSession,
     pub(crate) on_action: &'a ActionCallback,
 }
 
@@ -161,8 +154,7 @@ pub(crate) fn render_panel_items(
         flags,
         shortcut_symbols: params.shortcut_symbols,
         rtl: params.rtl,
-        image_store: params.image_store,
-        image_cache: params.image_cache,
+        images: params.images,
         on_action: params.on_action,
         session: params.session,
         can_move_extension_action: params.can_move_extension_action,
@@ -270,15 +262,11 @@ pub(super) fn resolve_item_icon(
     item: &MenuItem,
     size: Pixels,
     color: Rgba,
-    image_store: &ImageStore,
-    image_cache: &mut StoreImageCache,
+    images: &ShellSession,
     theme: &Theme,
 ) -> Option<AnyElement> {
     if let Some(role) = map_icon_role(item.role_icon) {
-        if let Some(bitmap) = item
-            .icon
-            .and_then(|id| image_cache.resolve(id, image_store))
-        {
+        if let Some(bitmap) = item.icon.and_then(|id| images.resolve_image(id)) {
             return Some(
                 img(bitmap)
                     .w(size)
@@ -315,7 +303,7 @@ pub(super) fn resolve_item_icon(
         );
     }
     item.icon
-        .and_then(|id| image_cache.resolve(id, image_store))
+        .and_then(|id| images.resolve_image(id))
         .map(|bitmap| {
             img(bitmap)
                 .w(size)

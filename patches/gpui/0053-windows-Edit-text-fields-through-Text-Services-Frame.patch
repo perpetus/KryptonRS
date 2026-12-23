@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 14:57:10 +0530
-Subject: [PATCH 53/59] windows: Edit text fields through Text Services
+Subject: [PATCH 53/62] windows: Edit text fields through Text Services
  Framework
 
 IMM32 gives a field neither word suggestions nor a touch keyboard that
@@ -36,7 +36,7 @@ and show the touch keyboard when a tap asks for it.
  create mode 100644 crates/gpui_platform_windows/src/fast/text_services/text.rs
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 49d41e05..962b7ea4 100644
+index 49d41e053..962b7ea4a 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -2844,6 +2844,23 @@ pub struct TextInputConfiguration {
@@ -64,7 +64,7 @@ index 49d41e05..962b7ea4 100644
  
  /// Automatic capitalization applied by software keyboards.
 diff --git a/crates/gpui_platform_ios/src/ios/text_input.rs b/crates/gpui_platform_ios/src/ios/text_input.rs
-index 5464d6f7..604df9fc 100644
+index 5464d6f7c..604df9fc1 100644
 --- a/crates/gpui_platform_ios/src/ios/text_input.rs
 +++ b/crates/gpui_platform_ios/src/ios/text_input.rs
 @@ -882,6 +882,7 @@ pub(super) mod tests {
@@ -76,7 +76,7 @@ index 5464d6f7..604df9fc 100644
          assert_eq!(view.autocorrectionType(), UITextAutocorrectionType::Yes);
          assert_eq!(
 diff --git a/crates/gpui_platform_windows/Cargo.toml b/crates/gpui_platform_windows/Cargo.toml
-index e9a74d72..ffb20552 100644
+index e9a74d729..ffb205520 100644
 --- a/crates/gpui_platform_windows/Cargo.toml
 +++ b/crates/gpui_platform_windows/Cargo.toml
 @@ -70,6 +70,7 @@ windows = { workspace = true, features = [
@@ -88,7 +88,7 @@ index e9a74d72..ffb20552 100644
  windows-core.workspace = true
  windows-numerics = "0.3"
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index c00b19b1..b39985e1 100644
+index c00b19b13..b39985e1c 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
 @@ -100,6 +100,11 @@ impl WindowsWindowInner {
@@ -121,7 +121,7 @@ index c00b19b1..b39985e1 100644
          F: FnOnce(&mut PlatformInputHandler) -> R,
      {
 diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
-index 788a47dd..3549c69d 100644
+index 788a47dd9..3549c69d0 100644
 --- a/crates/gpui_platform_windows/src/fast/mod.rs
 +++ b/crates/gpui_platform_windows/src/fast/mod.rs
 @@ -32,4 +32,5 @@ pub(crate) mod popup_exit;
@@ -132,7 +132,7 @@ index 788a47dd..3549c69d 100644
  pub(crate) mod winrt_factory;
 diff --git a/crates/gpui_platform_windows/src/fast/text_services/field.rs b/crates/gpui_platform_windows/src/fast/text_services/field.rs
 new file mode 100644
-index 00000000..5cc6bab3
+index 000000000..5cc6bab35
 --- /dev/null
 +++ b/crates/gpui_platform_windows/src/fast/text_services/field.rs
 @@ -0,0 +1,213 @@
@@ -351,7 +351,7 @@ index 00000000..5cc6bab3
 +}
 diff --git a/crates/gpui_platform_windows/src/fast/text_services/input_pane.rs b/crates/gpui_platform_windows/src/fast/text_services/input_pane.rs
 new file mode 100644
-index 00000000..eb49ba41
+index 000000000..eb49ba41c
 --- /dev/null
 +++ b/crates/gpui_platform_windows/src/fast/text_services/input_pane.rs
 @@ -0,0 +1,66 @@
@@ -423,7 +423,7 @@ index 00000000..eb49ba41
 +}
 diff --git a/crates/gpui_platform_windows/src/fast/text_services/input_scope.rs b/crates/gpui_platform_windows/src/fast/text_services/input_scope.rs
 new file mode 100644
-index 00000000..e0e2e638
+index 000000000..e0e2e6380
 --- /dev/null
 +++ b/crates/gpui_platform_windows/src/fast/text_services/input_scope.rs
 @@ -0,0 +1,67 @@
@@ -496,7 +496,7 @@ index 00000000..e0e2e638
 +}
 diff --git a/crates/gpui_platform_windows/src/fast/text_services/mod.rs b/crates/gpui_platform_windows/src/fast/text_services/mod.rs
 new file mode 100644
-index 00000000..401e7788
+index 000000000..401e7788a
 --- /dev/null
 +++ b/crates/gpui_platform_windows/src/fast/text_services/mod.rs
 @@ -0,0 +1,410 @@
@@ -912,7 +912,7 @@ index 00000000..401e7788
 +}
 diff --git a/crates/gpui_platform_windows/src/fast/text_services/store.rs b/crates/gpui_platform_windows/src/fast/text_services/store.rs
 new file mode 100644
-index 00000000..506913d3
+index 000000000..506913d36
 --- /dev/null
 +++ b/crates/gpui_platform_windows/src/fast/text_services/store.rs
 @@ -0,0 +1,856 @@
@@ -1774,7 +1774,7 @@ index 00000000..506913d3
 +}
 diff --git a/crates/gpui_platform_windows/src/fast/text_services/text.rs b/crates/gpui_platform_windows/src/fast/text_services/text.rs
 new file mode 100644
-index 00000000..d8faf39b
+index 000000000..d8faf39b8
 --- /dev/null
 +++ b/crates/gpui_platform_windows/src/fast/text_services/text.rs
 @@ -0,0 +1,95 @@
@@ -1874,7 +1874,7 @@ index 00000000..d8faf39b
 +    }
 +}
 diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
-index f5f463d7..39f0c2ed 100644
+index f5f463d7d..39f0c2ed8 100644
 --- a/crates/gpui_platform_windows/src/platform.rs
 +++ b/crates/gpui_platform_windows/src/platform.rs
 @@ -90,6 +90,7 @@ pub(crate) struct WindowsPlatformInner {
@@ -1902,7 +1902,7 @@ index f5f463d7..39f0c2ed 100644
                  OleUninitialize();
              }
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 7d07cf5a..5bc6213f 100644
+index 7d07cf5a7..5bc6213f7 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -73,6 +73,7 @@ pub(crate) struct WindowsWindowState {

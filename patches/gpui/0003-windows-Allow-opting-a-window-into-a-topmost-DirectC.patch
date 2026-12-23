@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 13:42:58 +0530
-Subject: [PATCH 03/59] windows: Allow opting a window into a topmost
+Subject: [PATCH 03/62] windows: Allow opting a window into a topmost
  DirectComposition target
 
 DirectComposition::new previously hardcoded topmost = false when calling CreateTargetForHwnd, placing GPUI's swap chain behind any child HWND hosted inside the same window.
@@ -17,7 +17,7 @@ Add an opt-in topmost_direct_composition flag on WindowOptions (defaulting to fa
  6 files changed, 33 insertions(+), 5 deletions(-)
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 129d58e6..d4233a8c 100644
+index 129d58e6a..d4233a8ca 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -2848,6 +2848,13 @@ pub struct WindowOptions {
@@ -53,7 +53,7 @@ index 129d58e6..d4233a8c 100644
      }
  }
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4f84b560..ce4bb3cf 100644
+index 4f84b5602..ce4bb3cfa 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -2015,6 +2015,8 @@ impl Window {
@@ -75,7 +75,7 @@ index 4f84b560..ce4bb3cf 100644
          )?;
  
 diff --git a/crates/gpui_platform_windows/src/graphics.rs b/crates/gpui_platform_windows/src/graphics.rs
-index de89a984..7b15e8de 100644
+index de89a9846..7b15e8def 100644
 --- a/crates/gpui_platform_windows/src/graphics.rs
 +++ b/crates/gpui_platform_windows/src/graphics.rs
 @@ -37,6 +37,7 @@ mod unavailable {
@@ -87,7 +87,7 @@ index de89a984..7b15e8de 100644
              match *self {}
          }
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 1a10770d..2755093c 100644
+index 1a10770de..2755093c6 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -130,6 +130,7 @@ impl WindowsWindowState {
@@ -133,7 +133,7 @@ index 1a10770d..2755093c 100644
              parent_hwnd,
              anchored_popup,
 diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
-index 82a048d7..96e5ed1a 100644
+index 82a048d7e..96e5ed1ac 100644
 --- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 +++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 @@ -76,6 +76,7 @@ enum RenderTargetKind {
@@ -200,7 +200,7 @@ index 82a048d7..96e5ed1a 100644
          .set_swap_chain(swap_chain)
          .context("Setting swap chain for DirectComposition")?;
 diff --git a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
-index 1fdf7cb1..ca62887a 100644
+index 1fdf7cb19..ca62887a5 100644
 --- a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
 +++ b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
 @@ -58,11 +58,13 @@ impl D3D11Session {

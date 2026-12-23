@@ -23,6 +23,7 @@ use kr_ui::{
     tokens::{multi_page::dialog, search::OVERLAY, tabs::SPLIT_VIEW},
 };
 
+use crate::chrome::hidden_popups;
 use crate::{
     ShellHost, ShellSession,
     chrome::{
@@ -157,7 +158,12 @@ impl Split {
     pub(super) fn retire(&mut self, window: &Window, cx: &mut Context<PageView>) -> bool {
         let theme = self.theme(cx).clone();
         self.presence.as_mut().is_some_and(|presence| {
-            presence.leave(window, &theme, |window, _| window.hide_anchored_popup(), cx)
+            presence.leave(
+                window,
+                &theme,
+                |window, cx| hidden_popups::hide(window, cx),
+                cx,
+            )
         })
     }
 

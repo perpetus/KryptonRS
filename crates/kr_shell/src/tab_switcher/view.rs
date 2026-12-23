@@ -28,7 +28,6 @@ use crate::{
     Browser, ShellSession,
     chrome::{
         content_fade::ContentFade,
-        image_cache::StoreImageCache,
         popup_backdrop::{
             PopupBackdropHandle, PopupBackdropRectPx, PopupBackdropSpec, attach_popup_backdrop,
         },
@@ -73,7 +72,6 @@ pub(super) struct TabSwitcherView {
     session: WeakEntity<ShellSession>,
     _browser: Rc<dyn Browser>,
     focus: FocusHandle,
-    image_cache: StoreImageCache,
     backdrop: Option<Box<dyn PopupBackdropHandle>>,
     page_rect: Rect,
     metrics: TabSwitcherMetrics,
@@ -110,7 +108,6 @@ impl TabSwitcherView {
             session,
             _browser: browser,
             focus,
-            image_cache: StoreImageCache::default(),
             backdrop,
             page_rect,
             metrics,
@@ -134,7 +131,6 @@ impl TabSwitcherView {
     pub(super) fn prepare_hidden(&mut self, window: &Window) {
         self.entry.stop(window);
         self.cards.clear();
-        self.image_cache.clear();
     }
 
     pub(super) fn sync_from_session(
@@ -159,7 +155,6 @@ impl TabSwitcherView {
         };
         let guard = session_entity.read(cx);
         let store = guard.store();
-        self.image_cache.reconcile(store.images());
         let page = present_tab_switcher(
             store.tab_switcher(),
             store.tabs(),
@@ -218,12 +213,8 @@ impl TabSwitcherView {
                 id: item.tab,
                 index: page.first + slot,
                 title: SharedString::from(item.title.to_owned()),
-                favicon: item
-                    .favicon
-                    .and_then(|id| self.image_cache.resolve(id, store.images())),
-                thumbnail: item
-                    .thumbnail
-                    .and_then(|id| self.image_cache.resolve(id, store.images())),
+                favicon: item.favicon.and_then(|id| guard.resolve_image(id)),
+                thumbnail: item.thumbnail.and_then(|id| guard.resolve_image(id)),
                 sleeping: item.sleeping,
                 selected,
                 selection,

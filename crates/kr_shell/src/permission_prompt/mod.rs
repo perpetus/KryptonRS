@@ -21,6 +21,7 @@ use kr_core::{
 };
 use kr_ui::tokens::{menus::MENU, settings::BROWSER_TOOLS};
 
+use crate::chrome::hidden_popups;
 use crate::{Browser, DirtySignal, ShellHost, ShellSession};
 
 use self::view::PermissionPromptView;
@@ -87,7 +88,7 @@ impl PermissionPromptHost {
         let host = Rc::clone(&self.host);
         let updated = popup.update(cx, |view, window, cx| {
             view.prepare_hidden(window, cx);
-            window.hide_anchored_popup();
+            hidden_popups::hide(window, cx);
             host.popup_visibility_changed(window, false);
             view.play_exit(window, cx);
         });
@@ -228,7 +229,7 @@ impl PermissionPromptHost {
                 if entering {
                     view.prepare_shown(window, cx);
                 }
-                window.show_anchored_popup(&popup_options, window_size, true);
+                hidden_popups::show(window, &popup_options, window_size, true, cx);
                 host.popup_visibility_changed(window, true);
             });
             if shown.is_ok() {

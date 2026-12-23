@@ -268,12 +268,24 @@ impl SurfaceWindow {
         let serial_slot = Rc::clone(&self.show_serial);
         let snap = Rc::clone(mount.snapshot);
         let input_for_hide = Rc::clone(mount.input);
+        let owner = Rc::downgrade(mount.owner);
         move |window, cx| {
             if raised {
                 match window.entity(cx) {
                     Ok(root) => {
-                        let sub = cx.subscribe(&root, move |_, event: &ChromeRootEvent, _| {
-                            let ChromeRootEvent::RevealSettled { visible } = *event;
+                        let sub = cx.subscribe(&root, move |_, event: &ChromeRootEvent, cx| {
+                            let visible = match *event {
+                                ChromeRootEvent::RevealSettled { visible } => visible,
+                                ChromeRootEvent::LibraryIdle => {
+                                    let owner = Weak::clone(&owner);
+                                    cx.defer(move |cx| {
+                                        if let Some(surfaces) = owner.upgrade() {
+                                            surfaces.close_unused_library(cx);
+                                        }
+                                    });
+                                    return;
+                                }
+                            };
                             if visible {
                                 // The caption buttons wait for the strip's
                                 // slide (`shell_view.cpp:4048-4061`).
@@ -586,6 +598,14 @@ impl SteadySurfaces {
         if opened.is_some() {
             let layout = SurfacePlacement::from_snapshot(&self.snapshot.borrow());
             self.place(layout, None);
+        }
+    }
+
+    /// Closes the Library's window, unless the panel is in use again. The next
+    /// opening creates it anew.
+    fn close_unused_library(&self, cx: &mut App) {
+        if !self.library.desired_visible.get() && !self.library.placed.get().visible {
+            self.library.close(cx);
         }
     }
 

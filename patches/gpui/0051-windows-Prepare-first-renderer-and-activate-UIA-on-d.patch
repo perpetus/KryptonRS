@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 16:32:04 +0530
-Subject: [PATCH 51/59] windows: Prepare first renderer and activate UIA on
+Subject: [PATCH 51/62] windows: Prepare first renderer and activate UIA on
  demand
 
 ---
@@ -13,7 +13,7 @@ Subject: [PATCH 51/59] windows: Prepare first renderer and activate UIA on
  5 files changed, 85 insertions(+), 23 deletions(-)
 
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index 381d2c7b..c00b19b1 100644
+index 381d2c7bd..c00b19b13 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
 @@ -1013,6 +1013,16 @@ impl WindowsWindowInner {
@@ -34,7 +34,7 @@ index 381d2c7b..c00b19b1 100644
              let mut a11y = self.state.a11y.borrow_mut();
              let a11y = a11y.as_mut()?;
 diff --git a/crates/gpui_platform_windows/src/fast/attached_graphics.rs b/crates/gpui_platform_windows/src/fast/attached_graphics.rs
-index 4e1d349d..9393569b 100644
+index 4e1d349d2..9393569b5 100644
 --- a/crates/gpui_platform_windows/src/fast/attached_graphics.rs
 +++ b/crates/gpui_platform_windows/src/fast/attached_graphics.rs
 @@ -31,7 +31,15 @@ impl AttachedGraphicsWarmup {
@@ -55,7 +55,7 @@ index 4e1d349d..9393569b 100644
                  };
                  if let Ok(reply) = receive.recv_timeout(Duration::from_secs(15)) {
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 847863bf..7d07cf5a 100644
+index 847863bf5..7d07cf5a7 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -99,6 +99,7 @@ pub(crate) struct WindowsWindowState {
@@ -134,7 +134,7 @@ index 847863bf..7d07cf5a 100644
      callback: Box<dyn Fn() -> Option<accesskit::TreeUpdate> + Send + 'static>,
  }
 diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
-index ad04af1f..aaa4aab3 100644
+index ad04af1f0..aaa4aab38 100644
 --- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 +++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 @@ -229,6 +229,7 @@ impl D3D11Renderer {
@@ -201,7 +201,7 @@ index ad04af1f..aaa4aab3 100644
          // The build script emits empty placeholders when it cannot run fxc.exe.
          anyhow::ensure!(
 diff --git a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
-index ca62887a..a131a720 100644
+index ca62887a5..a131a7201 100644
 --- a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
 +++ b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
 @@ -8,7 +8,7 @@ pub mod fast;

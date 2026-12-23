@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 07:24:39 +0530
-Subject: [PATCH 45/59] gpui: Report optional frame phase timings
+Subject: [PATCH 45/62] gpui: Report optional frame phase timings
 
 ---
  crates/gpui/src/fast/stats.rs |  4 +++
@@ -9,7 +9,7 @@ Subject: [PATCH 45/59] gpui: Report optional frame phase timings
  2 files changed, 49 insertions(+), 3 deletions(-)
 
 diff --git a/crates/gpui/src/fast/stats.rs b/crates/gpui/src/fast/stats.rs
-index 7c134f5c..fddc2d59 100644
+index 7c134f5c0..fddc2d59b 100644
 --- a/crates/gpui/src/fast/stats.rs
 +++ b/crates/gpui/src/fast/stats.rs
 @@ -104,6 +104,10 @@ pub(crate) struct FramePhaseTimes {
@@ -24,7 +24,7 @@ index 7c134f5c..fddc2d59 100644
      pub(crate) fn begin(&mut self) {
          self.phase_started_at = Some(gpui_scheduler::Instant::now());
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 31cbd4f3..8dc61bb1 100644
+index 31cbd4f34..8dc61bb17 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -1554,7 +1554,22 @@ impl WindowGlyphCache {

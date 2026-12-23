@@ -23,6 +23,7 @@ use kr_core::{
 use kr_ui::ActiveTheme as _;
 use kr_ui::tokens::chrome::NOTIFICATION;
 
+use crate::chrome::hidden_popups;
 use crate::{DirtySignal, ShellHost, ShellSession};
 
 use self::view::NotificationView;
@@ -94,7 +95,7 @@ impl NotificationHost {
         });
         let updated = popup.update(cx, |view, window, cx| {
             view.stop_animation(cx);
-            window.hide_anchored_popup();
+            hidden_popups::hide(window, cx);
             if let Some(rtl) = direction {
                 crate::chrome::anchored_exit::play(
                     window,
@@ -276,7 +277,7 @@ impl NotificationHost {
                     toast.copied,
                     cx,
                 );
-                window.show_anchored_popup(&popup_options, window_size, false);
+                hidden_popups::show(window, &popup_options, window_size, false, cx);
             });
             if shown.is_ok() {
                 self.visible = true;

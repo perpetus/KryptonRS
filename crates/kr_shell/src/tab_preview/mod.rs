@@ -36,6 +36,7 @@ use kr_core::{
 };
 use kr_ui::tokens::tabs::TAB_HOVER;
 
+use crate::chrome::hidden_popups;
 use crate::{Browser, DirtySignal, ShellHost, ShellSession};
 
 use self::view::TabPreviewView;
@@ -317,7 +318,7 @@ impl TabPreviewHost {
         self.visible = false;
         let updated = popup.update(cx, |view, window, cx| {
             view.clear(cx);
-            window.hide_anchored_popup();
+            hidden_popups::hide(window, cx);
             view.play_exit(window, cx);
         });
         if updated.is_err() {
@@ -483,7 +484,7 @@ impl TabPreviewHost {
         if let Some(popup) = self.popup {
             let shown = popup.update(cx, |view, window, cx| {
                 view.sync_from_session(card_width, thumb_height, cx);
-                window.show_anchored_popup(&popup_options, window_size, false);
+                hidden_popups::show(window, &popup_options, window_size, false, cx);
             });
             if shown.is_ok() {
                 self.visible = true;

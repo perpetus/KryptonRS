@@ -1,14 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 07:17:00 +0530
-Subject: [PATCH 44/59] d3d11: Reuse clip geometry textures by nesting depth
+Subject: [PATCH 44/62] d3d11: Reuse clip geometry textures by nesting depth
 
 ---
  .../src/fast/rounded_clip.rs                  | 76 +++++++++++++++----
  1 file changed, 61 insertions(+), 15 deletions(-)
 
 diff --git a/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs b/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
-index 86afd189..e0659e1f 100644
+index 86afd189c..e0659e1f1 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
 @@ -1,4 +1,4 @@

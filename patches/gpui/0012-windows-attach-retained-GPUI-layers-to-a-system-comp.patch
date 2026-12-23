@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 17:06:20 +0530
-Subject: [PATCH 12/59] windows: attach retained GPUI layers to a system
+Subject: [PATCH 12/62] windows: attach retained GPUI layers to a system
  compositor target
 
 Keep the existing swap chains and composition surface order, and expose updates that do not redraw the GPUI scene. Preserve the legacy presentation path when system composition is unavailable.
@@ -21,7 +21,7 @@ Keep the existing swap chains and composition surface order, and expose updates 
  create mode 100644 crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 
 diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
-index 0aab8f32..dc375887 100644
+index 0aab8f325..dc375887b 100644
 --- a/crates/gpui/src/fast/composition.rs
 +++ b/crates/gpui/src/fast/composition.rs
 @@ -765,6 +765,7 @@ pub(crate) struct WindowCompositionState {
@@ -127,7 +127,7 @@ index 0aab8f32..dc375887 100644
      let scene_len = window.next_frame.scene.len();
      window
 diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
-index 68bed09e..812d5ec1 100644
+index 68bed09eb..812d5ec11 100644
 --- a/crates/gpui/src/gpui.rs
 +++ b/crates/gpui/src/gpui.rs
 @@ -127,8 +127,8 @@ pub use fast::app_borrow::app_is_borrowed;
@@ -142,7 +142,7 @@ index 68bed09e..812d5ec1 100644
  pub use fast::dynamic_textures::{
      DynamicTexture, DynamicTextureId, DynamicTexturePlatform, set_dynamic_texture_platform,
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 76a04642..84029ca2 100644
+index 76a046429..84029ca21 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1338,6 +1338,19 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -166,7 +166,7 @@ index 76a04642..84029ca2 100644
          &self,
      ) -> Result<Rc<dyn crate::fast::composition::PlatformSurfaceAttachment>> {
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index e80cfd70..e9445e1b 100644
+index e80cfd70d..e9445e1bf 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -1593,6 +1593,7 @@ pub struct Window {
@@ -194,7 +194,7 @@ index e80cfd70..e9445e1b 100644
          // first-invalidation timestamp can't be attributed to this one.
          #[cfg(feature = "profiler")]
 diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
-index 3a612b01..2d5019cb 100644
+index 3a612b01f..2d5019cb6 100644
 --- a/crates/gpui_platform_windows/src/fast/composition.rs
 +++ b/crates/gpui_platform_windows/src/fast/composition.rs
 @@ -1,12 +1,39 @@
@@ -273,7 +273,7 @@ index 3a612b01..2d5019cb 100644
  pub(crate) fn create_native_surface(
      window: &WindowsWindow,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 5b7cd1c0..224a8d09 100644
+index 5b7cd1c06..224a8d09f 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -320,6 +320,10 @@ impl WindowsWindowInner {
@@ -311,7 +311,7 @@ index 5b7cd1c0..224a8d09 100644
          crate::fast::composition::create_native_surface(self)
      }
 diff --git a/crates/gpui_renderer_d3d11/Cargo.toml b/crates/gpui_renderer_d3d11/Cargo.toml
-index 730e2f1e..611a2882 100644
+index 730e2f1e7..611a28823 100644
 --- a/crates/gpui_renderer_d3d11/Cargo.toml
 +++ b/crates/gpui_renderer_d3d11/Cargo.toml
 @@ -31,11 +31,15 @@ itertools.workspace = true
@@ -331,7 +331,7 @@ index 730e2f1e..611a2882 100644
  
  [target.'cfg(target_os = "windows")'.build-dependencies]
 diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
-index 96e5ed1a..427beb4b 100644
+index 96e5ed1ac..427beb4b5 100644
 --- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 +++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 @@ -104,6 +104,9 @@ pub struct D3D11Renderer {
@@ -485,7 +485,7 @@ index 96e5ed1a..427beb4b 100644
      /// primitive batch of `scene` into it, without presenting. Shared by
      /// [`draw`](Self::draw) (which then presents) and
 diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
-index 9eafb521..2f834d60 100644
+index 9eafb521b..2f834d607 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
 @@ -109,6 +109,32 @@ pub fn enable_window_composition(renderer: &DirectXRenderer) -> Result<()> {
@@ -619,7 +619,7 @@ index 9eafb521..2f834d60 100644
      fn new(composition: &DirectComposition) -> Result<Self> {
          Ok(Self {
 diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-index 55b94c50..1631defd 100644
+index 55b94c500..1631defd1 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
 @@ -19,6 +19,7 @@ pub(crate) mod opaque_tiles;
@@ -641,7 +641,7 @@ index 55b94c50..1631defd 100644
  /// The present trace `gpui_windows`' native tests install; `None` outside of them.
 diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 new file mode 100644
-index 00000000..561ef3f1
+index 000000000..561ef3f1d
 --- /dev/null
 +++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 @@ -0,0 +1,194 @@

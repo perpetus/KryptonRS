@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 20:09:52 +0530
-Subject: [PATCH 30/59] windows: lend the system compositor visual as a COM
+Subject: [PATCH 30/62] windows: lend the system compositor visual as a COM
  handle
 
 ---
@@ -12,7 +12,7 @@ Subject: [PATCH 30/59] windows: lend the system compositor visual as a COM
  4 files changed, 47 insertions(+), 1 deletion(-)
 
 diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
-index d5d24f09..ab07899c 100644
+index d5d24f09e..ab07899cf 100644
 --- a/crates/gpui/src/fast/composition.rs
 +++ b/crates/gpui/src/fast/composition.rs
 @@ -1427,6 +1427,23 @@ impl WindowComposition<'_> {
@@ -40,7 +40,7 @@ index d5d24f09..ab07899c 100644
      ///
      /// Call outside prepaint and paint. The glyph surface supplies the
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index ed536607..3386d9d3 100644
+index ed536607d..3386d9d3f 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1374,6 +1374,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -59,7 +59,7 @@ index ed536607..3386d9d3 100644
          None
      }
 diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
-index bc932449..bb0bdd82 100644
+index bc932449c..bb0bdd820 100644
 --- a/crates/gpui_platform_windows/src/fast/composition.rs
 +++ b/crates/gpui_platform_windows/src/fast/composition.rs
 @@ -7,7 +7,7 @@ use anyhow::Result;
@@ -92,7 +92,7 @@ index bc932449..bb0bdd82 100644
      window: &WindowsWindow,
      surface: gpui::CompositionSurfaceId,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 6bedc44a..bb51de7b 100644
+index 6bedc44a3..bb51de7b0 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -1407,6 +1407,14 @@ impl PlatformWindow for WindowsWindow {

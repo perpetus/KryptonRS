@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 15:45:55 +0530
-Subject: [PATCH 27/59] Move retained compositor surfaces without submitting a
+Subject: [PATCH 27/62] Move retained compositor surfaces without submitting a
  scene
 
 ---
@@ -11,7 +11,7 @@ Subject: [PATCH 27/59] Move retained compositor surfaces without submitting a
  3 files changed, 38 insertions(+), 10 deletions(-)
 
 diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
-index 577f7872..d5d24f09 100644
+index 577f78720..d5d24f09e 100644
 --- a/crates/gpui/src/fast/composition.rs
 +++ b/crates/gpui/src/fast/composition.rs
 @@ -972,6 +972,20 @@ impl WindowComposition<'_> {
@@ -36,7 +36,7 @@ index 577f7872..d5d24f09 100644
      pub fn stop_compositor_motion(&self, surface: CompositionSurfaceId) -> Result<()> {
          self.platform_window
 diff --git a/crates/gpui/src/fast/keyframe_motion.rs b/crates/gpui/src/fast/keyframe_motion.rs
-index 0a65b0ae..60bf7d25 100644
+index 0a65b0aed..60bf7d254 100644
 --- a/crates/gpui/src/fast/keyframe_motion.rs
 +++ b/crates/gpui/src/fast/keyframe_motion.rs
 @@ -39,6 +39,8 @@ pub enum PlatformMotion<'a> {
@@ -49,7 +49,7 @@ index 0a65b0ae..60bf7d25 100644
      Stop,
  }
 diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
-index 739b2a84..560b0be4 100644
+index 739b2a845..560b0be43 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 @@ -168,16 +168,28 @@ impl SystemComposition {

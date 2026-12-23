@@ -27,6 +27,7 @@ use kr_core::{
 };
 use kr_ui::tokens::{inbox::INBOX_PANEL, menus::MENU};
 
+use crate::chrome::hidden_popups;
 use crate::{Browser, DirtySignal, ShellHost, ShellSession};
 
 use self::view::{InboxView, PanelFrame};
@@ -245,7 +246,7 @@ impl InboxHost {
             .upgrade()
             .is_some_and(|session| session.read(cx).presented());
         let hidden = popup.update(cx, |view, window, cx| {
-            window.hide_anchored_popup();
+            hidden_popups::hide(window, cx);
             if presented {
                 view.play_exit(window, cx);
             }
@@ -382,7 +383,7 @@ impl InboxHost {
                 if entering {
                     view.prepare_shown(window, cx);
                 }
-                window.show_anchored_popup(&placement, window_size, false);
+                hidden_popups::show(window, &placement, window_size, false, cx);
             });
             if shown.is_ok() {
                 self.visible = true;

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 19:03:58 +0530
-Subject: [PATCH 06/59] windows: attach GPUI to a host-owned STA message loop
+Subject: [PATCH 06/62] windows: attach GPUI to a host-owned STA message loop
 
 ---
  crates/gpui_platform/src/gpui_platform.rs     |  8 +++
@@ -14,7 +14,7 @@ Subject: [PATCH 06/59] windows: attach GPUI to a host-owned STA message loop
  create mode 100644 crates/gpui_platform_windows/src/fast/attached.rs
 
 diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
-index 02076a04..8057578f 100644
+index 02076a041..8057578f2 100644
 --- a/crates/gpui_platform/src/gpui_platform.rs
 +++ b/crates/gpui_platform/src/gpui_platform.rs
 @@ -19,6 +19,14 @@ pub fn application() -> gpui::Application {
@@ -33,7 +33,7 @@ index 02076a04..8057578f 100644
      gpui::Application::with_platform(current_platform(true))
  }
 diff --git a/crates/gpui_platform_windows/src/fast/app_borrow.rs b/crates/gpui_platform_windows/src/fast/app_borrow.rs
-index 5fca1f8c..83811bd5 100644
+index 5fca1f8cf..83811bd5b 100644
 --- a/crates/gpui_platform_windows/src/fast/app_borrow.rs
 +++ b/crates/gpui_platform_windows/src/fast/app_borrow.rs
 @@ -156,6 +156,16 @@ pub(crate) fn handle_timer(
@@ -55,7 +55,7 @@ index 5fca1f8c..83811bd5 100644
      let platform_window = platform.dispatcher.platform_window_handle.as_raw();
 diff --git a/crates/gpui_platform_windows/src/fast/attached.rs b/crates/gpui_platform_windows/src/fast/attached.rs
 new file mode 100644
-index 00000000..2e0d1be0
+index 000000000..2e0d1be05
 --- /dev/null
 +++ b/crates/gpui_platform_windows/src/fast/attached.rs
 @@ -0,0 +1,39 @@
@@ -99,7 +99,7 @@ index 00000000..2e0d1be0
 +    Ok(())
 +}
 diff --git a/crates/gpui_platform_windows/src/fast/frame_schedule.rs b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
-index edd38991..cc8a3ebf 100644
+index edd38991e..cc8a3ebf4 100644
 --- a/crates/gpui_platform_windows/src/fast/frame_schedule.rs
 +++ b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
 @@ -212,11 +212,9 @@ impl Worker {
@@ -117,7 +117,7 @@ index edd38991..cc8a3ebf 100644
          self.wake.wait_for_work(stopped, timeout)
      }
 diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
-index 0719a0dc..fb0c3733 100644
+index 0719a0dc1..fb0c37334 100644
 --- a/crates/gpui_platform_windows/src/fast/mod.rs
 +++ b/crates/gpui_platform_windows/src/fast/mod.rs
 @@ -8,6 +8,7 @@
@@ -129,7 +129,7 @@ index 0719a0dc..fb0c3733 100644
  pub(crate) mod caption_buttons;
  pub(crate) mod class_names;
 diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
-index 8fc11371..23978d6c 100644
+index 8fc11371a..23978d6c4 100644
 --- a/crates/gpui_platform_windows/src/platform.rs
 +++ b/crates/gpui_platform_windows/src/platform.rs
 @@ -65,6 +65,7 @@ pub struct WindowsPlatform {

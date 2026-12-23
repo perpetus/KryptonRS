@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 21:04:39 +0530
-Subject: [PATCH 31/59] windows: expose the anchor relative to the placed popup
+Subject: [PATCH 31/62] windows: expose the anchor relative to the placed popup
 
 ---
  crates/gpui/src/platform.rs                   |  4 ++++
@@ -11,7 +11,7 @@ Subject: [PATCH 31/59] windows: expose the anchor relative to the placed popup
  4 files changed, 36 insertions(+), 2 deletions(-)
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 3386d9d3..33f6af7b 100644
+index 3386d9d3f..33f6af7b1 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1424,6 +1424,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -26,7 +26,7 @@ index 3386d9d3..33f6af7b 100644
          &self,
          _options: &popup::PopupOptions,
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 9347e06d..96d3f1f5 100644
+index 9347e06d1..96d3f1f5b 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -3716,6 +3716,12 @@ impl Window {
@@ -43,7 +43,7 @@ index 9347e06d..96d3f1f5 100644
      pub fn show_anchored_popup(
          &mut self,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index bb51de7b..272fa077 100644
+index bb51de7b0..272fa0778 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -774,6 +774,7 @@ impl WindowsWindow {
@@ -109,7 +109,7 @@ index bb51de7b..272fa077 100644
  }
  
 diff --git a/crates/gpui_platform_windows/src/window/anchored_popup.rs b/crates/gpui_platform_windows/src/window/anchored_popup.rs
-index 22a96e9b..aafa73e9 100644
+index 22a96e9b3..aafa73e9f 100644
 --- a/crates/gpui_platform_windows/src/window/anchored_popup.rs
 +++ b/crates/gpui_platform_windows/src/window/anchored_popup.rs
 @@ -1,7 +1,7 @@

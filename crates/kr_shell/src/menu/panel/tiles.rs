@@ -90,7 +90,7 @@ pub(super) fn render_tiles(
     Some(rows.into_any_element())
 }
 
-fn build_tile_icon(child: &MenuItem, ctx: &mut PanelContext<'_>) -> Option<AnyElement> {
+fn build_tile_icon(child: &MenuItem, ctx: &PanelContext<'_>) -> Option<AnyElement> {
     let theme = ctx.theme;
     let ink = if child.enabled {
         theme.palette.text
@@ -100,7 +100,7 @@ fn build_tile_icon(child: &MenuItem, ctx: &mut PanelContext<'_>) -> Option<AnyEl
     let icon_visual: Option<AnyElement> = if child.glyph.is_empty() {
         let content = child
             .icon
-            .and_then(|id| ctx.image_cache.resolve(id, ctx.image_store))
+            .and_then(|id| ctx.images.resolve_image(id))
             .map_or_else(
                 || {
                     IconView::new(IconRole::PlugPuzzle)
@@ -129,15 +129,8 @@ fn build_tile_icon(child: &MenuItem, ctx: &mut PanelContext<'_>) -> Option<AnyEl
 
     // Wrap tile icon + top-right notification badge (`app_menu.cpp:822-847`).
     let base_icon = icon_visual.unwrap_or_else(|| {
-        super::resolve_item_icon(
-            child,
-            SITE_DATA_MENU.icon_size,
-            ink,
-            ctx.image_store,
-            ctx.image_cache,
-            theme,
-        )
-        .unwrap_or_else(|| div().into_any_element())
+        super::resolve_item_icon(child, SITE_DATA_MENU.icon_size, ink, ctx.images, theme)
+            .unwrap_or_else(|| div().into_any_element())
     });
     let high_contrast = theme.system.high_contrast;
     let badge_bg = if high_contrast {

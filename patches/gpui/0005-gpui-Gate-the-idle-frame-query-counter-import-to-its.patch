@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 18:10:40 +0530
-Subject: [PATCH 05/59] gpui: Gate the idle-frame query counter import to its
+Subject: [PATCH 05/62] gpui: Gate the idle-frame query counter import to its
  callers
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 05/59] gpui: Gate the idle-frame query counter import to its
  1 file changed, 1 insertion(+)
 
 diff --git a/crates/gpui/src/fast/misc/idle_frame_power.rs b/crates/gpui/src/fast/misc/idle_frame_power.rs
-index c6165d5d..b68bcf97 100644
+index c6165d5d5..b68bcf978 100644
 --- a/crates/gpui/src/fast/misc/idle_frame_power.rs
 +++ b/crates/gpui/src/fast/misc/idle_frame_power.rs
 @@ -4,6 +4,7 @@

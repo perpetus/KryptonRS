@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 15:45:55 +0530
-Subject: [PATCH 26/59] Share glyph coverage with fallback effects and preserve
+Subject: [PATCH 26/62] Share glyph coverage with fallback effects and preserve
  final shine sweeps
 
 ---
@@ -10,7 +10,7 @@ Subject: [PATCH 26/59] Share glyph coverage with fallback effects and preserve
  2 files changed, 46 insertions(+), 1 deletion(-)
 
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 4664b0bd..f4de794e 100644
+index 4664b0bd9..f4de794e0 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -5921,6 +5921,51 @@ impl Window {
@@ -66,7 +66,7 @@ index 4664b0bd..f4de794e 100644
      /// it once rather than for every glyph.
      pub(crate) fn glyph_paint_state(&self) -> GlyphPaintState {
 diff --git a/crates/gpui_renderer_d3d11/src/fast/text_shine.rs b/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
-index 1561a9bb..3bba3560 100644
+index 1561a9bb1..3bba3560a 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
 @@ -136,7 +136,7 @@ impl TextShine {

@@ -1,14 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 15:10:22 +0530
-Subject: [PATCH 25/59] Expose scoped opacity for custom painting
+Subject: [PATCH 25/62] Expose scoped opacity for custom painting
 
 ---
  crates/gpui/src/window.rs | 6 +++++-
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 158de970..4664b0bd 100644
+index 158de970d..4664b0bd9 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -5240,7 +5240,11 @@ impl Window {

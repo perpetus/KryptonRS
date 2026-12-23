@@ -26,6 +26,7 @@ use gpui::{
 };
 use kr_core::presentation::address::{CommandBarPlacement, present_command_bar};
 
+use crate::chrome::hidden_popups;
 use crate::{
     Browser, DirtySignal, ShellHost, ShellSession, TextInputSurface,
     address::effects::dispatch_address_effects,
@@ -120,7 +121,7 @@ impl CommandBarHost {
         let host = Rc::clone(&self.host);
         let updated = popup.update(cx, |view, window, cx| {
             view.prepare_hidden(window, cx);
-            window.hide_anchored_popup();
+            hidden_popups::hide(window, cx);
             if presented {
                 view.play_launcher_exit(window, cx);
             }
@@ -432,7 +433,7 @@ impl CommandBarHost {
                     window,
                     cx,
                 );
-                window.show_anchored_popup(&popup_options, window_size, !reposition);
+                hidden_popups::show(window, &popup_options, window_size, !reposition, cx);
                 if !reposition {
                     host.popup_visibility_changed(window, true);
                     view.prepare_launcher_exit(window, cx);

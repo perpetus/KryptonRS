@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 18:26:09 +0530
-Subject: [PATCH 38/59] Support taller bounded Gaussian blur groups at high DPI
+Subject: [PATCH 38/62] Support taller bounded Gaussian blur groups at high DPI
 
 ---
  crates/gpui_renderer_d3d11/src/fast/blur.rs   | 26 ++++++++++++-------
@@ -9,7 +9,7 @@ Subject: [PATCH 38/59] Support taller bounded Gaussian blur groups at high DPI
  2 files changed, 17 insertions(+), 11 deletions(-)
 
 diff --git a/crates/gpui_renderer_d3d11/src/fast/blur.rs b/crates/gpui_renderer_d3d11/src/fast/blur.rs
-index 32607ef6..567c1e64 100644
+index 32607ef66..567c1e64e 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/blur.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/blur.rs
 @@ -32,12 +32,13 @@ use crate::fast::{
@@ -55,7 +55,7 @@ index 32607ef6..567c1e64 100644
  
      fn viewport(self) -> D3D11_VIEWPORT {
 diff --git a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
-index 6c65239f..3245f62f 100644
+index 6c65239f9..3245f62f4 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
 @@ -131,7 +131,7 @@ cbuffer BlurParams : register(b3) {{

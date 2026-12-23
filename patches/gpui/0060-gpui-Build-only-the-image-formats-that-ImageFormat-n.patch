@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:40:41 +0530
+Subject: [PATCH 60/62] gpui: Build only the image formats that ImageFormat
+ names
+
+The image crate was built with seven more decoders and a thread pool for one of them. No part of GPUI can name those formats, so an app carried about half a megabyte of code, and 130 KB of private writable data, that nothing reaches. The list of file extensions the img element accepts now matches what it can decode.
+---
+ Cargo.toml                      | 7 -------
+ crates/gpui/src/elements/img.rs | 4 ++--
+ 2 files changed, 2 insertions(+), 9 deletions(-)
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 5fce2ab58..54a3a06a2 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -136,18 +136,11 @@ http-body = "1.0"
+ icu_segmenter = { version = "2.3.0", default-features = false, features = ["compiled_data"] }
+ image = { version = "0.25.1", default-features = false, features = [
+     "bmp",
+-    "dds",
+-    "exr",
+-    "ff",
+     "gif",
+-    "hdr",
+     "ico",
+     "jpeg",
+     "png",
+     "pnm",
+-    "qoi",
+-    "rayon",
+-    "tga",
+     "tiff",
+     "webp",
+ ] }
+diff --git a/crates/gpui/src/elements/img.rs b/crates/gpui/src/elements/img.rs
+index fc13a78a6..40c5686a3 100644
+--- a/crates/gpui/src/elements/img.rs
++++ b/crates/gpui/src/elements/img.rs
+@@ -223,8 +223,8 @@ impl Img {
+     pub fn extensions() -> &'static [&'static str] {
+         // This is the list in [image::ImageFormat::from_extension] + `svg`
+         &[
+-            "avif", "jpg", "jpeg", "png", "gif", "webp", "tif", "tiff", "tga", "dds", "bmp", "ico",
+-            "hdr", "exr", "pbm", "pam", "ppm", "pgm", "ff", "farbfeld", "qoi", "svg",
++            "avif", "jpg", "jpeg", "png", "gif", "webp", "tif", "tiff", "bmp", "ico", "pbm", "pam",
++            "ppm", "pgm", "svg",
+         ]
+     }
+ 

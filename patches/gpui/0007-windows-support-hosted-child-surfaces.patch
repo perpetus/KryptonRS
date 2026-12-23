@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 19:13:13 +0530
-Subject: [PATCH 07/59] windows: support hosted child surfaces
+Subject: [PATCH 07/62] windows: support hosted child surfaces
 
 ---
  crates/gpui/src/platform.rs                   |  9 ++
@@ -16,7 +16,7 @@ Subject: [PATCH 07/59] windows: support hosted child surfaces
  create mode 100644 crates/gpui_platform_windows/src/fast/hosted_child.rs
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index d4233a8c..a905b0ad 100644
+index d4233a8ca..a905b0ad5 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -2855,6 +2855,11 @@ pub struct WindowOptions {
@@ -50,7 +50,7 @@ index d4233a8c..a905b0ad 100644
      }
  }
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index ce4bb3cf..e7b7b247 100644
+index ce4bb3cfa..e7b7b2477 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -2017,6 +2017,8 @@ impl Window {
@@ -72,7 +72,7 @@ index ce4bb3cf..e7b7b247 100644
          )?;
  
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index 6c4d99a2..9963d3bd 100644
+index 6c4d99a2b..9963d3bde 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
 @@ -107,10 +107,11 @@ impl WindowsWindowInner {
@@ -111,7 +111,7 @@ index 6c4d99a2..9963d3bd 100644
          if self.state.is_fullscreen() {
 diff --git a/crates/gpui_platform_windows/src/fast/hosted_child.rs b/crates/gpui_platform_windows/src/fast/hosted_child.rs
 new file mode 100644
-index 00000000..565f76de
+index 000000000..565f76def
 --- /dev/null
 +++ b/crates/gpui_platform_windows/src/fast/hosted_child.rs
 @@ -0,0 +1,56 @@
@@ -172,7 +172,7 @@ index 00000000..565f76de
 +    }
 +}
 diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
-index fb0c3733..e233fdae 100644
+index fb0c37334..e233fdae8 100644
 --- a/crates/gpui_platform_windows/src/fast/mod.rs
 +++ b/crates/gpui_platform_windows/src/fast/mod.rs
 @@ -19,6 +19,7 @@ pub(crate) mod device_wake;
@@ -184,7 +184,7 @@ index fb0c3733..e233fdae 100644
  pub(crate) mod minimize_restore;
  #[cfg(test)]
 diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
-index 23978d6c..8fc191cd 100644
+index 23978d6c4..8fc191cd7 100644
 --- a/crates/gpui_platform_windows/src/platform.rs
 +++ b/crates/gpui_platform_windows/src/platform.rs
 @@ -81,7 +81,7 @@ pub struct WindowsPlatform {
@@ -197,7 +197,7 @@ index 23978d6c..8fc191cd 100644
      state: WindowsPlatformState,
      raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 2755093c..564348cf 100644
+index 2755093c6..564348cf5 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -123,6 +123,7 @@ pub(crate) struct WindowsWindowInner {
@@ -393,7 +393,7 @@ index 2755093c..564348cf 100644
          let this = self.inner.clone();
          self.inner
 diff --git a/crates/gpui_platform_windows/src/window/anchored_popup.rs b/crates/gpui_platform_windows/src/window/anchored_popup.rs
-index 708e7357..dd539a71 100644
+index 708e7357b..dd539a718 100644
 --- a/crates/gpui_platform_windows/src/window/anchored_popup.rs
 +++ b/crates/gpui_platform_windows/src/window/anchored_popup.rs
 @@ -76,7 +76,10 @@ impl PopupFocusTracker {

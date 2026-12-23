@@ -12,11 +12,6 @@ pub(crate) struct StoreImageCache {
 }
 
 impl StoreImageCache {
-    /// Drops all cached bitmaps when the owning popup closes.
-    pub(crate) fn clear(&mut self) {
-        self.entries.clear();
-    }
-
     /// Removes entries invalidated by [`ImageStore::dropped`] or no longer in `store`.
     pub(crate) fn reconcile(&mut self, store: &ImageStore) {
         for dropped_id in store.dropped() {

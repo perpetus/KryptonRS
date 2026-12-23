@@ -411,7 +411,6 @@ impl CommandBarView {
         if let Some(session_entity) = self.session.upgrade() {
             let guard = session_entity.read(cx);
             let bar = guard.store().command_bar();
-            self.suggestions.images.reconcile(guard.store().images());
             let count = bar.suggestions().len();
             let selected = bar.selected();
             let clipboard = self.clipboard_link.is_some() && bar.text.is_empty();
@@ -1220,9 +1219,7 @@ impl CommandBarView {
             hovered: self.suggestions.hovered_row == Some(index),
             request: if clipboard { None } else { bar.request_id() },
             generation: if clipboard { 0 } else { bar.generation },
-            bitmap: row
-                .icon
-                .and_then(|id| self.suggestions.images.resolve(id, store.images())),
+            bitmap: row.icon.and_then(|id| guard.resolve_image(id)),
             can_remove: !clipboard && self.browser.supports_suggestion_snapshots(),
             actionable: clipboard || !bar.suggestions().is_empty(),
             tooltip_host: guard.host(),

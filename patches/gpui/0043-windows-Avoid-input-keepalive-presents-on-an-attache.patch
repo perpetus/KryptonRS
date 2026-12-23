@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 07:16:23 +0530
-Subject: [PATCH 43/59] windows: Avoid input keepalive presents on an attached
+Subject: [PATCH 43/62] windows: Avoid input keepalive presents on an attached
  loop
 
 ---
@@ -11,7 +11,7 @@ Subject: [PATCH 43/59] windows: Avoid input keepalive presents on an attached
  3 files changed, 19 insertions(+), 5 deletions(-)
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index e26e8d71..24dfd2ca 100644
+index e26e8d71e..24dfd2ca3 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -356,6 +356,11 @@ pub trait Platform: 'static {
@@ -27,7 +27,7 @@ index e26e8d71..24dfd2ca 100644
      #[deprecated(note = "use foreground_executor().background_executor() instead")]
      fn background_executor(&self) -> BackgroundExecutor {
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 551083ae..31cbd4f3 100644
+index 551083ae5..31cbd4f34 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -1644,7 +1644,7 @@ pub struct Window {
@@ -74,7 +74,7 @@ index 551083ae..31cbd4f3 100644
          #[cfg(feature = "profiler")]
          self.window_profiler.end_input(caused_invalidation);
 diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
-index 8adbfd92..350727f1 100644
+index 8adbfd926..350727f16 100644
 --- a/crates/gpui_platform_windows/src/platform.rs
 +++ b/crates/gpui_platform_windows/src/platform.rs
 @@ -604,6 +604,10 @@ fn encode_restart_arguments(arguments: &[OsString]) -> OsString {

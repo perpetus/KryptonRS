@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 17:26:08 +0530
-Subject: [PATCH 15/59] windows: animate a retained glyph-masked text highlight
+Subject: [PATCH 15/62] windows: animate a retained glyph-masked text highlight
 
 Capture the glyph layer for the mask and run gradient motion on the compositor. Signal the last pass once without requesting animation frames from GPUI.
 ---
@@ -21,7 +21,7 @@ Capture the glyph layer for the mask and run gradient motion on the compositor. 
  create mode 100644 crates/gpui_renderer_d3d11/src/fast/text_shine.rs
 
 diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
-index dc375887..f857372e 100644
+index dc375887b..f857372e7 100644
 --- a/crates/gpui/src/fast/composition.rs
 +++ b/crates/gpui/src/fast/composition.rs
 @@ -1378,9 +1378,62 @@ impl WindowComposition<'_> {
@@ -89,7 +89,7 @@ index dc375887..f857372e 100644
  }
  
 diff --git a/crates/gpui/src/fast/mod.rs b/crates/gpui/src/fast/mod.rs
-index 7fa955f9..232b612d 100644
+index 7fa955f96..232b612d4 100644
 --- a/crates/gpui/src/fast/mod.rs
 +++ b/crates/gpui/src/fast/mod.rs
 @@ -52,6 +52,7 @@ pub(crate) mod scene;
@@ -102,7 +102,7 @@ index 7fa955f9..232b612d 100644
  pub(crate) mod truncation;
 diff --git a/crates/gpui/src/fast/text_shine.rs b/crates/gpui/src/fast/text_shine.rs
 new file mode 100644
-index 00000000..c50dadc1
+index 000000000..c50dadc12
 --- /dev/null
 +++ b/crates/gpui/src/fast/text_shine.rs
 @@ -0,0 +1,61 @@
@@ -168,7 +168,7 @@ index 00000000..c50dadc1
 +    Stop,
 +}
 diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
-index 812d5ec1..7a4250bd 100644
+index 812d5ec11..7a4250bdc 100644
 --- a/crates/gpui/src/gpui.rs
 +++ b/crates/gpui/src/gpui.rs
 @@ -139,6 +139,7 @@ pub use fast::layers::scene::{
@@ -180,7 +180,7 @@ index 812d5ec1..7a4250bd 100644
  pub use gestures::*;
  pub use global::*;
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 15b35be9..82ddf48c 100644
+index 15b35be95..82ddf48c2 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1362,6 +1362,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -198,7 +198,7 @@ index 15b35be9..82ddf48c 100644
          &self,
      ) -> Result<Rc<dyn crate::fast::composition::PlatformSurfaceAttachment>> {
 diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
-index 2d5019cb..cb8b4363 100644
+index 2d5019cb6..cb8b43631 100644
 --- a/crates/gpui_platform_windows/src/fast/composition.rs
 +++ b/crates/gpui_platform_windows/src/fast/composition.rs
 @@ -77,6 +77,21 @@ pub(crate) fn update_system_visual(
@@ -224,7 +224,7 @@ index 2d5019cb..cb8b4363 100644
      let renderer = window.state.renderer.try_borrow().ok()?;
      Some(gpui_renderer_d3d11::fast::composition::swap_chain_presents(
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 224a8d09..8043f3b7 100644
+index 224a8d09f..8043f3b70 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -1400,6 +1400,14 @@ impl PlatformWindow for WindowsWindow {
@@ -243,7 +243,7 @@ index 224a8d09..8043f3b7 100644
          crate::fast::composition::create_native_surface(self)
      }
 diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
-index 2f834d60..b5b20558 100644
+index 2f834d607..b5b20558c 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
 @@ -135,6 +135,24 @@ pub fn swap_chain_presents(renderer: &DirectXRenderer) -> u64 {
@@ -272,7 +272,7 @@ index 2f834d60..b5b20558 100644
  pub fn create_native_surface(
      renderer: &mut DirectXRenderer,
 diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-index 1631defd..0ada54b4 100644
+index 1631defd1..0ada54b45 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
 @@ -20,6 +20,7 @@ pub(crate) mod partial;
@@ -284,7 +284,7 @@ index 1631defd..0ada54b4 100644
  /// The D3D11 device of a session, for the window side's device-removal wake
  /// (`gpui_windows::fast::frame_schedule`).
 diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
-index 561ef3f1..959bd21f 100644
+index 561ef3f1d..959bd21f5 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 @@ -18,6 +18,8 @@ use windows::{
@@ -374,7 +374,7 @@ index 561ef3f1..959bd21f 100644
          Ok(layer)
 diff --git a/crates/gpui_renderer_d3d11/src/fast/text_shine.rs b/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
 new file mode 100644
-index 00000000..fc8d5821
+index 000000000..fc8d58213
 --- /dev/null
 +++ b/crates/gpui_renderer_d3d11/src/fast/text_shine.rs
 @@ -0,0 +1,306 @@

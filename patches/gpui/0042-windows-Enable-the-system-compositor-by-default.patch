@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 07:12:42 +0530
-Subject: [PATCH 42/59] windows: Enable the system compositor by default
+Subject: [PATCH 42/62] windows: Enable the system compositor by default
 
 ---
  crates/gpui/src/fast/composition.rs           | 11 +++++
@@ -11,7 +11,7 @@ Subject: [PATCH 42/59] windows: Enable the system compositor by default
  4 files changed, 40 insertions(+), 25 deletions(-)
 
 diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
-index 161808b8..ee2b9946 100644
+index 161808b8e..ee2b99464 100644
 --- a/crates/gpui/src/fast/composition.rs
 +++ b/crates/gpui/src/fast/composition.rs
 @@ -1300,6 +1300,17 @@ fn surface_handle(
@@ -33,7 +33,7 @@ index 161808b8..ee2b9946 100644
      /// Requests retained system compositor layers before the window's first draw.
      ///
 diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
-index b0c58d50..d6e3319b 100644
+index b0c58d500..d6e3319b6 100644
 --- a/crates/gpui/src/gpui.rs
 +++ b/crates/gpui/src/gpui.rs
 @@ -130,6 +130,7 @@ pub use fast::composition::{
@@ -45,7 +45,7 @@ index b0c58d50..d6e3319b 100644
  pub use fast::dynamic_textures::{
      DynamicTexture, DynamicTextureId, DynamicTexturePlatform, set_dynamic_texture_platform,
 diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
-index 49614eff..4601a3f1 100644
+index 49614eff3..4601a3f10 100644
 --- a/crates/gpui_platform_windows/src/fast/composition.rs
 +++ b/crates/gpui_platform_windows/src/fast/composition.rs
 @@ -1,7 +1,7 @@
@@ -120,7 +120,7 @@ index 49614eff..4601a3f1 100644
  
  pub(crate) fn update_system_visual(
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 1707e037..57b6dd02 100644
+index 1707e0370..57b6dd023 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -326,7 +326,7 @@ impl WindowsWindowInner {

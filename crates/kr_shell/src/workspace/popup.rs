@@ -29,6 +29,7 @@ use kr_ui::{
     ActiveTheme as _, PopupShadowCache, PopupShadowDepth, PopupShadowInsets, PopupShadowSpec,
 };
 
+use crate::chrome::hidden_popups;
 use crate::{
     ShellSession,
     chrome::{
@@ -740,7 +741,7 @@ impl FlyoutWindowController {
             }
             host.set_flyout_light_dismiss(window, None);
             if !leaving {
-                window.hide_anchored_popup();
+                hidden_popups::hide(window, cx);
             }
             host.popup_visibility_changed(window, false);
             if animated {
@@ -907,7 +908,7 @@ fn present_flyout(
             if state.serial.get() == request.serial {
                 state.shown.set(true);
                 state.pending.set(false);
-                window.show_anchored_popup(&request.placement, request.window_size(), true);
+                hidden_popups::show(window, &request.placement, request.window_size(), true, cx);
                 host.popup_visibility_changed(window, true);
                 if let Some(serial) = request.boost_serial {
                     log::info!(target: "krypton_ui::popup_lifecycle", "boost: serial {serial} submitted native show, popup generation {}", request.serial);

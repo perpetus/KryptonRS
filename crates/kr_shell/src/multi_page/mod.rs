@@ -20,6 +20,7 @@ use kr_core::{
 };
 use kr_ui::tokens::tabs::SPLIT_VIEW;
 
+use crate::chrome::hidden_popups;
 use crate::{DirtySignal, ShellHost, ShellSession, host::FlyoutLightDismiss};
 
 use self::{prompt::Prompt, split::Split};
@@ -318,7 +319,7 @@ fn hide(popup: &mut Popup, host: &dyn ShellHost, animate: bool, cx: &mut App) {
             }
             let retiring = animate && view.retire(window, cx);
             if !retiring {
-                window.hide_anchored_popup();
+                hidden_popups::hide(window, cx);
             }
             if shown.card.grabs() {
                 host.popup_visibility_changed(window, false);
@@ -355,7 +356,7 @@ fn show(
                 if !next.card.grabs() {
                     host.glance_prompt_visibility_changed(window, false);
                 }
-                window.hide_anchored_popup();
+                hidden_popups::hide(window, cx);
                 return None;
             };
             let extent = extent(frame);
@@ -365,7 +366,7 @@ fn show(
                 if !next.card.grabs() {
                     host.configure_notification_popup(window, true);
                 }
-                window.show_anchored_popup(&options, extent, entering && next.card.grabs());
+                hidden_popups::show(window, &options, extent, entering && next.card.grabs(), cx);
             }
             if next.card.grabs() && entering {
                 host.popup_visibility_changed(window, true);

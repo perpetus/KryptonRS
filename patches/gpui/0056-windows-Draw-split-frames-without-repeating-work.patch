@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 17:05:00 +0530
-Subject: [PATCH 56/59] windows: Draw split frames without repeating work
+Subject: [PATCH 56/62] windows: Draw split frames without repeating work
 
 A window split across composition surfaces drew each of them from scratch.
 The first surface without blur released the blur textures, so the next one
@@ -17,7 +17,7 @@ that is empty and already shows nothing.
  4 files changed, 91 insertions(+), 9 deletions(-)
 
 diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
-index e6984a71..faaf596d 100644
+index e6984a713..faaf596d2 100644
 --- a/crates/gpui/src/fast/composition.rs
 +++ b/crates/gpui/src/fast/composition.rs
 @@ -408,11 +408,19 @@ impl<'a> ComposedScene<'a> {
@@ -42,7 +42,7 @@ index e6984a71..faaf596d 100644
  }
  
 diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
-index aaa4aab3..9b6a3f23 100644
+index aaa4aab38..9b6a3f237 100644
 --- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 +++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
 @@ -424,6 +424,7 @@ impl D3D11Renderer {
@@ -54,7 +54,7 @@ index aaa4aab3..9b6a3f23 100644
          if result.is_ok() {
              self.swap_chain_presents = self.swap_chain_presents.wrapping_add(1);
 diff --git a/crates/gpui_renderer_d3d11/src/fast/blur.rs b/crates/gpui_renderer_d3d11/src/fast/blur.rs
-index 18a516ba..19f1ef64 100644
+index 18a516ba1..19f1ef64a 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/blur.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/blur.rs
 @@ -53,15 +53,30 @@ pub(crate) struct Blur {
@@ -90,7 +90,7 @@ index 18a516ba..19f1ef64 100644
          if self.device.as_ref() != Some(device) {
              *self = Self {
 diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
-index cf08ffc9..32c5bf19 100644
+index cf08ffc9e..32c5bf190 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
 @@ -26,7 +26,7 @@ use std::{

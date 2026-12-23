@@ -21,7 +21,6 @@ use kr_core::{
         icons::folder_menu_icon,
         page_commands::page_menu_commands,
     },
-    state::image_store::ImageStore,
 };
 use kr_i18n::t;
 use kr_ui::{
@@ -31,7 +30,7 @@ use kr_ui::{
     tokens::menus::{APP_MENU, CONTEXT_MENU, MenuDensity},
 };
 
-use crate::chrome::{backdrop::core_color_to_rgba, image_cache::StoreImageCache};
+use crate::{ShellSession, chrome::backdrop::core_color_to_rgba};
 
 use super::{cascade::SubmenuTarget, geometry::FolderMenuLevel};
 
@@ -155,18 +154,13 @@ fn source_logo(icon: Option<MenuIcon>) -> Option<&'static str> {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared builder handles both panel rows and cascading flyout rows"
-)]
 fn build_menu_row(
     id: impl Into<gpui::ElementId>,
     item: &MenuItem,
     reserve_icon_slot: bool,
     density_override: Option<MenuDensity>,
     cascading_row: Option<(usize, bool, bool)>,
-    image_store: &ImageStore,
-    image_cache: &mut StoreImageCache,
+    images: &ShellSession,
     on_action: &ActionCallback,
 ) -> MenuRow {
     let label = SharedString::from(item.label.clone());
@@ -185,7 +179,7 @@ fn build_menu_row(
 
     if let Some(bitmap) = item
         .icon
-        .and_then(|image_id| image_cache.resolve(image_id, image_store))
+        .and_then(|image_id| images.resolve_image(image_id))
     {
         row = row.bitmap(bitmap);
     } else if let Some(logo) = source_logo(item.role_icon) {
@@ -362,8 +356,7 @@ pub(crate) fn render_flyout_items(
     level: usize,
     expanded: bool,
     flyout: &FlyoutRenderState<'_>,
-    image_store: &ImageStore,
-    image_cache: &mut StoreImageCache,
+    images: &ShellSession,
     on_action: &ActionCallback,
     window: &Window,
     cx: &App,
@@ -552,8 +545,7 @@ pub(crate) fn render_flyout_items(
                     reserve_icon,
                     None,
                     Some((row_idx, selected, submenu_open)),
-                    image_store,
-                    image_cache,
+                    images,
                     on_action,
                 )
                 .into_any_element();

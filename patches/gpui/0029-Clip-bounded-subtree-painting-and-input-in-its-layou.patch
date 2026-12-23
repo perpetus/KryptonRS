@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 16:24:27 +0530
-Subject: [PATCH 29/59] Clip bounded subtree painting and input in its layout
+Subject: [PATCH 29/62] Clip bounded subtree painting and input in its layout
  box
 
 ---
@@ -10,7 +10,7 @@ Subject: [PATCH 29/59] Clip bounded subtree painting and input in its layout
  2 files changed, 21 insertions(+), 5 deletions(-)
 
 diff --git a/crates/gpui/src/elements/scaled.rs b/crates/gpui/src/elements/scaled.rs
-index bbcbc64f..5bd93f17 100644
+index bbcbc64f4..5bd93f178 100644
 --- a/crates/gpui/src/elements/scaled.rs
 +++ b/crates/gpui/src/elements/scaled.rs
 @@ -1,6 +1,6 @@
@@ -41,7 +41,7 @@ index bbcbc64f..5bd93f17 100644
      }
  }
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 6fed2237..9347e06d 100644
+index 6fed2237b..9347e06d1 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -6685,7 +6685,9 @@ impl Window {

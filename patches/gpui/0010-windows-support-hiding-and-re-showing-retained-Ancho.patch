@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 01:14:56 +0530
-Subject: [PATCH 10/59] windows: support hiding and re-showing retained
+Subject: [PATCH 10/62] windows: support hiding and re-showing retained
  AnchoredPopups
 
 ---
@@ -13,7 +13,7 @@ Subject: [PATCH 10/59] windows: support hiding and re-showing retained
  5 files changed, 237 insertions(+), 67 deletions(-)
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index a905b0ad..728ed76d 100644
+index a905b0ad5..728ed76de 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1352,6 +1352,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -32,7 +32,7 @@ index a905b0ad..728ed76d 100644
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
      fn is_subpixel_rendering_supported(&self) -> bool;
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index ab3a4636..07746559 100644
+index ab3a46368..077465598 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -3686,6 +3686,22 @@ impl Window {
@@ -59,7 +59,7 @@ index ab3a4636..07746559 100644
      pub fn is_fullscreen(&self) -> bool {
          self.platform_window.is_fullscreen()
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index 9963d3bd..58b31b1e 100644
+index 9963d3bde..58b31b1ef 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
 @@ -111,7 +111,7 @@ impl WindowsWindowInner {
@@ -98,7 +98,7 @@ index 9963d3bd..58b31b1e 100644
                  && other != owner
                  && !focus.is_owned_popup_of(&platform, other, owner)
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 564348cf..624beef4 100644
+index 564348cf5..624beef4b 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -96,6 +96,7 @@ pub(crate) struct WindowsWindowState {
@@ -441,7 +441,7 @@ index 564348cf..624beef4 100644
  struct StyleAndBounds {
      style: WINDOW_STYLE,
 diff --git a/crates/gpui_platform_windows/src/window/anchored_popup.rs b/crates/gpui_platform_windows/src/window/anchored_popup.rs
-index dd539a71..8fd294a1 100644
+index dd539a718..8fd294a1c 100644
 --- a/crates/gpui_platform_windows/src/window/anchored_popup.rs
 +++ b/crates/gpui_platform_windows/src/window/anchored_popup.rs
 @@ -124,8 +124,8 @@ impl PopupFocusTracker {

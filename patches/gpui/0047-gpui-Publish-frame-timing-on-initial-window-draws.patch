@@ -1,14 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 15:07:27 +0530
-Subject: [PATCH 47/59] gpui: Publish frame timing on initial window draws
+Subject: [PATCH 47/62] gpui: Publish frame timing on initial window draws
 
 ---
  crates/gpui/src/app.rs | 5 ++++-
  1 file changed, 4 insertions(+), 1 deletion(-)
 
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index 706f139e..47bd6433 100644
+index 706f139e8..47bd6433e 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
 @@ -1926,7 +1926,10 @@ impl App {

@@ -33,7 +33,6 @@ use crate::{
     Browser, ShellSession,
     chrome::{
         anchored_entrance::AnchoredEntrance,
-        image_cache::StoreImageCache,
         popup_backdrop::{PopupBackdropHandle, PopupBackdropSpec, attach_popup_backdrop},
     },
     host::forward_unhandled_root_key,
@@ -114,7 +113,6 @@ pub(crate) struct MenuPopupView {
     content_fade: ContentFade,
     popup_entrance: AnchoredEntrance,
     content_serial: u64,
-    image_cache: StoreImageCache,
     payload: MenuPayload,
     geometry: MenuGeometry,
     placement: Option<PopupOptions>,
@@ -269,7 +267,6 @@ impl MenuPopupView {
             content_fade,
             popup_entrance: AnchoredEntrance::default(),
             content_serial: 0,
-            image_cache: StoreImageCache::default(),
             payload,
             geometry,
             placement: None,
@@ -405,7 +402,6 @@ impl MenuPopupView {
         self.row_bounds.borrow_mut().clear();
         self.extension_reorder.cancel_now();
         self.panel_focus_targets.clear();
-        self.image_cache.clear();
         window.set_anchored_popup_hit_bounds(None);
     }
 
@@ -1299,8 +1295,6 @@ impl Render for MenuPopupView {
         let rows: Vec<AnyElement> = {
             let guard = session_entity.read(cx);
             let store = guard.store();
-            let image_store = store.images();
-            self.image_cache.reconcile(image_store);
 
             match &self.payload {
                 MenuPayload::Browser { kind, tree, .. } => {
@@ -1329,8 +1323,7 @@ impl Render for MenuPopupView {
                                 can_move_extension_action,
                                 extension_reorder: &self.extension_reorder,
                                 focus_targets: &mut self.panel_focus_targets,
-                                image_store,
-                                image_cache: &mut self.image_cache,
+                                images: guard,
                                 on_action: &on_action,
                             },
                             window,
@@ -1343,8 +1336,7 @@ impl Render for MenuPopupView {
                             level,
                             self.expanded,
                             &flyout_state,
-                            image_store,
-                            &mut self.image_cache,
+                            guard,
                             &on_action,
                             window,
                             cx,

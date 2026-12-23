@@ -21,6 +21,7 @@ use gpui::{
 };
 use kr_core::core::{geometry::Rect, ids::FolderId};
 
+use crate::chrome::hidden_popups;
 use crate::{Browser, DirtySignal, ShellHost, ShellSession};
 
 use self::{
@@ -123,7 +124,7 @@ impl MenuHost {
         let host = Rc::clone(&self.host);
         let updated = popup.update(cx, |view, window, cx| {
             view.prepare_hidden(window, cx);
-            window.hide_anchored_popup();
+            hidden_popups::hide(window, cx);
             host.popup_visibility_changed(window, false);
             view.play_exit(window, cx);
         });
@@ -409,7 +410,7 @@ impl MenuHost {
             let shown = popup.update(cx, |view, window, cx| {
                 view.prepare_show(payload.clone(), chain_generation, rtl, geometry, window, cx);
                 view.set_placement(popup_options.clone());
-                window.show_anchored_popup(&popup_options, window_size, true);
+                hidden_popups::show(window, &popup_options, window_size, true, cx);
                 view.play_entry(window, cx);
                 host.popup_visibility_changed(window, true);
             });

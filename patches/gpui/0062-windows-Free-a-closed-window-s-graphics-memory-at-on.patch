@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:50:04 +0530
+Subject: [PATCH 62/62] windows: Free a closed window's graphics memory at once
+
+Direct3D 11 releases a texture or swap chain when the device context next sends its commands. When an app closed a hidden window while its other windows were idle, more than a hundred megabytes stayed allocated until something was drawn again. A renderer now flushes the context after it has let go of everything.
+---
+ .../src/directx_renderer.rs                    |  6 ++++++
+ .../src/fast/flush_after.rs                    | 18 ++++++++++++++++++
+ crates/gpui_renderer_d3d11/src/fast/mod.rs     |  1 +
+ 3 files changed, 25 insertions(+)
+ create mode 100644 crates/gpui_renderer_d3d11/src/fast/flush_after.rs
+
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index c9c8cf922..f1abd9486 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -122,6 +122,8 @@ pub struct D3D11Renderer {
+     pub(crate) fast_recovery: crate::fast::device_recovery::RecoveryState,
+     pub(crate) fast_partial: crate::fast::partial::Partial,
+     pub(crate) fast_frames_in_flight: crate::fast::frames_in_flight::FramesInFlight,
++    /// Stays the last field.
++    fast_flush_after: crate::fast::flush_after::FlushAfter,
+ }
+ 
+ /// Direct3D objects
+@@ -296,6 +298,8 @@ impl D3D11Renderer {
+         let fast_partial = crate::fast::partial::Partial::for_adapter(&devices.adapter);
+ 
+         let direct_composition = create_direct_composition(&devices, &resources, target)?;
++        let fast_flush_after =
++            crate::fast::flush_after::FlushAfter(devices.device_context.clone());
+ 
+         Ok(Self {
+             target,
+@@ -318,6 +322,7 @@ impl D3D11Renderer {
+             fast_recovery: crate::fast::device_recovery::RecoveryState::default(),
+             fast_partial,
+             fast_frames_in_flight: crate::fast::frames_in_flight::FramesInFlight::default(),
++            fast_flush_after,
+         })
+     }
+ 
+@@ -525,6 +530,7 @@ impl D3D11Renderer {
+                 resources.depth_stencil_view.as_ref(),
+             );
+         }
++        self.fast_flush_after.0 = devices.device_context.clone();
+         self.devices = Some(devices);
+         self.resources = Some(resources);
+         self.globals = globals;
+diff --git a/crates/gpui_renderer_d3d11/src/fast/flush_after.rs b/crates/gpui_renderer_d3d11/src/fast/flush_after.rs
+new file mode 100644
+index 000000000..e7e3273f2
+--- /dev/null
++++ b/crates/gpui_renderer_d3d11/src/fast/flush_after.rs
+@@ -0,0 +1,18 @@
++//! Frees a closed window's textures right away.
++//!
++//! Direct3D 11 only marks a released texture or swap chain as unused. The
++//! memory goes when the device context next sends its commands, and with every
++//! window idle that can be minutes away.
++
++use windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext;
++
++/// The last field of a renderer: it is dropped after everything that the
++/// renderer had on the device, and sends the commands then.
++pub(crate) struct FlushAfter(pub(crate) ID3D11DeviceContext);
++
++impl Drop for FlushAfter {
++    fn drop(&mut self) {
++        // SAFETY: the context is alive, and only the UI thread uses it.
++        unsafe { self.0.Flush() };
++    }
++}
+diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+index 957da9cf0..497725da7 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+@@ -13,6 +13,7 @@ pub mod device_recovery;
+ pub(crate) mod draw_state;
+ pub(crate) mod dynamic_textures;
+ pub(crate) mod edge_shimmer;
++pub(crate) mod flush_after;
+ pub(crate) mod frame;
+ pub(crate) mod frames_in_flight;
+ pub(crate) mod globals;
