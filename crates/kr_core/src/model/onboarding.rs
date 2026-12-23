@@ -51,7 +51,7 @@ pub enum OnboardingOutcome {
 }
 
 /// Browser records that can be imported from a user-selected source.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
 pub enum ImportData {
     Bookmarks = 1 << 0,

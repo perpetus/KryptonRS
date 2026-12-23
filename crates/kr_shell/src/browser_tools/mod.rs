@@ -146,6 +146,9 @@ impl BrowserToolsHost {
         let host = Rc::clone(&self.host);
         let allow_close = Rc::clone(&self.allow_close);
         let open_task = cx.open_window(options, move |window, cx| {
+            if let Some(session) = session_clone.upgrade() {
+                window.set_context_entity(session.entity_id(), cx);
+            }
             let view =
                 cx.new(|cx| TaskManagerView::new(session_clone, browser, allow_close, window, cx));
             host.configure_tool_window(
@@ -232,6 +235,9 @@ impl BrowserToolsHost {
         let host = Rc::clone(&self.host);
         let allow_close = Rc::clone(&self.allow_close);
         let open_task = cx.open_window(options, move |window, cx| {
+            if let Some(session) = session_clone.upgrade() {
+                window.set_context_entity(session.entity_id(), cx);
+            }
             let view = cx.new(|cx| {
                 SitePermissionsView::new(session_clone, browser, allow_close, window, cx)
             });

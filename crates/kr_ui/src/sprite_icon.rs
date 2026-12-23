@@ -124,7 +124,7 @@ impl SpriteStripCache {
                 .spawn(async move {
                     let image = rasterize_strip(&renderer, key, size_dip, scale)?;
                     let bgra = (key.sprite == Sprite::PlaybackNotes
-                        && crate::composition_layer::system_composition_probe_enabled())
+                        && crate::composition_layer::system_composition_enabled())
                     .then(|| premultiplied_strip(&image))
                     .flatten();
                     Some((image, bgra))

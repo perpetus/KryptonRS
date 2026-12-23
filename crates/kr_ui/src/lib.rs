@@ -7,6 +7,7 @@
 
 pub mod assets;
 pub mod color;
+mod color_picker;
 pub mod combo_box;
 pub mod composition_layer;
 pub mod compositor_backdrop;
@@ -16,6 +17,8 @@ pub mod compositor_shine;
 pub mod compositor_sprite;
 pub mod container_marker;
 pub mod fade_text;
+mod focus_ring;
+pub mod focus_stop;
 pub mod folder_icon;
 pub mod fonts;
 pub mod icon;
@@ -23,11 +26,13 @@ mod icon_button;
 pub mod layout_preview;
 pub mod layout_rounding;
 pub mod menu_row;
+mod native_slider;
 pub mod nav_pane;
 pub mod number_box;
 mod palette;
 pub mod popup_card;
 pub mod popup_shadow;
+mod progress_ring;
 pub mod radio_card;
 pub mod settings_card;
 pub mod slider;
@@ -37,14 +42,19 @@ pub mod text_input;
 pub mod text_menu;
 pub mod text_trim;
 mod theme;
+mod theme_scope;
 pub mod toggle_switch;
 pub mod tokens;
 mod typography;
+pub mod voice_glow;
 
 pub use assets::{IconPack, IconRole, KrAssets, OnboardingArtwork, OnboardingMedia};
+pub use color_picker::ColorPicker;
 pub use combo_box::{ComboBox, ComboBoxItem};
 pub use container_marker::{ContainerMarker, ContainerMarkerOrientation};
 pub use fade_text::{FadeText, FadeTextCache};
+pub use focus_ring::{FocusRing, keyboard_focused};
+pub use focus_stop::FocusStop;
 pub use folder_icon::{FolderIcon, LiveFolderProviderKind};
 pub use fonts::{BundledFontLoader, BundledFontState};
 pub use icon::{Icon, IconAccents, IconArtwork, IconSurface, IconView};
@@ -53,12 +63,14 @@ pub use layout_preview::{
     LayoutPreview, LayoutPreviewPalette, LayoutPreviewSpec, PreviewBlock, PreviewFill, PreviewRect,
 };
 pub use menu_row::{MenuRow, MenuRowKind, MenuSectionHeader, MenuSeparator};
+pub use native_slider::NativeSlider;
 pub use nav_pane::{NavPaneItem, NavPaneMode, SettingsNavPane};
 pub use number_box::NumberBox;
 pub use palette::{ChromeInk, Palette, SystemColors};
 pub use popup_shadow::{
     PopupShadowCache, PopupShadowDepth, PopupShadowInsets, PopupShadowNineGrid, PopupShadowSpec,
 };
+pub use progress_ring::ProgressRing;
 pub use radio_card::{RadioCard, SegmentedChoice};
 pub use settings_card::{SettingsCard, SettingsExpander, SettingsRow, SettingsSectionView};
 pub use slider::Slider;
@@ -76,6 +88,7 @@ pub use theme::{
     ActiveTheme, Appearance, AppearanceSettings, CornerStyle, RowHeight, Theme, init,
     update_appearance, update_system_colors,
 };
+pub use theme_scope::{remove_window_theme, set_window_theme, theme_for_window};
 pub use toggle_switch::ToggleSwitch;
 pub use tokens::chrome::{Radii, Spacing};
 pub use tokens::menus::MenuDensity;

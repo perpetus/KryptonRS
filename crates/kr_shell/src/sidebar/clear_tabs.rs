@@ -8,7 +8,7 @@ use std::{
 
 use gpui::prelude::*;
 use gpui::{App, FocusHandle, FontWeight, MouseButton, Role, WeakEntity, Window, div};
-use kr_core::presentation::clear_tabs::{tabs_to_clear, unpinned_tabs_idle};
+use kr_core::presentation::clear_tabs::unpinned_tabs_idle;
 use kr_i18n::t;
 use kr_ui::{ActiveTheme as _, IconRole, IconSurface, IconView, tokens::chrome::CLEAR_TABS};
 
@@ -177,32 +177,8 @@ impl RenderOnce for Divider {
 }
 
 fn clear_tabs(session: &WeakEntity<ShellSession>, cx: &mut App) {
-    let Some(entity) = session.upgrade() else {
+    let Some(session) = session.upgrade() else {
         return;
     };
-    cx.defer(move |cx| {
-        let shell = entity.read(cx);
-        let store = shell.store();
-        let mut tabs = Vec::new();
-        tabs_to_clear(
-            store.tabs(),
-            store.multi_page(),
-            store.workspaces().active(),
-            &mut tabs,
-        );
-        if tabs.is_empty() {
-            return;
-        }
-        let open_replacement = tabs.len() == store.tabs().tabs().len();
-        let browser = Rc::clone(shell.browser());
-        if open_replacement {
-            browser.new_tab(cx);
-        }
-        for tab in tabs {
-            browser.close_tab(tab, cx);
-        }
-        entity.update(cx, |shell, cx| {
-            let _shown = shell.show_notification(t!("tabs-cleared").to_string(), cx);
-        });
-    });
+    cx.defer(move |cx| session.update(cx, ShellSession::clear_tabs));
 }

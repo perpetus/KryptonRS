@@ -183,6 +183,18 @@ impl<'a> ActionStrip<'a> {
         (tiles, extent)
     }
 
+    /// Every address-field action, for a field that never drops one
+    /// (the quick window's, `chrome_header.cpp:969-980`).
+    pub(crate) fn every_page(&self) -> Vec<AnyElement> {
+        let actions = self.model.store().actions();
+        self.model
+            .toolbar_actions()
+            .rows
+            .page(actions)
+            .map(|item| self.render(item, true, None))
+            .collect()
+    }
+
     pub(crate) fn toolbar(&self, width: f32, fixed: f32, theme: &Theme) -> (Vec<AnyElement>, f32) {
         let layout = self.model.toolbar_actions();
         let actions = self.model.store().actions();

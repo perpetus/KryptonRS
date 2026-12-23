@@ -12,7 +12,7 @@ use gpui::{
 use kr_core::model::navigation::SecurityLevel;
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, FadeText, Icon, IconArtwork, IconButton, IconRole, IconSurface,
+    ActiveTheme as _, FadeText, FocusStop, Icon, IconArtwork, IconButton, IconRole, IconSurface,
     composition_layer::CompositionLayer, tokens::chrome::SINGLE_SIDEBAR,
 };
 
@@ -184,6 +184,7 @@ impl RenderOnce for AddressPill {
                 Icon::Role(security_role),
                 t!("navigation-site-security"),
             )
+            .tab_stop()
             .artwork(IconArtwork::FixedFluent)
             .size(btn_size)
             .icon_size(theme.spacing.icon_size)
@@ -303,7 +304,7 @@ impl RenderOnce for AddressPill {
         } else {
             controls_element.into_any_element()
         };
-        div()
+        let pill = div()
             .id("address-pill")
             .role(Role::Button)
             .aria_label(self.display_text)
@@ -321,6 +322,7 @@ impl RenderOnce for AddressPill {
             .children(shine_probe)
             .children(self.caption_probe)
             .when_some(self.on_activate, |el, handler| el.on_click(handler))
-            .child(foreground)
+            .child(foreground);
+        FocusStop::new(pill, radius)
     }
 }

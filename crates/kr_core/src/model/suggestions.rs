@@ -1,6 +1,8 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use crate::core::{
     flags::{Flag, Flags},
-    ids::ImageId,
+    ids::{ImageId, TabId},
 };
 
 /// Origin of an autocomplete suggestion.
@@ -15,6 +17,34 @@ pub enum SuggestionKind {
     OpenTab = 4,
     Bang = 5,
     Command = 6,
+}
+
+/// Presentation identity for results whose ABI carries no stable host ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SuggestionKey(u64);
+
+impl SuggestionKey {
+    /// Derives the identity from the row's kind and text. Selection, image
+    /// publication and match highlighting can change without replacing a row.
+    #[must_use]
+    pub fn of(row: &Suggestion) -> Self {
+        let mut hash = DefaultHasher::new();
+        (
+            row.kind as u32,
+            &row.contents,
+            &row.description,
+            row.tab_switch,
+            row.tab,
+        )
+            .hash(&mut hash);
+        Self(hash.finish())
+    }
+
+    /// Numeric identity for stable element keys.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
 }
 
 /// Presentation flags for a classified span.
@@ -52,6 +82,8 @@ pub struct Suggestion {
     pub selected: bool,
     pub rich_image: bool,
     pub tab_switch: bool,
+    /// The open tab a local tab-search row selects.
+    pub tab: Option<TabId>,
     pub contents_class: Vec<SuggestionClassification>,
     pub description_class: Vec<SuggestionClassification>,
 }

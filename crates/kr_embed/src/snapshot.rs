@@ -19,13 +19,16 @@ use kr_core::{
     layout::{
         drag_regions::DragRegions,
         frame_hit_test::{FrameGeometry, FrameHit, hit_test_frame},
-        shell_layout::{ShellLayout, ShellLayoutInput, compute_layout},
+        page_frame::{PageFrame, frame_page},
+        shell_layout::{ShellLayout, ShellLayoutInput, can_override_sidebar, compute_layout},
+        window_buttons::WindowButtonTargets,
     },
     metrics::{tabs, toolbar, window},
     model::{
         actions::Action,
         layout::{LayoutFlag, LayoutPrefs, TabLayout, browser_layout_of, tab_layout_of},
         menu::MenuKind,
+        onboarding::OnboardingStep,
         space::Space,
         window::{AnchorTarget, Element, NativeTitleBarMetrics, WindowState},
     },
@@ -94,14 +97,46 @@ pub(super) struct GeometryCache {
     pub(super) last_content_bounds: Option<ContentBoundsSnapshot>,
 }
 
+/// First-run setup over the whole client. It owns input over the chrome under
+/// it, except in a strip that moves the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct OnboardingCover {
+    /// The step to report if the window closes before setup has reported.
+    pub(super) unreported: Option<OnboardingStep>,
+    /// The part of the move strip that setup's card covers, if any.
+    card: Rect,
+}
+
+fn onboarding_cover(store: &Store, card: Rect) -> Option<OnboardingCover> {
+    let onboarding = store.onboarding();
+    onboarding.open.then(|| OnboardingCover {
+        unreported: (!onboarding.reported).then_some(onboarding.step),
+        card,
+    })
+}
+
+/// Whether a surface that takes all chrome input is open.
+fn has_modal(store: &Store) -> bool {
+    store.settings().open || store.multi_page().chooser().is_some() || store.onboarding().open
+}
+
 #[derive(Default)]
 pub(super) struct ShellSnapshot {
     pub(super) layout: ShellLayout,
     pub(super) window: WindowState,
     pub(super) presented: bool,
     pub(super) command_bar_open: bool,
+    pub(super) library_open: bool,
+    /// Open, or being swiped in.
+    pub(super) library_shown: bool,
+    /// The panel's window, and the part of it the panel covers.
+    pub(super) library: Rect,
+    pub(super) library_panel: Rect,
     pub(super) editor_open: bool,
+    pub(super) boost_serial: Option<u32>,
+    pub(super) inline_rename: Option<gpui::EntityId>,
     pub(super) modal_open: bool,
+    pub(super) onboarding: Option<OnboardingCover>,
     pub(super) menu_id: Option<NonZeroU32>,
     pub(super) folder_menu_serial: Option<u32>,
     pub(super) menu_kind: Option<MenuKind>,
@@ -112,6 +147,7 @@ pub(super) struct ShellSnapshot {
     pub(super) url_drag_point: Point,
     prefs: LayoutPrefs,
     native_titlebar: NativeTitleBarMetrics,
+    page: PageFrame,
     sidebar_visibility: Option<bool>,
     sidebar_creating_space: bool,
     sidebar_revealed: bool,
@@ -129,10 +165,21 @@ pub(super) struct ShellSnapshot {
     /// Measured interactive controls inside the move areas, in client DIPs.
     /// `None` until the chrome publishes them: the move areas then fail closed.
     caption_controls: Option<Vec<Rect>>,
+    /// Where the system takes the pointer for the joined toolbar's buttons.
+    window_buttons: WindowButtonTargets,
+    /// The title bar has yet to read the controls or buttons above.
+    caption_input_stale: bool,
     effective_drag_regions: Vec<Rect>,
 }
 
 impl ShellSnapshot {
+    pub(super) fn glance_controls_on_left(&self) -> bool {
+        use kr_core::model::layout::{LayoutFlag, TabLayout, tab_layout_of};
+
+        tab_layout_of(self.prefs.flags) == TabLayout::Vertical
+            && self.prefs.flags.has(LayoutFlag::SidebarRight)
+    }
+
     pub(super) fn sync_from_store(&mut self, store: &Store, changes: Changes) {
         if changes.has(Dirty::Window) {
             self.window = store.window().window;
@@ -154,11 +201,18 @@ impl ShellSnapshot {
         if changes.has(Dirty::CommandBar) {
             self.command_bar_open = store.command_bar().open;
         }
+        self.library_open = self.presented && store.library().open;
         self.editor_open = store.tab_switcher().open
             || store.workspace_editor().sidebar_creation.is_some()
             || store.workspace_editor().open
             || store.themes().editor().is_some();
-        self.modal_open = store.settings().open;
+        let boost = store.boost_editor();
+        self.boost_serial = (boost.open && !boost.picking).then_some(boost.draft.serial);
+        self.modal_open = has_modal(store);
+        let card = self
+            .onboarding
+            .map_or_else(Rect::default, |cover| cover.card);
+        self.onboarding = onboarding_cover(store, card);
         self.theme_dark = store.window().theme.dark;
         self.theme_high_contrast = store.window().theme.high_contrast;
         self.switcher_open = store.tab_switcher().open;
@@ -171,10 +225,11 @@ impl ShellSnapshot {
             self.record_spaces(store.workspaces().spaces(), store.workspaces().active());
         }
         self.active_tab = store.tabs().active();
-        self.tab_count = store.tabs().tabs().len();
+        self.tab_count = store.visible_tab_count();
     }
 
     pub(super) fn sync_session(&mut self, session: &ShellSession) {
+        self.inline_rename = session.inline_rename_id();
         let store = session.store();
         let window_chrome = store.window();
         self.layout = session.layout();
@@ -189,16 +244,24 @@ impl ShellSnapshot {
         self.sidebar_revealed = session.sidebar_revealed();
         self.toolbar_revealed = session.toolbar_revealed();
         self.show_shadows = true;
+        self.page = session.page_frame();
         self.active_tab = store.tabs().active();
-        self.tab_count = store.tabs().tabs().len();
+        self.tab_count = store.visible_tab_count();
         self.presented = session.presented();
         self.command_bar_open = store.command_bar().open;
+        self.library_open = session.library_open();
+        self.library_shown = session.library_shown();
+        self.library = session.library_region();
+        self.library_panel = session.library_bounds();
         self.switcher_open = store.tab_switcher().open;
         self.editor_open = self.switcher_open
             || store.workspace_editor().sidebar_creation.is_some()
             || store.workspace_editor().open
             || store.themes().editor().is_some();
-        self.modal_open = store.settings().open;
+        let boost = store.boost_editor();
+        self.boost_serial = (boost.open && !boost.picking).then_some(boost.draft.serial);
+        self.modal_open = has_modal(store);
+        self.onboarding = onboarding_cover(store, session.onboarding_card());
         self.menu_id = session.menu().map(|open| open.request.id);
         self.folder_menu_serial = session.folder_menu_serial();
         self.menu_kind = session.menu().map(|open| open.request.kind);
@@ -210,12 +273,11 @@ impl ShellSnapshot {
         for tab in store.tabs().tabs() {
             self.tabs.insert(tab.id, tab.space);
         }
-        self.tab_count = self.tabs.len();
+        self.tab_count = store.visible_tab_count();
     }
 
     pub(super) fn record_tab_insert(&mut self, id: TabId, space: Option<SpaceId>) {
         self.tabs.insert(id, space);
-        self.tab_count = self.tabs.len();
     }
 
     pub(super) fn record_tab_update(&mut self, id: TabId, space: Option<SpaceId>) {
@@ -229,7 +291,6 @@ impl ShellSnapshot {
         if self.active_tab == Some(id) {
             self.active_tab = None;
         }
-        self.tab_count = self.tabs.len();
     }
 
     pub(super) fn record_spaces(&mut self, spaces: &[Space], active: Option<SpaceId>) {
@@ -265,18 +326,49 @@ impl ShellSnapshot {
         self.recompute_layout_snapshot();
     }
 
+    pub(super) fn record_modal(&mut self, store: &Store) {
+        self.modal_open = has_modal(store);
+    }
+
     pub(super) fn record_command_bar_open(&mut self, open: bool) {
         self.command_bar_open = open;
     }
 
-    /// Classifies a frame point in client DIPs (`native_frame.cpp:220-231`).
+    /// Whether the toolbar shows the window buttons, in place of the system's.
     #[must_use]
-    pub(super) fn hit_test_frame(&self, point: Point, frame: &FrameGeometry) -> FrameHit {
-        let geometry = FrameGeometry {
+    pub(super) fn joined_captions(&self) -> bool {
+        self.layout.joined_captions
+            && self.presented
+            && !self.fullscreen()
+            && self.onboarding.is_none()
+    }
+
+    /// Classifies a frame point in client DIPs (`native_frame.cpp:220-231`).
+    ///
+    /// A joined toolbar's buttons reach the window's top edge, so only the
+    /// `border` the system draws resizes there.
+    #[must_use]
+    pub(super) fn hit_test_frame(
+        &self,
+        point: Point,
+        frame: &FrameGeometry,
+        border: f32,
+    ) -> FrameHit {
+        let mut geometry = FrameGeometry {
             fullscreen: self.fullscreen(),
             ..*frame
         };
+        if self.joined_captions() && point.y < frame.client.y + frame.client.height / 2.0 {
+            geometry.resize_y = geometry.resize_y.min(border);
+        }
         hit_test_frame(&geometry, point, &self.effective_drag_regions)
+    }
+
+    /// Whether `point` is in the Library's window but beside its panel. That
+    /// part shows the page, which takes the pointer there.
+    #[must_use]
+    pub(super) const fn beside_library(&self, point: Point) -> bool {
+        !self.library_panel.contains(point)
     }
 
     #[must_use]
@@ -332,7 +424,36 @@ impl ShellSnapshot {
             }
             None => self.caption_controls = None,
         }
+        self.caption_input_stale = true;
         self.refresh_drag_regions();
+    }
+
+    /// Records where the joined toolbar's window buttons take the pointer.
+    pub(super) fn set_window_buttons(&mut self, targets: WindowButtonTargets) {
+        if self.window_buttons != targets {
+            self.window_buttons = targets;
+            self.caption_input_stale = true;
+        }
+    }
+
+    /// Minimize, maximize and close, empty unless the toolbar shows them.
+    #[must_use]
+    pub(super) fn window_buttons(&self) -> WindowButtonTargets {
+        if self.joined_captions() {
+            self.window_buttons
+        } else {
+            WindowButtonTargets::default()
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn caption_input_stale(&self) -> bool {
+        self.caption_input_stale
+    }
+
+    /// The title bar has read the current controls and buttons.
+    pub(super) const fn caption_input_synced(&mut self) {
+        self.caption_input_stale = false;
     }
 
     #[must_use]
@@ -350,7 +471,11 @@ impl ShellSnapshot {
 
     #[must_use]
     pub(super) const fn caption_blocked(&self) -> bool {
-        self.command_bar_open || self.editor_open || self.modal_open || self.menu_id.is_some()
+        self.command_bar_open
+            || self.library_open
+            || self.editor_open
+            || self.modal_open
+            || self.menu_id.is_some()
     }
 
     #[must_use]
@@ -439,6 +564,12 @@ impl ShellSnapshot {
         self.tabs.contains_key(&id)
     }
 
+    /// Whether the browser's sidebar shortcut has a sidebar to act on.
+    #[must_use]
+    pub(super) fn can_toggle_sidebar(&self) -> bool {
+        !self.sidebar_creating_space && can_override_sidebar(&self.window, &self.prefs)
+    }
+
     fn recompute_layout_snapshot(&mut self) {
         let input = ShellLayoutInput {
             sidebar_revealed: self.sidebar_revealed,
@@ -451,6 +582,7 @@ impl ShellSnapshot {
             sidebar_creating_space: self.sidebar_creating_space,
         };
         self.layout = compute_layout(&self.window, &self.prefs, input);
+        frame_page(&mut self.layout, &self.window, &self.prefs, self.page);
         self.refresh_drag_regions();
     }
 
@@ -459,8 +591,29 @@ impl ShellSnapshot {
     /// strip joins them only while presented. Until the chrome has published
     /// its controls, only the caption strip moves the window, so no control
     /// is ever under a caption.
+    ///
+    /// Setup replaces them with one strip along the top of the client, minus
+    /// its card (`shell_view.cpp:4226-4236`).
     fn refresh_drag_regions(&mut self) {
         self.drag_candidates.clear();
+        if let Some(cover) = self.onboarding {
+            let client = self.window.client;
+            let height = self
+                .layout
+                .native_titlebar
+                .height
+                .max(window::DRAG_STRIP_HEIGHT);
+            self.drag_candidates.push(Rect {
+                height: height.min(client.height),
+                ..client
+            });
+            let regions = self
+                .drag_builder
+                .update(&self.drag_candidates, &[cover.card]);
+            self.effective_drag_regions.clear();
+            self.effective_drag_regions.extend_from_slice(regions);
+            return;
+        }
         let controls: &[Rect] = if let Some(controls) = &self.caption_controls {
             self.drag_candidates
                 .extend_from_slice(self.layout.drag_area());

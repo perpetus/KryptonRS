@@ -90,6 +90,22 @@ impl MenuItem {
             .as_ref()
             .is_none_or(|metadata| metadata.flags.has(MenuMetadataFlag::Visible))
     }
+
+    /// Text at the row's trailing edge: the host's own, such as when a tab was
+    /// closed, or else the shortcut.
+    #[must_use]
+    pub fn trailing_text(&self) -> &str {
+        self.minor_text().unwrap_or(&self.accelerator)
+    }
+
+    /// The host's text for the trailing edge, if it has one.
+    #[must_use]
+    pub fn minor_text(&self) -> Option<&str> {
+        self.metadata
+            .as_ref()
+            .map(|metadata| metadata.minor_text.as_str())
+            .filter(|text| !text.is_empty())
+    }
 }
 
 /// The first menu is the root. Submenu indices refer to the same list.
@@ -131,6 +147,11 @@ pub enum MenuKind {
     QuickWindowProfiles = 20,
     /// Built locally. It never goes to the browser menu provider.
     NewTabContainers = 21,
+    /// Built locally around the browser's Library menu, which holds the
+    /// recently closed tabs. The bridge requests [`Self::Library`] for it.
+    NewTab = 22,
+    /// Built locally for the inbox preview. It never goes to the browser.
+    Inbox = 23,
 }
 
 /// Which sidebar area opened a menu.

@@ -86,9 +86,25 @@ impl NotificationHost {
             return;
         }
         self.visible = false;
+        let direction = self.session.upgrade().and_then(|session| {
+            let session = session.read(cx);
+            session
+                .presented()
+                .then_some(session.store().window().right_to_left)
+        });
         let updated = popup.update(cx, |view, window, cx| {
             view.stop_animation(cx);
             window.hide_anchored_popup();
+            if let Some(rtl) = direction {
+                crate::chrome::anchored_exit::play(
+                    window,
+                    Bounds::new(point(px(0.0), px(0.0)), window.viewport_size()),
+                    rtl,
+                    kr_core::model::appearance::MenuMaterialKind::Solid,
+                    None,
+                    cx,
+                );
+            }
         });
         if updated.is_err() {
             self.popup = None;

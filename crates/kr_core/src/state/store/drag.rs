@@ -7,14 +7,13 @@ use std::num::NonZeroU32;
 use crate::{
     core::{
         flags::Flags,
-        ids::{FolderId, ProfileId, SpaceId, TabId},
+        ids::{FolderId, SpaceId, TabId},
     },
     model::{
         folder::{FolderCommand, FolderCommandKind},
         layout::LayoutFlag,
         library::LibrarySection,
         navigation::Disposition,
-        space::SpaceProfileStatus,
         tab_drop::{TabDropSection, TabFlagChange, tab_drop_flags, tab_drop_index},
         tabs::TabFlag,
         url_drop::is_dropped_web_url,
@@ -82,11 +81,13 @@ pub struct UrlDrop<'a> {
 }
 
 /// A workspace gesture's input consumption and optional switch intent.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkspaceSwipe {
     pub consume: bool,
     pub switch_to: Option<SpaceId>,
     pub changes: Changes,
+    pub add_progress: Option<f32>,
+    pub create: bool,
 }
 
 impl Store {
@@ -218,8 +219,16 @@ impl Store {
     /// Resolves a Space card reorder in the open Library Spaces view.
     #[must_use]
     pub fn library_space_drop(&self, space: SpaceId, index: usize) -> Option<LibrarySpaceMove> {
+        self.shows_library_spaces()
+            .then(|| self.space_drop(space, index))
+            .flatten()
+    }
+
+    /// Resolves a Space's new place among its neighbours.
+    #[must_use]
+    pub fn space_drop(&self, space: SpaceId, index: usize) -> Option<LibrarySpaceMove> {
         let spaces = self.workspaces.spaces();
-        (self.shows_library_spaces()
+        (!self.onboarding.open
             && index < spaces.len()
             && spaces
                 .iter()
@@ -288,27 +297,15 @@ impl Store {
         self.library.open && self.library.section == LibrarySection::Spaces
     }
 
-    fn container_profile(&self, space: Option<SpaceId>) -> Option<ProfileId> {
-        if let Some(profile) = space.and_then(|space| self.workspaces.find_profile(space)) {
-            return (profile.status == SpaceProfileStatus::Ready)
-                .then_some(profile.profile)
-                .flatten();
-        }
-        self.workspaces
-            .profile_choices()
-            .iter()
-            .find(|profile| profile.current)
-            .map(|profile| profile.id)
-            .or(self.containers.primary_profile)
-    }
-
     /// Routes a dropped web URL through the browser's new-tab navigation.
     #[must_use]
     pub fn url_drop<'a>(&mut self, url: &'a str) -> Option<UrlDrop<'a>> {
         is_dropped_web_url(url).then(|| UrlDrop {
             url,
             disposition: Disposition::NewTab,
-            changes: self.close_editors() | self.close_address(),
+            changes: self
+                .close_editors(super::appearance_editors::AppearanceDismissalSource::UrlDrag)
+                | self.close_address(),
             closed_menu: self.menus.retire(),
         })
     }
@@ -320,16 +317,18 @@ impl Store {
         &mut self,
         input: WorkspaceSwipeInput,
         can_switch: bool,
+        add_width: Option<f32>,
     ) -> WorkspaceSwipe {
         let spaces = self.workspaces.spaces();
         if !can_switch
             || !self.window.prefs().flags.has(LayoutFlag::WorkspaceSwipe)
-            || spaces.len() < 2
+            || spaces.is_empty()
             || self.onboarding.open
             || self.settings.open
             || self.command_bar.open
             || self.themes.editor().is_some()
             || self.workspace_editor.open
+            || self.workspace_editor.pending_space_draft.is_some()
             || self.boost.open
             || self.multi_page.chooser().is_some()
             || self.menu().is_some()
@@ -338,8 +337,13 @@ impl Store {
             self.window.workspace_swipe.reset();
             return WorkspaceSwipe::default();
         }
-        let update = self.window.workspace_swipe.update(input);
+        let at_last = spaces.last().and_then(|space| space.id) == self.workspaces.active();
+        let edge_width = add_width.filter(|width| at_last && width.is_finite() && *width > 0.0);
+        let update = self.window.workspace_swipe.update(input, edge_width);
         let switch_to = update.direction.and_then(|direction| {
+            if spaces.len() < 2 {
+                return None;
+            }
             let index = spaces
                 .iter()
                 .position(|item| item.id == self.workspaces.active())?;
@@ -351,6 +355,8 @@ impl Store {
         });
         WorkspaceSwipe {
             consume: update.consume,
+            add_progress: update.add_progress,
+            create: update.create,
             switch_to,
             changes: if switch_to.is_some() {
                 self.dismiss_preview()

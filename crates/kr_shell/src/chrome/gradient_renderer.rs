@@ -86,10 +86,24 @@ pub(crate) struct GradientSurface {
     revision: u64,
     in_flight: Option<Task<()>>,
     transition: Option<GradientTransition>,
+    /// Finishes a raster whose theme already changed. A surface too large to
+    /// rasterize within a frame would otherwise stand still while a colour is
+    /// dragged.
+    follows: bool,
 }
 
 impl GradientSurface {
     pub(crate) const fn new() -> Self {
+        Self::with_policy(false)
+    }
+
+    /// A surface that keeps up with a theme changing every frame, one raster
+    /// behind it.
+    pub(crate) const fn following() -> Self {
+        Self::with_policy(true)
+    }
+
+    const fn with_policy(follows: bool) -> Self {
         Self {
             shown: None,
             requested: None,
@@ -97,6 +111,7 @@ impl GradientSurface {
             revision: 0,
             in_flight: None,
             transition: None,
+            follows,
         }
     }
 
@@ -272,9 +287,9 @@ impl GradientSurface {
         // raster finish and coalesce intermediate pixels into one follow-up
         // request instead of cancelling every tick and starving completion.
         if self.in_flight.is_some()
-            && self
-                .requested
-                .is_some_and(|cov| cov.gradient == request.gradient && cov.scale == request.scale)
+            && self.requested.is_some_and(|cov| {
+                (self.follows || cov.gradient == request.gradient) && cov.scale == request.scale
+            })
         {
             self.pending = Some(request);
             return;

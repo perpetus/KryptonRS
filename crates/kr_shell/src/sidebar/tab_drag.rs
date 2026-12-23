@@ -123,7 +123,7 @@ impl DisplayedRow {
 /// (`tab_list_drag.cpp:506-558`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DragSlot {
-    key: DragSlotKey,
+    pub(crate) key: DragSlotKey,
     pub(crate) index: usize,
     pub(crate) start: f32,
     pub(crate) end: f32,

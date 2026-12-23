@@ -5,13 +5,16 @@
 //! (`horizontal = true`) (ported from `tab_list.cpp`, `tab_list.hpp`,
 //! `tab_list_folders.cpp`, `tab_list_split.cpp`, and `tab_list_drag.cpp`).
 
+mod keyboard;
+
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, Corners, DispatchPhase, Entity, Font, IntoElement,
+    AnyElement, App, Bounds, Context, Corners, DispatchPhase, Div, Entity, Font, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point as GpuiPoint, Render,
-    Rgba, Role, SharedString, Subscription, WeakEntity, Window, WindowId, canvas, div, px,
+    Rgba, Role, SharedString, Stateful, Subscription, WeakEntity, Window, WindowId, canvas, div,
+    px,
 };
 use kr_core::{
     core::{
@@ -43,20 +46,19 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, ContainerMarker, ContainerMarkerOrientation, EllipsisCache, FadeText,
-    FadeTextCache, Icon, IconButton, IconRole,
+    FadeTextCache, FocusStop, Icon, IconButton,
     tokens::{
         chrome::{ICON_PACKS, SLEEPING_TAB_OPACITY},
         tabs::HORIZONTAL_TABS,
     },
 };
 
+use self::keyboard::StripKeys;
 use crate::{
     Browser, DirtySignal, ShellSession,
     chrome::{
         backdrop::core_color_to_rgba,
-        caption_controls::{
-            CaptionControlsCollector, schedule_caption_publish, top_chrome_new_tab_probe,
-        },
+        caption_controls::{CaptionControlsCollector, schedule_caption_publish},
     },
     drag_threshold_px,
     header::{
@@ -68,10 +70,15 @@ use crate::{
             FlarePathCache, FolderChipLayout, measure_folder_chip_width, render_attached_flares,
             render_attached_shape, render_folder_chip,
         },
+        top_chrome::render_new_tab_button,
     },
-    sidebar::tab_drag::{
-        DisplayedRow, DragPhase, DragPressInfo, DragSlotKey, DragSource, DropTarget, TabDragState,
-        list_target, neighbours_at, render_drag_overlay, section_at,
+    sidebar::{
+        pinned_reset,
+        tab_drag::{
+            DisplayedRow, DragPhase, DragPressInfo, DragSlotKey, DragSource, DropTarget,
+            TabDragState, list_target, neighbours_at, render_drag_overlay, section_at,
+        },
+        tab_row::{SplitPaneView, TabRow, middle_only},
     },
 };
 
@@ -116,6 +123,7 @@ pub(crate) struct HorizontalTabStrip {
     slots: Vec<StripSlot>,
     essentials_end: usize,
     pinned_end: usize,
+    keys: StripKeys,
     drag: TabDragState,
     escape_subscription: Option<Subscription>,
     activation_subscription: Option<(WindowId, Subscription)>,
@@ -162,6 +170,7 @@ impl HorizontalTabStrip {
             slots: Vec::new(),
             essentials_end: 0,
             pinned_end: 0,
+            keys: StripKeys::new(cx),
             drag: TabDragState::new(true),
             escape_subscription: None,
             activation_subscription: None,
@@ -921,6 +930,7 @@ impl Render for HorizontalTabStrip {
         let group_radius = theme.resolve_radius(h.group_radius);
         let total = self.displayed_rows.len();
 
+        let stop = self.key_stop(session, window);
         let recorder = Rc::clone(&self.drag.recorder);
         let caption_collector = Rc::clone(&self.caption_controls);
         let ellipsis = &mut self.tab_ellipsis;
@@ -931,6 +941,17 @@ impl Render for HorizontalTabStrip {
         let browser_for_mute = Rc::clone(&self.browser);
         let accent_color = theme.accent;
 
+        // The strip clips, so the rectangle stays inside the row.
+        let with_focus = |key: DragSlotKey, row: Stateful<Div>, radius: Pixels| {
+            if stop == Some(key) {
+                FocusStop::new(row, radius)
+                    .inset()
+                    .handle(self.keys.handle().clone())
+                    .into_any_element()
+            } else {
+                row.into_any_element()
+            }
+        };
         let strip_elements: Vec<AnyElement> = self
             .displayed_rows
             .iter()
@@ -974,7 +995,7 @@ impl Render for HorizontalTabStrip {
                         let folder = store.folders().find(id)?;
                         let width = chip_width_for(id);
                         let raw_name = SharedString::from(folder.name.clone());
-                        Some(render_folder_chip(
+                        let chip = render_folder_chip(
                             FolderChipLayout {
                                 slot_index,
                                 id,
@@ -1011,7 +1032,8 @@ impl Render for HorizontalTabStrip {
                                     drop(browser.folder_command(&cmd, cx));
                                 });
                             }),
-                        ))
+                        );
+                        Some(with_focus(DragSlotKey::Folder(id), chip, tab_radius))
                     }
                     DisplayedRow::Tab { id, .. } => {
                         let tab = tabs_state.find(id)?;
@@ -1144,6 +1166,106 @@ impl Render for HorizontalTabStrip {
                         let attached_flares = attached
                             .then(|| render_attached_flares(Rc::clone(&flare_cache), shape_fill));
 
+                        if let Some(group) = pages.split_for_tab(id) {
+                            let drag_owner = cx.weak_entity();
+                            let drag_session = self.session.clone();
+                            let split_width = px((width - 2.0 * side_margin).max(0.0));
+                            let split_panes = group
+                                .tabs()
+                                .iter()
+                                .filter_map(|&pane| {
+                                    let tab = tabs_state.find(pane)?;
+                                    let marker = containers.marker(pane, tab.space, hide_default);
+                                    Some(SplitPaneView {
+                                        id: pane,
+                                        title: SharedString::from(Arc::clone(&tab.title)),
+                                        favicon: tab
+                                            .favicon
+                                            .and_then(|icon| session.resolve_image(icon)),
+                                        active: active_tab == Some(pane),
+                                        container_color: (marker.a() > 0)
+                                            .then(|| core_color_to_rgba(marker)),
+                                        session: self.session.clone(),
+                                        on_activate: Some(Box::new(cx.listener(
+                                            move |this, _, _, cx| {
+                                                if !this.drag.is_dragging() {
+                                                    this.request(cx, move |browser, cx| {
+                                                        browser.activate_tab(pane, cx);
+                                                    });
+                                                }
+                                            },
+                                        ))),
+                                    })
+                                })
+                                .collect();
+                            let cap = Rc::clone(&caption_collector);
+                            let probe = canvas(
+                                move |bounds, windows, _| {
+                                    cap.borrow_mut()
+                                        .push_horizontal_tab(windows.visual_bounds(bounds));
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0();
+                            let split = TabRow::new(id, slot_index, raw_title, None)
+                                .active(is_active)
+                                .position(slot_index + 1, total)
+                                .horizontal_split(split_width, px(pill_h), attached)
+                                .split_panes(split_panes)
+                                .recorder(Rc::clone(&recorder))
+                                .on_drag_press(move |pane, pos, origin, width, height, _, cx| {
+                                    let Some(pane_id) = pane else {
+                                        return;
+                                    };
+                                    let Some(session) = drag_session.upgrade() else {
+                                        return;
+                                    };
+                                    let live = session.read(cx);
+                                    let Some(tab) = live.store().tabs().find(pane_id) else {
+                                        return;
+                                    };
+                                    let label = SharedString::from(Arc::clone(&tab.title));
+                                    let favicon =
+                                        tab.favicon.and_then(|icon| live.resolve_image(icon));
+                                    drop(drag_owner.update(cx, |this, cx| {
+                                        this.arm_drag_press(
+                                            DragPressInfo {
+                                                source: DragSource::Tab(id),
+                                                pane,
+                                                label,
+                                                favicon,
+                                                origin: pos,
+                                                grab: Point {
+                                                    x: f32::from(pos.x - origin.x),
+                                                    y: f32::from(pos.y - origin.y),
+                                                },
+                                                width,
+                                                height,
+                                            },
+                                            cx,
+                                        );
+                                    }));
+                                });
+                            return Some(
+                                div()
+                                    .id(("h-split-tab", id.get()))
+                                    .relative()
+                                    .flex_none()
+                                    .ml(outer_ml)
+                                    .mr(outer_mr)
+                                    .w(px(width))
+                                    .h(px(strip_h))
+                                    .flex()
+                                    .items_center()
+                                    .children(group_fill)
+                                    .children(attached_shape)
+                                    .children(attached_flares)
+                                    .child(probe)
+                                    .child(div().w(split_width).mx(px(side_margin)).child(split))
+                                    .into_any_element(),
+                            );
+                        }
                         let icon = content.icon.then(|| {
                             div().flex_none().child(render_tab_icon_slot(
                                 favicon,
@@ -1204,6 +1326,21 @@ impl Render for HorizontalTabStrip {
                                 )
                             })
                         };
+                        let reset =
+                            (!content.centered && session.can_reset_pinned_tab(id)).then(|| {
+                                pinned_reset::strip_button(
+                                    id,
+                                    icon_color,
+                                    cx.listener(move |this, _, _, cx| {
+                                        if let Some(session) = this.session.upgrade() {
+                                            session.update(cx, |session, cx| {
+                                                session.reset_pinned_tab(id, cx);
+                                            });
+                                        }
+                                    }),
+                                    cx,
+                                )
+                            });
                         let close = content.close.then(|| {
                             div()
                                 .flex_none()
@@ -1218,6 +1355,7 @@ impl Render for HorizontalTabStrip {
                                     .icon_size(ICON_PACKS.tab_close_size)
                                     .color(icon_color)
                                     .when(!is_active, |btn| btn.revealed_by(H_TAB_GROUP))
+                                    .when(is_active, IconButton::tab_stop)
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             cx.stop_propagation();
@@ -1247,189 +1385,186 @@ impl Render for HorizontalTabStrip {
                             transparent
                         };
 
-                        Some(
-                            div()
-                                .id(("h-tab", id.get()))
-                                .role(Role::Tab)
-                                .aria_label(raw_title)
-                                .aria_selected(is_active)
-                                .aria_position_in_set(slot_index + 1)
-                                .aria_size_of_set(total)
-                                .group(H_TAB_GROUP)
-                                .relative()
-                                .flex_none()
-                                .ml(outer_ml)
-                                .mr(outer_mr)
-                                .w(px(width))
-                                .h(px(strip_h))
-                                .flex()
-                                .items_center()
-                                .children(group_fill)
-                                .children(attached_shape)
-                                .children(attached_flares)
-                                .child(probe)
-                                .child(
-                                    div()
-                                        .relative()
-                                        .w_full()
-                                        .mx(px(side_margin))
-                                        .h(px(pill_h))
-                                        .rounded(tab_radius)
-                                        .when(is_essential, |el| {
-                                            el.border(theme.spacing.favorite_active_border_width)
-                                                .border_color(pill_border)
-                                        })
-                                        .bg(pill_bg)
-                                        .when(!is_active, |el| el.hover(move |s| s.bg(hover)))
-                                        .flex()
-                                        .items_center()
-                                        .when(content.centered, Styled::justify_center)
-                                        .when(!content.centered, |el| {
-                                            el.gap(theme.spacing.tab_icon_gap)
-                                                .pl(theme.spacing.tab_padding)
-                                                .pr(theme.spacing.tab_padding / 2.0)
-                                        })
-                                        .text_color(text_color)
-                                        .font_family(theme.typography.family.clone())
-                                        .text_size(font_size)
-                                        .when_some(container_color, |el, color| {
-                                            el.child(
-                                                ContainerMarker::new(
-                                                    color,
-                                                    Corners::all(tab_radius),
-                                                )
+                        let tab_row = div()
+                            .id(("h-tab", id.get()))
+                            .role(Role::Tab)
+                            .aria_label(raw_title)
+                            .aria_selected(is_active)
+                            .aria_position_in_set(slot_index + 1)
+                            .aria_size_of_set(total)
+                            .group(H_TAB_GROUP)
+                            .relative()
+                            .flex_none()
+                            .ml(outer_ml)
+                            .mr(outer_mr)
+                            .w(px(width))
+                            .h(px(strip_h))
+                            .flex()
+                            .items_center()
+                            .children(group_fill)
+                            .children(attached_shape)
+                            .children(attached_flares)
+                            .child(probe)
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .mx(px(side_margin))
+                                    .h(px(pill_h))
+                                    .rounded(tab_radius)
+                                    .when(is_essential, |el| {
+                                        el.border(theme.spacing.favorite_active_border_width)
+                                            .border_color(pill_border)
+                                    })
+                                    .bg(pill_bg)
+                                    .when(!is_active, |el| el.hover(move |s| s.bg(hover)))
+                                    .flex()
+                                    .items_center()
+                                    .when(content.centered, Styled::justify_center)
+                                    .when(!content.centered, |el| {
+                                        el.gap(theme.spacing.tab_icon_gap)
+                                            .pl(theme.spacing.tab_padding)
+                                            .pr(theme.spacing.tab_padding / 2.0)
+                                    })
+                                    .text_color(text_color)
+                                    .font_family(theme.typography.family.clone())
+                                    .text_size(font_size)
+                                    .when_some(container_color, |el, color| {
+                                        el.child(
+                                            ContainerMarker::new(color, Corners::all(tab_radius))
                                                 .orientation(
                                                     ContainerMarkerOrientation::Horizontal,
                                                 ),
+                                        )
+                                    })
+                                    .children(icon)
+                                    .children(reset)
+                                    .children(title_elem)
+                                    .children(alert_indicator)
+                                    .children(close),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _w, cx| {
+                                    let (origin, w, h) = pill_bounds_down.borrow().map_or(
+                                        (event.position, width, pill_h),
+                                        |b| {
+                                            (
+                                                b.origin,
+                                                f32::from(b.size.width),
+                                                f32::from(b.size.height),
                                             )
+                                        },
+                                    );
+                                    this.arm_drag_press(
+                                        DragPressInfo {
+                                            source: DragSource::Tab(id),
+                                            pane: None,
+                                            label: drag_title.clone(),
+                                            favicon: drag_favicon.clone(),
+                                            origin: event.position,
+                                            grab: Point {
+                                                x: f32::from(event.position.x - origin.x),
+                                                y: f32::from(event.position.y - origin.y),
+                                            },
+                                            width: w,
+                                            height: h,
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .on_aux_click(middle_only(cx.listener(move |this, _, _, cx| {
+                                let session = this.session.upgrade();
+                                if let Some(session) = session
+                                    && session.read(cx).middle_click_sleeps(id)
+                                {
+                                    session.update(cx, |session, cx| {
+                                        session.middle_click_tab(id, cx);
+                                    });
+                                } else {
+                                    this.close_tab_from_mouse(id, cx);
+                                }
+                            })))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, _w, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(s) = this.session.upgrade() {
+                                        s.update(cx, |s, cx| {
+                                            let anchor =
+                                                s.surface_point_to_frame(false, event.position);
+                                            let _ = s.request_menu(
+                                                MenuKind::Tab,
+                                                id.get(),
+                                                anchor,
+                                                event.modifiers.shift,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                            )
+                            .on_hover(move |hovered, _window, cx| {
+                                if *hovered {
+                                    let Some((dragging, tab_width, update_delay)) = hover_entity
+                                        .update(cx, |this, _| {
+                                            if this.drag.is_dragging() {
+                                                return (true, 0.0, false);
+                                            }
+                                            let w = this
+                                                .last_widths
+                                                .active
+                                                .max(this.last_widths.inactive);
+                                            let changed = (w - this.hover_width).abs() > 0.5;
+                                            if changed {
+                                                this.hover_width = w;
+                                            }
+                                            (false, w, changed)
                                         })
-                                        .children(icon)
-                                        .children(title_elem)
-                                        .children(alert_indicator)
-                                        .children(close),
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, event: &MouseDownEvent, _w, cx| {
-                                        let (origin, w, h) = pill_bounds_down.borrow().map_or(
-                                            (event.position, width, pill_h),
-                                            |b| {
-                                                (
-                                                    b.origin,
-                                                    f32::from(b.size.width),
-                                                    f32::from(b.size.height),
-                                                )
-                                            },
-                                        );
-                                        this.arm_drag_press(
-                                            DragPressInfo {
-                                                source: DragSource::Tab(id),
-                                                pane: None,
-                                                label: drag_title.clone(),
-                                                favicon: drag_favicon.clone(),
-                                                origin: event.position,
-                                                grab: Point {
-                                                    x: f32::from(event.position.x - origin.x),
-                                                    y: f32::from(event.position.y - origin.y),
-                                                },
-                                                width: w,
-                                                height: h,
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Middle,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.close_tab_from_mouse(id, cx);
-                                    }),
-                                )
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |this, event: &MouseDownEvent, _w, cx| {
-                                        cx.stop_propagation();
-                                        if let Some(s) = this.session.upgrade() {
-                                            s.update(cx, |s, cx| {
-                                                let anchor =
-                                                    s.surface_point_to_frame(false, event.position);
-                                                let _ = s.request_menu(
-                                                    MenuKind::Tab,
-                                                    id.get(),
-                                                    anchor,
-                                                    event.modifiers.shift,
+                                        .ok()
+                                    else {
+                                        return;
+                                    };
+                                    if dragging {
+                                        return;
+                                    }
+                                    let Some(bounds) = *pill_bounds_hover.borrow() else {
+                                        return;
+                                    };
+                                    if let Some(s) = hover_session.upgrade() {
+                                        s.update(cx, |s, cx| {
+                                            if update_delay {
+                                                s.set_tab_preview_delay(
+                                                    tab_width,
+                                                    TAB_PINNED_WIDTH,
+                                                    TAB_STANDARD_WIDTH,
                                                     cx,
                                                 );
-                                            });
-                                        }
-                                    }),
-                                )
-                                .on_hover(move |hovered, _window, cx| {
-                                    if *hovered {
-                                        let Some((dragging, tab_width, update_delay)) =
-                                            hover_entity
-                                                .update(cx, |this, _| {
-                                                    if this.drag.is_dragging() {
-                                                        return (true, 0.0, false);
-                                                    }
-                                                    let w = this
-                                                        .last_widths
-                                                        .active
-                                                        .max(this.last_widths.inactive);
-                                                    let changed =
-                                                        (w - this.hover_width).abs() > 0.5;
-                                                    if changed {
-                                                        this.hover_width = w;
-                                                    }
-                                                    (false, w, changed)
-                                                })
-                                                .ok()
-                                        else {
-                                            return;
-                                        };
-                                        if dragging {
-                                            return;
-                                        }
-                                        let Some(bounds) = *pill_bounds_hover.borrow() else {
-                                            return;
-                                        };
-                                        if let Some(s) = hover_session.upgrade() {
-                                            s.update(cx, |s, cx| {
-                                                if update_delay {
-                                                    s.set_tab_preview_delay(
-                                                        tab_width,
-                                                        TAB_PINNED_WIDTH,
-                                                        TAB_STANDARD_WIDTH,
-                                                        cx,
-                                                    );
-                                                }
-                                                let anchor =
-                                                    s.surface_bounds_to_frame(false, bounds);
-                                                s.schedule_tab_preview(id, anchor, true, cx);
-                                            });
-                                        }
-                                    } else if let Some(s) = hover_session.upgrade() {
-                                        s.update(cx, |s, cx| s.note_tab_preview_exit(id, cx));
-                                    }
-                                })
-                                .on_click(cx.listener(
-                                    move |this, event: &gpui::ClickEvent, _, cx| {
-                                        if this.drag.is_dragging() {
-                                            return;
-                                        }
-                                        if event.click_count() == 2 {
-                                            this.request(cx, move |browser, cx| {
-                                                browser.request_tab_rename(id, cx);
-                                            });
-                                            return;
-                                        }
-                                        this.request(cx, move |browser, cx| {
-                                            browser.activate_tab(id, cx);
+                                            }
+                                            let anchor = s.surface_bounds_to_frame(false, bounds);
+                                            s.schedule_tab_preview(id, anchor, true, cx);
                                         });
-                                    },
-                                ))
-                                .into_any_element(),
-                        )
+                                    }
+                                } else if let Some(s) = hover_session.upgrade() {
+                                    s.update(cx, |s, cx| s.note_tab_preview_exit(id, cx));
+                                }
+                            })
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                                if this.drag.is_dragging() {
+                                    return;
+                                }
+                                if event.click_count() == 2 {
+                                    this.request(cx, move |browser, cx| {
+                                        browser.request_tab_rename(id, cx);
+                                    });
+                                    return;
+                                }
+                                this.request(cx, move |browser, cx| {
+                                    browser.activate_tab(id, cx);
+                                });
+                            }));
+                        Some(with_focus(DragSlotKey::Tab(id), tab_row, tab_radius))
                     }
                     DisplayedRow::PinnedHeader
                     | DisplayedRow::TodayHeader
@@ -1511,31 +1646,12 @@ impl Render for HorizontalTabStrip {
             None
         };
 
-        let new_tab_inner = IconButton::new(
-            "top-chrome-new-tab",
-            Icon::Role(IconRole::Add),
-            t!("sidebar-new-tab"),
-        )
-        .size(theme.spacing.button_size)
-        .icon_size(theme.spacing.icon_size)
-        .color(colors.icon)
-        .surface(colors.surface)
-        // New tab buttons follow the "New tab opens" setting (`shell.cpp:522-546`).
-        .on_click(cx.listener(|this, _, _, cx| {
-            if let Some(session) = this.session.upgrade() {
-                cx.defer(move |cx| session.update(cx, ShellSession::open_launcher));
-            }
-        }));
-        let new_tab_btn = div().flex_none().mx(theme.spacing.button_margin).child(
-            div()
-                .relative()
-                .size(theme.spacing.button_size)
-                .child(top_chrome_new_tab_probe(Rc::clone(&self.caption_controls)))
-                .child(new_tab_inner),
-        );
+        let new_tab_btn =
+            render_new_tab_button(&self.session, colors, &theme, &self.caption_controls);
 
         div()
             .id("horizontal-tab-strip-root")
+            .on_key_down(cx.listener(Self::on_strip_key_down))
             .relative()
             .size_full()
             .flex()

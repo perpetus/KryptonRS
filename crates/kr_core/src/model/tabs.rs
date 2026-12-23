@@ -29,6 +29,15 @@ impl Flag for TabFlag {
     }
 }
 
+/// A command on a window's tabs, from the New Tab menu or a browser shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabCommand {
+    Search,
+    CleanUp,
+    CloseDuplicates,
+    CloseAll,
+}
+
 /// A browser tab with its placement and presentation data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tab {

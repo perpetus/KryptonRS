@@ -1,12 +1,12 @@
 //! Virtualized command-bar suggestion list (`suggestion_list.cpp:23-607`).
 
-use std::{num::NonZeroU32, ops::Range, sync::Arc};
+use std::{num::NonZeroU32, rc::Rc, sync::Arc};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, FontWeight, HighlightStyle, Modifiers, MouseButton,
-    ObjectFit, RenderImage, Role, ScrollStrategy, SharedString, StyledText,
-    UniformListScrollHandle, Window, div, img, px, rgba, uniform_list,
+    Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, FontWeight, HighlightStyle,
+    ListAlignment, ListState, Modifiers, MouseButton, ObjectFit, Pixels, RenderImage, Role,
+    SharedString, StyledText, Window, div, ease_in_out, img, list, relative, rgba,
 };
 use kr_core::{
     core::flags::Flags,
@@ -14,12 +14,22 @@ use kr_core::{
         navigation::Disposition,
         suggestions::{Suggestion, SuggestionClassification, SuggestionKind, SuggestionTextStyle},
     },
+    state::command_bar::CommandBarState,
 };
 use kr_ui::{
-    ActiveTheme as _, Icon, IconArtwork, IconRole, IconSurface, IconView, tokens::search::OVERLAY,
+    ActiveTheme as _, Icon, IconArtwork, IconRole, IconSurface, IconView,
+    tokens::{motion::launcher as timing, search::OVERLAY},
 };
 
-use crate::chrome::image_cache::StoreImageCache;
+use crate::{
+    ShellHost,
+    chrome::{
+        image_cache::StoreImageCache,
+        tooltip::{tooltip_hover, tooltip_leave},
+    },
+};
+
+use super::{geometry::row_height, suggestion_motion::SuggestionMotion};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PressedRemove {
@@ -30,8 +40,10 @@ struct PressedRemove {
 
 /// View state owned by [`super::view::CommandBarView`] for rendering rows.
 pub(crate) struct SuggestionListState {
-    pub(crate) scroll_handle: UniformListScrollHandle,
+    pub(crate) scroll: ListState,
+    row_batch: Option<(u64, bool, bool)>,
     pub(crate) images: StoreImageCache,
+    pub(super) motion: SuggestionMotion,
     last_selected: Option<usize>,
     pub(crate) hovered_row: Option<usize>,
     pressed_remove: Option<PressedRemove>,
@@ -40,8 +52,10 @@ pub(crate) struct SuggestionListState {
 impl Default for SuggestionListState {
     fn default() -> Self {
         Self {
-            scroll_handle: UniformListScrollHandle::new(),
+            scroll: ListState::new(0, ListAlignment::Top, OVERLAY.row_height),
+            row_batch: None,
             images: StoreImageCache::default(),
+            motion: SuggestionMotion::default(),
             last_selected: None,
             hovered_row: None,
             pressed_remove: None,
@@ -52,9 +66,12 @@ impl Default for SuggestionListState {
 impl SuggestionListState {
     pub(crate) fn reset(&mut self) {
         self.images.clear();
+        self.scroll.reset(0);
+        self.row_batch = None;
         self.last_selected = None;
         self.hovered_row = None;
         self.pressed_remove = None;
+        self.motion.reset();
     }
 
     pub(crate) fn set_hovered(&mut self, index: usize, hovered: bool) -> bool {
@@ -97,13 +114,33 @@ impl SuggestionListState {
         pressed.index == index && pressed.request == request && pressed.generation == generation
     }
 
+    pub(super) fn sync_rows(&mut self, bar: &CommandBarState, clipboard: bool) {
+        let waiting = bar.waiting_for_suggestions();
+        let batch = (bar.suggestion_batch(), clipboard, waiting);
+        let new_count = usize::from(clipboard)
+            + if waiting {
+                usize::from(timing::PLACEHOLDER_COUNT)
+            } else {
+                bar.display_suggestions().len()
+            };
+        let previous_count = self.scroll.item_count();
+        if self.row_batch != Some(batch) || new_count != previous_count {
+            let retained = new_count.min(previous_count);
+            self.scroll
+                .splice(retained..previous_count, new_count - retained);
+            self.scroll.remeasure_items(0..retained);
+            self.row_batch = Some(batch);
+            self.last_selected = None;
+            self.hovered_row = None;
+        }
+    }
+
     pub(crate) fn sync_selection(&mut self, selected: Option<usize>, count: usize) {
         let valid = selected.filter(|&index| index < count);
         if valid != self.last_selected {
             self.last_selected = valid;
             if let Some(index) = valid {
-                self.scroll_handle
-                    .scroll_to_item(index, ScrollStrategy::Nearest);
+                self.scroll.scroll_to_reveal_item(index);
             }
         }
     }
@@ -254,7 +291,7 @@ fn render_suggestion_text(row: &Suggestion, selected: bool, cx: &App) -> AnyElem
             line = line.child(
                 div()
                     .whitespace_nowrap()
-                    .text_size(size)
+                    .text_size(theme.scale_font(size))
                     .font_weight(weight)
                     .text_color(color)
                     .child(SharedString::from(span.text.to_owned())),
@@ -298,57 +335,100 @@ fn render_suggestion_text(row: &Suggestion, selected: bool, cx: &App) -> AnyElem
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(theme.typography.size)
+        .text_size(theme.scale_font(theme.typography.size))
         .font_weight(FontWeight::MEDIUM)
         .text_color(foreground)
         .child(StyledText::new(combined).with_highlights(highlights))
         .into_any_element()
 }
 
-/// Wraps a `uniform_list` container sized to the visible suggestion rows.
-pub(crate) fn render_suggestion_viewport<V: 'static>(
-    count: usize,
-    max_height_dip: f32,
-    scroll_handle: &UniformListScrollHandle,
-    render_range: impl Fn(&mut V, Range<usize>, &mut Window, &mut Context<V>) -> Vec<AnyElement>
-    + 'static,
-    cx: &Context<V>,
+/// Bounded viewport with the same variable row metrics as the card geometry.
+pub(crate) fn render_suggestion_viewport(
+    height: Pixels,
+    state: ListState,
+    render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> AnyElement {
-    if count == 0 || max_height_dip <= 0.0 {
-        return div().into_any_element();
-    }
-    let list_height_dip = ((count as f32) * f32::from(OVERLAY.row_height)).min(max_height_dip);
-
     div()
         .id("command-bar-suggestions-host")
         .w_full()
-        .h(px(list_height_dip))
+        .h(height)
+        .flex_shrink_0()
         .px(OVERLAY.results_padding)
         .mb(OVERLAY.results_bottom_margin)
         .child(
-            uniform_list("command-bar-suggestions", count, cx.processor(render_range))
-                .track_scroll(scroll_handle)
+            list(state, render_row)
+                .fade_scrolled(timing::SCROLL_FADE)
                 .size_full(),
         )
         .into_any_element()
 }
 
-pub(crate) struct SuggestionRowSnapshot {
+pub(super) fn render_placeholder_row(index: usize, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let muted = theme.search.description;
+    let radius = theme.resolve_radius(OVERLAY.icon_radius);
+    let row = div()
+        .id(("command-bar-pending", index))
+        .w_full()
+        .h(row_height(false, false, theme))
+        .px(OVERLAY.row_padding_inline + OVERLAY.row_border_width)
+        .flex()
+        .items_center()
+        .gap(OVERLAY.icon_gap)
+        .child(
+            div()
+                .w(OVERLAY.rich_image_size + OVERLAY.icon_padding * 2.0)
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .size(theme.spacing.icon_size)
+                        .rounded(radius)
+                        .bg(muted),
+                ),
+        )
+        .child(
+            div()
+                .w(relative(0.55))
+                .h(timing::PLACEHOLDER_STROKE)
+                .rounded(radius)
+                .bg(muted),
+        );
+    let pulse = |phase: f32| 0.4 + (1.0 - (std::f32::consts::TAU * phase).cos().abs() * 0.5) * 0.3;
+    if theme.animations_enabled(cx) {
+        row.with_animation(
+            ("command-bar-pending-pulse", index),
+            Animation::new(theme.duration(timing::PULSE_MS))
+                .repeat_synced()
+                .with_steps(timing::PULSE_STEPS)
+                .with_easing(ease_in_out),
+            move |row, phase| row.opacity(pulse(phase)),
+        )
+        .into_any_element()
+    } else {
+        row.opacity(pulse(0.0)).into_any_element()
+    }
+}
+
+pub(crate) struct SuggestionRowSnapshot<'a> {
     pub(crate) index: usize,
+    pub(crate) key: u64,
     pub(crate) count: usize,
-    pub(crate) row: Suggestion,
+    pub(crate) row: &'a Suggestion,
     pub(crate) selected: bool,
     pub(crate) hovered: bool,
     pub(crate) request: Option<NonZeroU32>,
     pub(crate) generation: u64,
     pub(crate) bitmap: Option<Arc<RenderImage>>,
     pub(crate) can_remove: bool,
+    pub(crate) actionable: bool,
+    pub(crate) tooltip_host: &'a Rc<dyn ShellHost>,
     pub(crate) clipboard: bool,
 }
 
 /// Renders one visible suggestion row using [`cx.listener`] directly on view `V`.
 pub(crate) fn render_suggestion_row<V: 'static>(
-    snap: &SuggestionRowSnapshot,
+    snap: &SuggestionRowSnapshot<'_>,
     cx: &Context<V>,
     on_hover: impl Fn(&mut V, usize, bool, &mut Context<V>) + 'static,
     on_choose: impl Fn(&mut V, usize, Disposition, &mut Context<V>) + Clone + 'static,
@@ -357,6 +437,7 @@ pub(crate) fn render_suggestion_row<V: 'static>(
 ) -> AnyElement {
     let SuggestionRowSnapshot {
         index,
+        key,
         count,
         row,
         selected,
@@ -365,6 +446,8 @@ pub(crate) fn render_suggestion_row<V: 'static>(
         generation,
         bitmap,
         can_remove,
+        actionable,
+        tooltip_host,
         clipboard,
     } = snap;
     let clipboard = *clipboard;
@@ -375,6 +458,7 @@ pub(crate) fn render_suggestion_row<V: 'static>(
     let request = *request;
     let generation = *generation;
     let can_remove = *can_remove;
+    let actionable = *actionable;
     let theme = cx.theme().clone();
     let transparent = rgba(0x0000_0000);
     let bg = if selected {
@@ -395,7 +479,8 @@ pub(crate) fn render_suggestion_row<V: 'static>(
         theme.search.description
     };
 
-    let icon_size = if row.rich_image {
+    let rich_image = row.rich_image && row.icon.is_some();
+    let icon_size = if rich_image {
         OVERLAY.rich_image_size
     } else {
         theme.spacing.icon_size
@@ -436,20 +521,23 @@ pub(crate) fn render_suggestion_row<V: 'static>(
     let on_choose_middle = on_choose;
 
     let mut item = div()
-        .id(("command-bar-suggestion", index))
+        .id(("command-bar-suggestion", *key))
         .role(Role::ListItem)
         .aria_label(accessible_name)
         .aria_position_in_set(index + 1)
         .aria_size_of_set(count)
         .aria_selected(selected)
         .w_full()
-        .h(OVERLAY.row_height)
+        .h(row_height(rich_image, clipboard, &theme))
+        .font_family(theme.typography.family.clone())
+        .line_height(relative(OVERLAY.line_height))
         .px(OVERLAY.row_padding_inline)
         .py(OVERLAY.row_padding_block)
         .border(OVERLAY.row_border_width)
         .border_color(transparent)
         .rounded(theme.resolve_radius(OVERLAY.row_radius))
         .bg(bg)
+        .when(!selected, |row| row.active(|s| s.bg(theme.search.hover)))
         .flex()
         .flex_row()
         .items_center()
@@ -465,12 +553,16 @@ pub(crate) fn render_suggestion_row<V: 'static>(
         .on_mouse_up(
             MouseButton::Middle,
             cx.listener(move |this, _, _window, cx| {
-                on_choose_middle(this, index, Disposition::NewBackgroundTab, cx);
+                if actionable {
+                    on_choose_middle(this, index, Disposition::NewBackgroundTab, cx);
+                }
                 cx.stop_propagation();
             }),
         )
         .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
-            on_choose_left(this, index, click_disposition(event.modifiers()), cx);
+            if actionable {
+                on_choose_left(this, index, click_disposition(event.modifiers()), cx);
+            }
         }))
         .child(
             div()
@@ -519,7 +611,7 @@ pub(crate) fn render_suggestion_row<V: 'static>(
                 .flex_shrink_0()
                 .child(
                     div()
-                        .text_size(theme.typography.size_small)
+                        .text_size(theme.scale_font(theme.typography.size_small))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(detail_color)
                         .child(row.description.clone()),
@@ -544,9 +636,11 @@ pub(crate) fn render_suggestion_row<V: 'static>(
     }
 
     if show_remove && let Some(req) = request {
+        let remove_id = gpui::ElementId::from(("command-bar-remove", *key));
+        let tooltip_host = Rc::clone(tooltip_host);
         item = item.child(
             div()
-                .id(("command-bar-remove", index))
+                .id(remove_id.clone())
                 .role(Role::Button)
                 .aria_label(kr_i18n::t!("address-remove-suggestion"))
                 .ml(OVERLAY.icon_gap)
@@ -559,9 +653,23 @@ pub(crate) fn render_suggestion_row<V: 'static>(
                 .flex_shrink_0()
                 .hover(|s| s.bg(theme.palette.button_hover))
                 .active(|s| s.bg(theme.palette.button_pressed))
+                .on_hover(move |hovered, window, cx| {
+                    if *hovered {
+                        tooltip_hover(
+                            remove_id.clone(),
+                            kr_i18n::t!("address-remove-suggestion"),
+                            Rc::clone(&tooltip_host),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        tooltip_leave(&remove_id, cx);
+                    }
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _window, cx| {
+                        crate::chrome::tooltip::tooltip_dismiss(cx);
                         on_remove_down(this, index, req, generation);
                         cx.stop_propagation();
                     }),

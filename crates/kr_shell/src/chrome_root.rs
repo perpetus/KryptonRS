@@ -3,32 +3,50 @@
 //!
 //! Each surface separates its steady content subtree ([`ChromeSurfaceContent`],
 //! mounted as a `.cached(...)` definite-size entity) from the lightweight
-//! animated reveal wrapper ([`ChromeRoot`]). During compact-mode reveal
-//! transitions, `on_next_frame` notifies only the outer wrapper so the inner
-//! backdrop, sidebar, tab list, and toolbar are never re-rendered or re-laid-out
-//! per animation frame.
+//! animated reveal wrapper ([`ChromeRoot`]). The compositor runs compact-mode
+//! slides on a window of their own. Where it can't, `on_next_frame` notifies only
+//! the outer wrapper so the inner backdrop, sidebar, tab list, and toolbar are
+//! never re-rendered or re-laid-out per animation frame.
 
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, IntoElement, KeyDownEvent, Render,
-    StyleRefinement, Subscription, Window, div, px,
+    AnyElement, App, Context, DispatchPhase, Entity, EventEmitter, IntoElement, KeyDownEvent,
+    Render, ScrollEvent, StyleRefinement, Subscription, SubtreeTransform, Task, Window, canvas,
+    div, point, px, transformed,
 };
 use kr_core::{
-    core::geometry::Rect, layout::shell_layout::ShellLayout, model::layout::ToolbarLayout,
+    core::geometry::Rect,
+    layout::shell_layout::ShellLayout,
+    model::{
+        layout::{TabLayout, ToolbarLayout},
+        window::{AnchorTarget, Element},
+    },
 };
-use kr_ui::{ActiveTheme as _, FadeTextCache};
+use kr_ui::{
+    ActiveTheme as _, FadeTextCache, focus_stop,
+    tokens::library_panel::{PANEL_IDLE_SECS, SIDEBAR_FADE_SCALE},
+};
 
 use crate::{
     ChromeSurface, ShellSession,
     chrome::{
         backdrop::{ThemeBackdropView, core_color_to_rgba},
         floating::FloatingChrome,
+        keyboard::{self, SurfaceEdges},
         reveal::{ChromeRevealState, RevealMotion, RevealSample},
+        reveal_slide::{RevealSlide, SlidingReveal},
     },
-    header::{seamless_motion::SeamlessBandMotion, top_chrome::render_top_chrome},
+    header::{
+        quick_bar::QuickBar, seamless_motion::SeamlessBandMotion, top_chrome::render_top_chrome,
+    },
     host::forward_unhandled_root_key,
+    library::LibraryPanel,
+    onboarding::OnboardingView,
 };
 
 /// Whether Only Sidebar's revealed top caption strip borrows `ToolbarReveal`
@@ -46,19 +64,13 @@ fn is_caption_bar(layout: &ShellLayout) -> bool {
 pub fn mount_chrome(
     session: &Entity<ShellSession>,
     surface: ChromeSurface,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> Entity<ChromeRoot> {
+    window.set_context_entity(session.entity_id(), cx);
     crate::chrome::text_menu::install(window, session.downgrade(), cx);
-    if kr_ui::composition_layer::system_composition_probe_enabled() {
-        static LOGGED: std::sync::Once = std::sync::Once::new();
-        let result = window.enable_system_composition();
-        LOGGED.call_once(|| match result {
-            Ok(_) => log::warn!("chrome: steady-window compositor probe: system target active"),
-            Err(error) => {
-                log::warn!("chrome: steady-window compositor probe: legacy fallback ({error})");
-            }
-        });
+    if kr_ui::composition_layer::system_composition_enabled() {
+        drop(window.enable_system_composition());
     }
     cx.new(|cx| ChromeRoot::new(session.clone(), surface, cx))
 }
@@ -74,6 +86,10 @@ struct ChromeSurfaceContent {
     surface: ChromeSurface,
     address_fade: FadeTextCache,
     seamless_band: SeamlessBandMotion,
+    /// Created on first open and dropped once the Library has idled.
+    library: Option<Entity<LibraryPanel>>,
+    /// The quick window's bar, which stands in for the toolbar.
+    quick_bar: Option<Entity<QuickBar>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -85,20 +101,69 @@ impl ChromeSurfaceContent {
             let signal = match surface {
                 ChromeSurface::Sidebar | ChromeSurface::SidebarReveal => guard.sidebar_signal(),
                 ChromeSurface::Toolbar | ChromeSurface::ToolbarReveal => guard.toolbar_signal(),
+                ChromeSurface::Library => guard.library_signal(),
                 ChromeSurface::Onboarding => guard.onboarding_signal(),
             };
             (guard.backdrop_entity(surface), signal)
         };
         subscriptions.push(cx.observe(&surface_signal, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe(&backdrop, |_, _, cx| cx.notify()));
+        if surface == ChromeSurface::Sidebar {
+            let motion = session.read(cx).library_motion();
+            subscriptions.push(cx.observe(&motion, |_, _, cx| cx.notify()));
+        }
 
         Self {
             session,
             surface,
             address_fade: FadeTextCache::with_capacity(2),
             seamless_band: SeamlessBandMotion::default(),
+            library: None,
+            quick_bar: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn library_panel(&mut self, cx: &mut Context<Self>) -> Entity<LibraryPanel> {
+        let session = &self.session;
+        self.library
+            .get_or_insert_with(|| cx.new(|cx| LibraryPanel::new(session, cx)))
+            .clone()
+    }
+
+    /// The panel over its own backdrop, which fills the whole window. The root
+    /// clips both to the width it shows.
+    fn render_library(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let layout = self.session.read(cx).library_layout();
+        let backdrop = self.render_backdrop(cx);
+        let panel = self.library_panel(cx).cached(
+            StyleRefinement::default()
+                .w(px(layout.bounds.width.max(0.0)))
+                .h(px(layout.bounds.height.max(0.0))),
+        );
+        let theme = cx.theme();
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .font_family(theme.typography.family.clone())
+            .text_size(theme.scale_font(theme.typography.size))
+            .text_color(theme.chrome_ink.text)
+            .children(backdrop)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .map(|el| {
+                        if layout.on_right {
+                            el.right_0()
+                        } else {
+                            el.left_0()
+                        }
+                    })
+                    .child(panel),
+            )
+            .into_any_element()
     }
 
     fn render_sidebar_contents(&self, cx: &Context<Self>) -> AnyElement {
@@ -118,6 +183,19 @@ impl ChromeSurfaceContent {
             .size_full()
             .child(sidebar_view)
             .child(splitter_entity)
+            .into_any_element()
+    }
+
+    fn render_quick_bar(&mut self, layout: &ShellLayout, cx: &mut Context<Self>) -> AnyElement {
+        let session = &self.session;
+        self.quick_bar
+            .get_or_insert_with(|| cx.new(|cx| QuickBar::new(session, cx)))
+            .clone()
+            .cached(
+                StyleRefinement::default()
+                    .w(px(layout.toolbar.width.max(0.0)))
+                    .h(px(layout.toolbar.height.max(0.0))),
+            )
             .into_any_element()
     }
 
@@ -149,7 +227,7 @@ impl ChromeSurfaceContent {
         let duration = if animate && theme.animations_enabled(cx) {
             theme.duration(theme.motion.seamless_toolbar_ms)
         } else {
-            std::time::Duration::ZERO
+            Duration::ZERO
         };
         let seamless_fill = self.seamless_band.sample(requested, duration, window);
         let (workspace_ink, changing_ink) = self.session.read(cx).control_ink(cx);
@@ -211,6 +289,26 @@ impl Render for ChromeSurfaceContent {
             ChromeSurface::Sidebar | ChromeSurface::SidebarReveal => {
                 let backdrop = self.render_backdrop(cx);
                 let contents = self.render_sidebar_contents(cx);
+                // The open Library fades the docked sidebar over its backdrop.
+                let fade = if self.surface == ChromeSurface::Sidebar {
+                    let motion = self.session.read(cx).library_motion();
+                    motion.read(cx).sidebar_fade()
+                } else {
+                    0.0
+                };
+                let contents = if fade > 0.0 {
+                    transformed(
+                        contents,
+                        SubtreeTransform {
+                            scale: 1.0 - SIDEBAR_FADE_SCALE * fade,
+                            opacity: 1.0 - fade,
+                            ..SubtreeTransform::default()
+                        },
+                    )
+                    .into_any_element()
+                } else {
+                    contents
+                };
                 div()
                     .relative()
                     .size_full()
@@ -236,10 +334,15 @@ impl Render for ChromeSurfaceContent {
                     .text_color(text_color)
                     .children(backdrop)
                     .when(!caption_only, |el| {
-                        el.child(self.render_toolbar_contents(window, cx))
+                        el.child(if layout.quick {
+                            self.render_quick_bar(&layout, cx)
+                        } else {
+                            self.render_toolbar_contents(window, cx)
+                        })
                     })
                     .into_any_element()
             }
+            ChromeSurface::Library => self.render_library(cx),
             ChromeSurface::Onboarding => div().size_full().into_any_element(),
         }
     }
@@ -266,6 +369,7 @@ pub struct ChromeRoot {
     surface: ChromeSurface,
     content: Entity<ChromeSurfaceContent>,
     reveal: ChromeRevealState,
+    slide: RevealSlide,
     settled_visible: Option<bool>,
     /// Retained geometry of the last active `ToolbarReveal` bar so its retract
     /// animation keeps the outgoing surface dimensions after the layout clears
@@ -273,10 +377,23 @@ pub struct ChromeRoot {
     last_toolbar_bar: Rect,
     last_toolbar_island: Rect,
     last_toolbar_flush: bool,
+    edges: SurfaceEdges,
+    library_open: bool,
+    library_wants_focus: bool,
+    library_idle: Option<Task<()>>,
+    /// First-run setup, on its own surface only.
+    onboarding: Option<Entity<OnboardingView>>,
+    _library_motion: Option<Subscription>,
     _session_subscription: Subscription,
 }
 
 impl EventEmitter<ChromeRootEvent> for ChromeRoot {}
+
+impl SlidingReveal for ChromeRoot {
+    fn reveal(&self) -> &ChromeRevealState {
+        &self.reveal
+    }
+}
 
 impl ChromeRoot {
     fn new(session: Entity<ShellSession>, surface: ChromeSurface, cx: &mut Context<Self>) -> Self {
@@ -285,6 +402,7 @@ impl ChromeRoot {
             ChromeSurface::Sidebar
             | ChromeSurface::Toolbar
             | ChromeSurface::SidebarReveal
+            | ChromeSurface::Library
             | ChromeSurface::Onboarding => RevealMotion::SidebarSlide,
         };
         let content = cx.new(|cx| ChromeSurfaceContent::new(session.clone(), surface, cx));
@@ -293,18 +411,41 @@ impl ChromeRoot {
             cx.notify();
         });
 
+        let library_motion = matches!(
+            surface,
+            ChromeSurface::Library | ChromeSurface::SidebarReveal
+        )
+        .then(|| {
+            let motion = session.read(cx).library_motion();
+            cx.observe(&motion, |this, _, cx| {
+                this.sync_library(cx);
+                cx.notify();
+            })
+        });
+
+        let onboarding = (surface == ChromeSurface::Onboarding)
+            .then(|| cx.new(|cx| OnboardingView::new(session.clone(), cx)));
+
         let mut root = Self {
             session,
             surface,
             content,
             reveal: ChromeRevealState::new(initial_motion),
+            slide: RevealSlide::default(),
             settled_visible: None,
             last_toolbar_bar: Rect::default(),
             last_toolbar_island: Rect::default(),
             last_toolbar_flush: false,
+            edges: SurfaceEdges::new(cx),
+            library_open: false,
+            library_wants_focus: false,
+            library_idle: None,
+            onboarding,
+            _library_motion: library_motion,
             _session_subscription: session_subscription,
         };
         root.sync_reveal(cx);
+        root.sync_library(cx);
         root
     }
 
@@ -312,6 +453,12 @@ impl ChromeRoot {
     #[must_use]
     pub const fn surface(&self) -> ChromeSurface {
         self.surface
+    }
+
+    /// Tells a reveal root that its window holds no other surface, which lets
+    /// the compositor slide the whole window.
+    pub const fn set_owns_window(&mut self) {
+        self.slide.owns_window = true;
     }
 
     /// Whether this reveal root has finished sliding in and stays shown. The
@@ -345,19 +492,33 @@ impl ChromeRoot {
                 };
                 (revealed, motion)
             }
-            ChromeSurface::Sidebar | ChromeSurface::Toolbar | ChromeSurface::Onboarding => return,
+            ChromeSurface::Sidebar
+            | ChromeSurface::Toolbar
+            | ChromeSurface::Library
+            | ChromeSurface::Onboarding => return,
+        };
+        let covered = if self.surface == ChromeSurface::SidebarReveal {
+            session.library_motion().read(cx).sidebar_fade()
+        } else {
+            0.0
         };
         let theme = cx.theme();
         let animate = theme.animations_enabled(cx);
         let scale = theme.customization.motion_speed.scale();
-        if self.reveal.set_revealed(revealed, motion, animate, scale) {
+        if self
+            .reveal
+            .set_revealed(revealed, motion, covered, animate, scale)
+        {
             self.settled_visible = None;
+            self.slide.restart();
         }
     }
 
     fn step_reveal(&mut self, sample: RevealSample, window: &Window, cx: &Context<Self>) {
         let weak = cx.entity().downgrade();
-        if sample.animating {
+        if self.slide.running() {
+            self.settled_visible = None;
+        } else if sample.animating {
             self.settled_visible = None;
             window.on_next_frame(move |_, cx| {
                 drop(weak.update(cx, |_, cx| cx.notify()));
@@ -379,6 +540,131 @@ impl ChromeRoot {
         }
     }
 
+    /// Follows the Library opening and closing.
+    fn sync_library(&mut self, cx: &mut Context<Self>) {
+        if self.surface != ChromeSurface::Library {
+            return;
+        }
+        let motion = self.session.read(cx).library_motion();
+        let open = motion.read(cx).is_open();
+        if open == self.library_open {
+            return;
+        }
+        self.library_open = open;
+        self.library_wants_focus = open;
+        self.settled_visible = None;
+        if open {
+            self.library_idle = None;
+            return;
+        }
+        if let Some(panel) = self.content.read(cx).library.clone() {
+            panel.update(cx, LibraryPanel::closing);
+        }
+        self.library_idle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(PANEL_IDLE_SECS))
+                .await;
+            let _dropped = this.update(cx, |this, cx| {
+                this.library_idle = None;
+                this.content.update(cx, |content, _| content.library = None);
+            });
+        }));
+    }
+
+    /// Drives the slide from this window's frames, then reports its end.
+    fn step_library(&self, window: &Window, cx: &Context<Self>) {
+        let motion = self.session.read(cx).library_motion();
+        let now = *motion.read(cx);
+        if now.moving() {
+            window.on_next_frame(move |_, cx| {
+                let scale = cx.theme().customization.motion_speed.scale();
+                motion.update(cx, |motion, cx| {
+                    cx.notify();
+                    motion.advance(Instant::now(), scale);
+                });
+            });
+            return;
+        }
+        let visible = now.visible();
+        if self.settled_visible == Some(visible) {
+            return;
+        }
+        let weak = cx.entity().downgrade();
+        window.on_next_frame(move |_, cx| {
+            let current = *motion.read(cx);
+            if current.moving() || current.visible() != visible {
+                return;
+            }
+            let _settled = weak.update(cx, |this, cx| {
+                if this.settled_visible != Some(visible) {
+                    this.settled_visible = Some(visible);
+                    cx.emit(ChromeRootEvent::RevealSettled { visible });
+                }
+            });
+        });
+    }
+
+    fn render_library(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        self.step_library(window, cx);
+        let (motion, region, on_right) = {
+            let session = self.session.read(cx);
+            (
+                *session.library_motion().read(cx),
+                session.library_region(),
+                session.library_layout().on_right,
+            )
+        };
+        if !motion.visible() || region.is_empty() {
+            return div().into_any_element();
+        }
+        if std::mem::take(&mut self.library_wants_focus) {
+            let content = self.content.clone();
+            window.on_next_frame(move |window, cx| {
+                let panel = content.update(cx, ChromeSurfaceContent::library_panel);
+                panel.update(cx, |panel, cx| panel.focus(window, cx));
+            });
+        }
+        let width = motion.shown_width();
+        let travel = width * (1.0 - motion.progress());
+        let session = self.session.clone();
+        let place = |el: gpui::Div| {
+            if on_right { el.right_0() } else { el.left_0() }
+        };
+        div()
+            .id("chrome-library")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .on_hover(move |hovered, _, cx| {
+                session.update(cx, |s, cx| {
+                    s.set_surface_hover(ChromeSurface::Library, *hovered, cx);
+                });
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .h_full()
+                    .w(px(width))
+                    .overflow_hidden()
+                    .map(|el| {
+                        if on_right {
+                            el.right(px(-travel))
+                        } else {
+                            el.left(px(-travel))
+                        }
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .map(place)
+                            .child(self.cached_content(region.width, region.height)),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn cached_content(&self, width: f32, height: f32) -> impl IntoElement {
         self.content.clone().cached(
             StyleRefinement::default()
@@ -387,12 +673,95 @@ impl ChromeRoot {
         )
     }
 
+    /// Keeps the sidebar listening to a swipe that pulls the Library in.
+    ///
+    /// The panel pushes the sidebar out from under the pointer, and a scroll
+    /// only reaches what is there. Without this the sidebar would miss the lift
+    /// and leave the panel halfway.
+    fn library_swipe_capture(&self) -> impl IntoElement + use<> {
+        let session = self.session.downgrade();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let sidebar = session.upgrade().and_then(|session| {
+                        let session = session.read(cx);
+                        session.library_swiping().then(|| session.sidebar_entity())
+                    });
+                    if let Some(sidebar) = sidebar {
+                        sidebar.update(cx, |sidebar, cx| {
+                            sidebar.on_scroll_wheel(event, window, cx);
+                        });
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// The surfaces whose controls Tab walks through and out of to the page.
+    const fn is_steady_chrome(&self) -> bool {
+        matches!(
+            self.surface,
+            ChromeSurface::Sidebar
+                | ChromeSurface::Toolbar
+                | ChromeSurface::SidebarReveal
+                | ChromeSurface::ToolbarReveal
+        )
+    }
+
+    /// Gives the keyboard to the control the host names
+    /// (`ShellView::TryNativeFocus`, `shell_view.cpp:1672-1690`).
+    pub fn focus_target(&self, target: AnchorTarget, window: &mut Window, cx: &mut Context<Self>) {
+        focus_stop::note_focus_arrived(window, cx);
+        let sidebar = matches!(
+            self.surface,
+            ChromeSurface::Sidebar | ChromeSurface::SidebarReveal
+        );
+        if let Some(control) = keyboard::control_id(target, sidebar) {
+            focus_stop::request_focus(control, window, cx);
+            return;
+        }
+        let tab = match target {
+            AnchorTarget::Tab(id) => Some(id),
+            AnchorTarget::Element(Element::Toolbar) => {
+                self.edges.enter(window, cx);
+                return;
+            }
+            AnchorTarget::Element(_) | AnchorTarget::Action(_) => None,
+        };
+        let session = self.session.read(cx);
+        if session.layout().tabs == TabLayout::Vertical {
+            let sidebar = session.sidebar_entity();
+            sidebar.update(cx, |sidebar, cx| sidebar.focus_tab(tab, window, cx));
+        } else {
+            let strip = session.horizontal_strip_entity();
+            strip.update(cx, |strip, cx| strip.focus_tab(tab, window, cx));
+        }
+    }
+
+    /// Takes the focus rectangle away once the page has the keyboard.
+    pub fn release_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.session.read(cx).text_input_focused() {
+            focus_stop::release_focus(window, cx);
+        }
+    }
+
     fn on_unhandled_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_steady_chrome() && self.edges.on_key_down(event, &self.session, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let (host, text_input_focused) = {
             let session = self.session.read(cx);
             (Rc::clone(session.host()), session.text_input_focused())
@@ -414,7 +783,10 @@ impl Render for ChromeRoot {
                 div()
                     .size_full()
                     .on_key_down(cx.listener(Self::on_unhandled_key_down))
+                    .child(self.edges.start())
                     .child(self.cached_content(layout.sidebar.width, layout.sidebar.height))
+                    .child(self.library_swipe_capture())
+                    .child(self.edges.end())
                     .into_any_element()
             }
             ChromeSurface::Toolbar => {
@@ -424,21 +796,39 @@ impl Render for ChromeRoot {
                 div()
                     .size_full()
                     .on_key_down(cx.listener(Self::on_unhandled_key_down))
+                    .child(self.edges.start())
                     .child(self.cached_content(layout.toolbar.width, layout.toolbar.height))
+                    .child(self.edges.end())
                     .into_any_element()
             }
             ChromeSurface::SidebarReveal => {
                 let sample = self.reveal.sample();
-                self.step_reveal(sample, window, cx);
-                if !sample.visible {
-                    return div().into_any_element();
-                }
                 let hidden_dx = if layout.sidebar_on_right {
                     layout.sidebar_island.width
                 } else {
                     -layout.sidebar_island.width
                 };
-                let offset_x = hidden_dx * (1.0 - sample.progress);
+                // An open Library pushes the sidebar back out. One that is
+                // leaving already started from there.
+                let covered = if self.reveal.is_revealed() {
+                    let motion = self.session.read(cx).library_motion();
+                    motion.read(cx).sidebar_fade()
+                } else {
+                    0.0
+                };
+                let away = self.slide.draw(
+                    &self.reveal,
+                    sample,
+                    covered,
+                    point(px(hidden_dx), px(0.0)),
+                    window,
+                    cx,
+                );
+                self.step_reveal(sample, window, cx);
+                if !sample.visible {
+                    return div().into_any_element();
+                }
+                let offset_x = hidden_dx * away;
                 let session = self.session.clone();
                 let cached = self.cached_content(layout.sidebar.width, layout.sidebar.height);
 
@@ -453,6 +843,7 @@ impl Render for ChromeRoot {
                             s.set_surface_hover(ChromeSurface::SidebarReveal, *hovered, cx);
                         });
                     })
+                    .child(self.edges.start())
                     .child(
                         div()
                             .relative()
@@ -467,14 +858,12 @@ impl Render for ChromeRoot {
                                 cached,
                             )),
                     )
+                    .child(self.library_swipe_capture())
+                    .child(self.edges.end())
                     .into_any_element()
             }
             ChromeSurface::ToolbarReveal => {
                 let sample = self.reveal.sample();
-                self.step_reveal(sample, window, cx);
-                if !sample.visible {
-                    return div().into_any_element();
-                }
                 let caption_bar = is_caption_bar(&layout);
                 let (bar, island, flush) = if caption_bar {
                     (layout.caption_strip, layout.caption_strip, true)
@@ -501,10 +890,20 @@ impl Render for ChromeRoot {
                 }
                 let top_slide = layout.horizontal_compact();
                 let offset_y = if top_slide {
-                    -island.height * (1.0 - sample.progress)
+                    let hidden_dy = -island.height;
+                    let hidden = point(px(0.0), px(hidden_dy));
+                    hidden_dy
+                        * self
+                            .slide
+                            .draw(&self.reveal, sample, 0.0, hidden, window, cx)
                 } else {
+                    self.slide.stop(window);
                     0.0
                 };
+                self.step_reveal(sample, window, cx);
+                if !sample.visible {
+                    return div().into_any_element();
+                }
                 let clip_height = if top_slide {
                     island.height
                 } else {
@@ -525,6 +924,7 @@ impl Render for ChromeRoot {
                             s.set_surface_hover(ChromeSurface::ToolbarReveal, *hovered, cx);
                         });
                     })
+                    .child(self.edges.start())
                     .child(
                         div()
                             .relative()
@@ -540,11 +940,14 @@ impl Render for ChromeRoot {
                                 cached,
                             )),
                     )
+                    .child(self.edges.end())
                     .into_any_element()
             }
+            ChromeSurface::Library => self.render_library(window, cx),
             ChromeSurface::Onboarding => div()
                 .size_full()
                 .on_key_down(cx.listener(Self::on_unhandled_key_down))
+                .children(self.onboarding.clone())
                 .into_any_element(),
         }
     }

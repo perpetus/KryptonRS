@@ -287,9 +287,7 @@ impl LibraryRows {
                         let row = present_download(download)?;
                         ((library_search_matches(&row.value.file_name, query)
                             || library_search_matches(&row.value.source_host, query))
-                            && state
-                                .download_group
-                                .is_none_or(|group| group == row.value.file_group)
+                            && state.download_groups.accepts(row.value.file_group)
                             && range.contains(row.value.time_ms))
                         .then_some(RowSource::Download(index))
                     }),
@@ -297,7 +295,7 @@ impl LibraryRows {
         if self.rows.is_empty() {
             self.empty = Some(
                 if query.is_empty()
-                    && state.download_group.is_none()
+                    && state.download_groups.is_empty()
                     && when == LibraryWhen::AnyTime
                 {
                     LibraryText::LibraryDownloadsEmpty
@@ -360,7 +358,18 @@ impl LibraryRows {
             }) {
                 heading = None;
             }
+            // Boosts form one list by name, without the browser's groups.
+            let heading = heading.filter(|_| history);
             self.rows.push(RowSource::Item { index, heading });
+        }
+        if !history {
+            let items = state.items(state.section);
+            self.rows.sort_by_cached_key(|row| match *row {
+                RowSource::Item { index, .. } => items
+                    .get(index)
+                    .map(|item| (item.title.to_lowercase(), item.subtitle.to_lowercase())),
+                RowSource::Download(_) => None,
+            });
         }
         if self.rows.is_empty() && !self.loading {
             let filtered_history = history_state.is_some_and(|history| {

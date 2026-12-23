@@ -1,0 +1,274 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:11:29 +0530
+Subject: [PATCH 48/59] windows: Warm attached graphics before the first window
+
+---
+ crates/gpui_platform/src/gpui_platform.rs     | 12 +++
+ .../src/fast/attached.rs                      | 12 ++-
+ .../src/fast/attached_graphics.rs             | 84 +++++++++++++++++++
+ crates/gpui_platform_windows/src/fast/mod.rs  |  1 +
+ .../src/gpui_platform_windows.rs              |  1 +
+ crates/gpui_platform_windows/src/platform.rs  | 30 +++++--
+ 6 files changed, 131 insertions(+), 9 deletions(-)
+ create mode 100644 crates/gpui_platform_windows/src/fast/attached_graphics.rs
+
+diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
+index 8057578f..ce23d8e6 100644
+--- a/crates/gpui_platform/src/gpui_platform.rs
++++ b/crates/gpui_platform/src/gpui_platform.rs
+@@ -27,6 +27,18 @@ pub fn application_attached() -> gpui::Result<gpui::Application> {
+     Ok(gpui::Application::with_platform(Rc::new(platform)))
+ }
+ 
++#[cfg(target_os = "windows")]
++pub use gpui_platform_windows::AttachedGraphicsWarmup;
++
++/// Attaches to the host's Windows STA, opening graphics at first window use.
++#[cfg(target_os = "windows")]
++pub fn application_attached_lazy(
++    warmup: Option<AttachedGraphicsWarmup>,
++) -> gpui::Result<gpui::Application> {
++    let platform = gpui_platform_windows::WindowsPlatform::new_attached_lazy(warmup)?;
++    Ok(gpui::Application::with_platform(Rc::new(platform)))
++}
++
+ pub fn headless() -> gpui::Application {
+     gpui::Application::with_platform(current_platform(true))
+ }
+diff --git a/crates/gpui_platform_windows/src/fast/attached.rs b/crates/gpui_platform_windows/src/fast/attached.rs
+index 2e0d1be0..ffa6be9c 100644
+--- a/crates/gpui_platform_windows/src/fast/attached.rs
++++ b/crates/gpui_platform_windows/src/fast/attached.rs
+@@ -8,7 +8,7 @@ use windows::{
+     },
+ };
+ 
+-use crate::WindowsPlatform;
++use crate::{AttachedGraphicsWarmup, WindowsPlatform};
+ 
+ impl WindowsPlatform {
+     /// Construct a windowed platform on the host's existing OLE STA thread.
+@@ -17,8 +17,18 @@ impl WindowsPlatform {
+     /// this thread. Drop the application and platform on the same thread
+     /// after closing all of its windows.
+     pub fn new_attached() -> Result<Self> {
++        let platform = Self::new_attached_lazy(None)?;
++        platform.attach_gpu()?;
++        Ok(platform)
++    }
++
++    /// Attaches without waiting for graphics until the first window opens.
++    pub fn new_attached_lazy(warmup: Option<AttachedGraphicsWarmup>) -> Result<Self> {
+         require_sta()?;
+         let platform = Self::new_with_loop(false, true)?;
++        if let Some(warmup) = warmup {
++            platform.set_attached_graphics(warmup);
++        }
+         // Exercise the same WinRT factory cache used by system settings.
+         let _ = UISettings::new()?.AnimationsEnabled()?;
+         require_sta()?;
+diff --git a/crates/gpui_platform_windows/src/fast/attached_graphics.rs b/crates/gpui_platform_windows/src/fast/attached_graphics.rs
+new file mode 100644
+index 00000000..4e1d349d
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/attached_graphics.rs
+@@ -0,0 +1,84 @@
++//! D3D device preparation for an attached platform. No HWND work runs here.
++
++use std::{
++    sync::mpsc::{self, Sender, SyncSender},
++    thread::{self, JoinHandle},
++    time::Duration,
++};
++
++use anyhow::{Context as _, Result};
++use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
++
++use crate::graphics::GraphicsSession;
++
++/// Owns one attempt to prepare graphics for an attached application.
++///
++/// Drop this before unloading the module. Dropping cancels the handoff and
++/// joins the worker, including any in-progress driver call.
++pub struct AttachedGraphicsWarmup {
++    request: Option<Sender<SyncSender<Result<GraphicsSession>>>>,
++    worker: Option<JoinHandle<()>>,
++}
++
++impl AttachedGraphicsWarmup {
++    /// Starts device creation on a worker. The device stays on that worker
++    /// until a window requests it, or until the handoff deadline expires.
++    pub fn start() -> Result<Self> {
++        let (request, receive) = mpsc::channel::<SyncSender<Result<GraphicsSession>>>();
++        let disable_composition = crate::platform::direct_composition_disabled();
++        let worker = thread::Builder::new()
++            .name("gpui-attached-graphics".into())
++            .spawn(move || {
++                let apartment = WorkerApartment::enter();
++                let graphics = match &apartment {
++                    Ok(_) => GraphicsSession::new(disable_composition),
++                    Err(error) => Err(anyhow::anyhow!("initializing the graphics worker: {error}")),
++                };
++                if let Ok(reply) = receive.recv_timeout(Duration::from_secs(15)) {
++                    let _ = reply.send(graphics);
++                }
++            })?;
++        Ok(Self {
++            request: Some(request),
++            worker: Some(worker),
++        })
++    }
++
++    pub(crate) fn finish(mut self) -> Result<GraphicsSession> {
++        let (reply, graphics) = mpsc::sync_channel(0);
++        self.request
++            .take()
++            .context("graphics worker already taken")?
++            .send(reply)
++            .map_err(|_| anyhow::anyhow!("graphics worker no longer accepts the handoff"))?;
++        graphics
++            .recv()
++            .context("graphics worker ended before handoff")?
++    }
++}
++
++impl Drop for AttachedGraphicsWarmup {
++    fn drop(&mut self) {
++        self.request.take();
++        if let Some(worker) = self.worker.take() {
++            let _ = worker.join();
++        }
++    }
++}
++
++struct WorkerApartment;
++
++impl WorkerApartment {
++    fn enter() -> windows::core::Result<Self> {
++        // This dedicated worker owns its own COM apartment.
++        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
++        Ok(Self)
++    }
++}
++
++impl Drop for WorkerApartment {
++    fn drop(&mut self) {
++        // Both successful COM initialization results must be balanced.
++        unsafe { CoUninitialize() };
++    }
++}
+diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
+index 231cc180..788a47dd 100644
+--- a/crates/gpui_platform_windows/src/fast/mod.rs
++++ b/crates/gpui_platform_windows/src/fast/mod.rs
+@@ -9,6 +9,7 @@
+ 
+ pub(crate) mod app_borrow;
+ pub(crate) mod attached;
++pub(crate) mod attached_graphics;
+ pub(crate) mod backdrop;
+ pub(crate) mod caption_buttons;
+ pub(crate) mod class_names;
+diff --git a/crates/gpui_platform_windows/src/gpui_platform_windows.rs b/crates/gpui_platform_windows/src/gpui_platform_windows.rs
+index 838a16a9..3becb905 100644
+--- a/crates/gpui_platform_windows/src/gpui_platform_windows.rs
++++ b/crates/gpui_platform_windows/src/gpui_platform_windows.rs
+@@ -34,6 +34,7 @@ pub(crate) use vsync::*;
+ pub(crate) use window::*;
+ pub(crate) use wrapper::*;
+ 
++pub use fast::attached_graphics::AttachedGraphicsWarmup;
+ pub use platform::WindowsPlatform;
+ 
+ // `cfg(test)` here doesn't build `gpui_renderer_d3d11`'s headless renderer; only its features do.
+diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
+index 350727f1..f5f463d7 100644
+--- a/crates/gpui_platform_windows/src/platform.rs
++++ b/crates/gpui_platform_windows/src/platform.rs
+@@ -39,6 +39,11 @@ use crate::*;
+ use gpui::*;
+ use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RedrawWindow};
+ 
++pub(crate) fn direct_composition_disabled() -> bool {
++    std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
++        .is_ok_and(|value| value == "true" || value == "1")
++}
++
+ struct TrackedWindow {
+     handle: SafeHwnd,
+     frame_signal: Arc<PlatformFrameSignal>,
+@@ -74,6 +79,7 @@ pub struct WindowsPlatform {
+     suspend_resume_notification: RefCell<Option<HPOWERNOTIFY>>,
+     power_saving_notification: RefCell<Option<HPOWERNOTIFY>>,
+     disable_direct_composition: bool,
++    attached_graphics: RefCell<Option<crate::AttachedGraphicsWarmup>>,
+     windows_build_number: u32,
+     has_package_identity: bool,
+     app_identity: RefCell<Option<(String, String)>>,
+@@ -259,8 +265,7 @@ impl WindowsPlatform {
+         }
+         let handle = result?;
+ 
+-        let disable_direct_composition = std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")
+-            .is_ok_and(|value| value == "true" || value == "1");
++        let disable_direct_composition = direct_composition_disabled();
+         let foreground_executor = inner.foreground_executor.clone();
+         let system_notifications =
+             SystemNotificationState::new(foreground_executor.background_executor());
+@@ -288,6 +293,7 @@ impl WindowsPlatform {
+             suspend_resume_notification: RefCell::new(None),
+             power_saving_notification: RefCell::new(None),
+             disable_direct_composition,
++            attached_graphics: RefCell::new(None),
+             windows_build_number: windows_build_number(),
+             has_package_identity: has_package_identity(),
+             drop_target_helper,
+@@ -299,9 +305,6 @@ impl WindowsPlatform {
+                 &platform.inner,
+             )?);
+         }
+-        if fast_attached {
+-            platform.attach_gpu()?;
+-        }
+         Ok(platform)
+     }
+ 
+@@ -411,7 +414,7 @@ impl WindowsPlatform {
+     }
+ 
+     fn is_windowed(&self) -> bool {
+-        self.inner.state.graphics.borrow().is_some()
++        self.fast_attached || self.inner.state.graphics.borrow().is_some()
+     }
+ 
+     /// Connects in the initial windowing mode, before the app finishes launching.
+@@ -437,8 +440,15 @@ impl WindowsPlatform {
+             .unwrap_or_else(|error| panic!("failed to initialize graphics: {error:#}"));
+     }
+ 
+-    fn attach_gpu(&self) -> Result<()> {
+-        let graphics = GraphicsSession::new(self.disable_direct_composition)?;
++    pub(crate) fn set_attached_graphics(&self, warmup: crate::AttachedGraphicsWarmup) {
++        *self.attached_graphics.borrow_mut() = Some(warmup);
++    }
++
++    pub(crate) fn attach_gpu(&self) -> Result<()> {
++        let warmup = self.attached_graphics.borrow_mut().take();
++        let graphics = warmup
++            .and_then(|attempt| attempt.finish().log_err())
++            .map_or_else(|| GraphicsSession::new(self.disable_direct_composition), Ok)?;
+         let platform_window: SafeHwnd = self.handle.into();
+         let validation_number = WPARAM(self.inner.validation_number);
+         let fast_device = crate::fast::frame_schedule::WatchedDevice::new(&graphics);
+@@ -846,6 +856,10 @@ impl Platform for WindowsPlatform {
+         handle: AnyWindowHandle,
+         options: WindowParams,
+     ) -> Result<Box<dyn PlatformWindow>> {
++        let needs_graphics = self.fast_attached && self.inner.state.graphics.borrow().is_none();
++        if needs_graphics {
++            self.attach_gpu()?;
++        }
+         let window = WindowsWindow::new(handle, options, self.generate_creation_info()?)?;
+         let handle = window.get_raw_handle();
+         self.raw_window_handles.write().push(TrackedWindow {

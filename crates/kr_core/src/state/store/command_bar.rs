@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 
 use crate::{
-    core::flags::Flags,
+    core::{flags::Flags, ids::TabId},
     model::{
         address::{AddressFlag, AddressSelection, address_text_length},
         address_key::{AddressKey, AddressKeyRoute, AddressModifier, route_address_key},
@@ -49,6 +49,7 @@ pub enum AddressSubmitAction {
         index: usize,
         disposition: Disposition,
     },
+    ActivateTab(TabId),
 }
 
 /// Outbound browser actions and view dirtiness after an address or command-bar mutation.
@@ -140,11 +141,12 @@ impl Store {
             bar.open && self.navigation.address_focused(),
         );
         flags.set(AddressFlag::NewTab, bar.open && bar.launcher);
+        let reported = bar.open && !bar.tab_search;
         AddressStateSnapshot {
             flags,
-            request_id: bar.request_id(),
-            text: if bar.open { &bar.text } else { "" },
-            selection: if bar.open {
+            request_id: bar.browser_request_id(),
+            text: if reported { &bar.text } else { "" },
+            selection: if reported {
                 bar.selection
             } else {
                 AddressSelection::default()
@@ -229,6 +231,9 @@ impl Store {
         {
             return AddressEffects::default();
         }
+        if self.command_bar.tab_search {
+            return self.edit_tab_search(text, selection);
+        }
         let changed = text != self.command_bar.text;
         let committed = self.command_bar.selection.composing && !selection.composing;
         if (changed && !selection.composing) || committed {
@@ -277,7 +282,7 @@ impl Store {
         if !bar.open || bar.selection.composing {
             return AddressSelectionEffect::default();
         }
-        if supports_snapshots {
+        if supports_snapshots && !bar.tab_search {
             let rendered = bar.rendered();
             let Some(request) = rendered.request_id else {
                 return AddressSelectionEffect::default();
@@ -324,7 +329,7 @@ impl Store {
                 ..AddressEffects::default()
             };
         }
-        let (count, selected) = if supports_snapshots {
+        let (count, selected) = if supports_snapshots && !bar.tab_search {
             let rendered = bar.rendered();
             (rendered.count, rendered.selected)
         } else {
@@ -361,6 +366,9 @@ impl Store {
     ) -> AddressEffects {
         if !self.command_bar.open {
             return AddressEffects::default();
+        }
+        if self.command_bar.tab_search {
+            return self.submit_tab_search(suggestion);
         }
         if self.command_bar.launcher && disposition == Disposition::CurrentTab {
             disposition = Disposition::NewTab;
@@ -471,6 +479,7 @@ impl Store {
             return AddressKeyAction::StopDictation;
         }
         if bar.open
+            && !bar.tab_search
             && !bar.selection.composing
             && route_address_key(key, modifiers) == AddressKeyRoute::Address
         {
@@ -486,7 +495,7 @@ impl Store {
                 ..AddressEffects::default()
             };
         }
-        let cancel_suggestions = self.command_bar.request_id();
+        let cancel_suggestions = self.command_bar.browser_request_id();
         let changes = self.close_address();
         AddressEffects {
             changes,

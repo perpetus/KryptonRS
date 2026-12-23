@@ -321,6 +321,26 @@ impl MenuPopupView {
         matches!(&self.payload, MenuPayload::Browser { tree, .. } if tree.panel)
     }
 
+    pub(super) fn play_exit(&self, window: &Window, cx: &App) {
+        if self.depth == 0
+            && self.is_panel()
+            && self
+                .session
+                .upgrade()
+                .is_some_and(|session| session.read(cx).presented())
+        {
+            crate::chrome::anchored_exit::play(
+                window,
+                self.geometry.card_bounds(),
+                self.rtl,
+                self.backdrop_spec
+                    .map_or(MenuMaterialKind::Default, |spec| spec.material),
+                self.backdrop.as_deref(),
+                cx,
+            );
+        }
+    }
+
     pub(crate) fn set_open_submenu_row(
         &mut self,
         row: Option<usize>,

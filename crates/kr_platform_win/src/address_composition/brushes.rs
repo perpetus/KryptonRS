@@ -190,7 +190,7 @@ pub(super) fn stop(
     compositor.CreateColorGradientStopWithOffsetAndColor(at, native_color(color, opacity))
 }
 
-pub(super) fn native_color(color: Rgba, opacity: f32) -> Color {
+pub(crate) fn native_color(color: Rgba, opacity: f32) -> Color {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,

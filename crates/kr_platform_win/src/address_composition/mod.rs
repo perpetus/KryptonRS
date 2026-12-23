@@ -28,6 +28,7 @@ use windows::{
     core::{HSTRING, IUnknown, Interface, Result, h},
 };
 
+pub(crate) use self::brushes::native_color;
 use self::{brushes::Capsule, comet::Comet};
 
 pub(super) fn create(_window: &Window) -> Box<dyn ProgressVisual> {

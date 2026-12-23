@@ -15,6 +15,8 @@ mod clipboard_link;
 #[cfg(windows)]
 mod composition_bitmap;
 #[cfg(windows)]
+mod date_text;
+#[cfg(windows)]
 mod interface_fonts;
 mod library_calendar;
 #[cfg(windows)]
@@ -25,6 +27,8 @@ mod spell_check;
 mod sprite_composition;
 #[cfg(windows)]
 mod system_theme;
+#[cfg(windows)]
+mod voice_glow;
 pub mod winappsdk;
 
 #[cfg(windows)]
@@ -70,12 +74,13 @@ pub fn init_system_theme_with_mode(mode: SystemThemeMode, cx: &mut App) {
     #[cfg(windows)]
     {
         system_theme::init(mode, cx);
-        if kr_ui::composition_layer::system_composition_probe_enabled() {
+        if kr_ui::composition_layer::system_composition_enabled() {
             kr_ui::compositor_progress::install_progress_compositor(
                 address_composition::create,
                 cx,
             );
             kr_ui::compositor_sprite::install_sprite_compositor(sprite_composition::create, cx);
+            kr_ui::voice_glow::install_voice_glow_compositor(voice_glow::create, cx);
             kr_ui::compositor_backdrop::install_backdrop_compositor(
                 backdrop_composition::create,
                 cx,

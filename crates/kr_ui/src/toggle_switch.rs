@@ -3,8 +3,8 @@
 //!
 //! Renders a compact `40×20` pill track inside a `40×30` hit box
 //! (`SETTINGS.toggle_width` × `SETTINGS.toggle_min_height`) with explicit accent
-//! fill and thumb ink, focus ring, hover/pressed feedback, and Space/Enter
-//! keyboard activation.
+//! fill and thumb ink, focus ring, hover/pressed feedback, and Space keyboard
+//! activation. Enter is left to the surface, as in WinUI.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -12,12 +12,12 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, App, ClickEvent, ElementId, FocusHandle, IntoElement,
-    KeyDownEvent, Pixels, RenderOnce, Rgba, Role, SharedString, Window, div, px,
+    KeyDownEvent, KeyboardButton, Pixels, RenderOnce, Rgba, Role, SharedString, Window, div, px,
 };
 
-use crate::ActiveTheme as _;
 use crate::tokens::motion::curves;
 use crate::tokens::settings::SETTINGS;
+use crate::{ActiveTheme as _, FocusRing, keyboard_focused};
 
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -27,6 +27,10 @@ const THUMB_SIZE: Pixels = px(12.0);
 const THUMB_SIZE_HOVER: Pixels = px(14.0);
 const THUMB_INSET: Pixels = px(3.0);
 const BORDER_WIDTH: Pixels = px(1.0);
+/// WinUI's focus rectangle around a `ToggleSwitch`.
+const FOCUS_RADIUS: Pixels = px(4.0);
+const FOCUS_INLINE: Pixels = px(7.0);
+const FOCUS_BLOCK: Pixels = px(3.0);
 
 /// Windows 11-style on/off switch element (`ToggleSwitch`).
 #[derive(IntoElement)]
@@ -40,6 +44,7 @@ pub struct ToggleSwitch {
     border_off: Option<Rgba>,
     thumb_off: Option<Rgba>,
     focus_handle: Option<FocusHandle>,
+    tab_stop: bool,
     on_toggle: Option<ToggleHandler>,
 }
 
@@ -57,6 +62,7 @@ impl ToggleSwitch {
             border_off: None,
             thumb_off: None,
             focus_handle: None,
+            tab_stop: false,
             on_toggle: None,
         }
     }
@@ -103,7 +109,14 @@ impl ToggleSwitch {
         self
     }
 
-    /// Invoked with the desired next state (`!checked`) on click, Space, or Enter.
+    /// Lets Tab reach the switch with a focus handle of its own.
+    #[must_use]
+    pub const fn tab_stop(mut self) -> Self {
+        self.tab_stop = true;
+        self
+    }
+
+    /// Invoked with the desired next state (`!checked`) on click or Space.
     #[must_use]
     pub fn on_toggle(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Rc::new(handler));
@@ -145,8 +158,20 @@ impl RenderOnce for ToggleSwitch {
         }
         let should_animate = animate && has_toggled.get();
         let thumb_id = SharedString::from(format!("{id:?}-thumb-{checked}"));
-        let on_click = self.on_toggle.clone();
-        let on_key = self.on_toggle;
+        let on_click = self.on_toggle;
+        let focus = self.focus_handle.or_else(|| {
+            self.tab_stop.then(|| {
+                window
+                    .use_keyed_state((id.clone(), "toggle-focus"), cx, |_, cx| cx.focus_handle())
+                    .read(cx)
+                    .clone()
+                    .tab_stop(enabled)
+            })
+        });
+        let ring = enabled
+            && focus
+                .as_ref()
+                .is_some_and(|focus| keyboard_focused(focus, window));
 
         let thumb = div()
             .absolute()
@@ -161,7 +186,8 @@ impl RenderOnce for ToggleSwitch {
             .id(id)
             .role(Role::Switch)
             .aria_label(self.label)
-            .when_some(self.focus_handle, |el, handle| el.track_focus(&handle))
+            .when_some(focus, |el, handle| el.track_focus(&handle))
+            .relative()
             .flex_none()
             .w(SETTINGS.toggle_width)
             .min_h(SETTINGS.toggle_min_height)
@@ -171,17 +197,21 @@ impl RenderOnce for ToggleSwitch {
             .when(!enabled, |el| el.opacity(0.45))
             .when(enabled, |el| {
                 el.cursor_pointer()
-                    .on_click(move |_: &ClickEvent, window, cx| {
-                        if let Some(handler) = &on_click {
+                    .on_click(move |event: &ClickEvent, window, cx| {
+                        let entered = matches!(
+                            event,
+                            ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter
+                        );
+                        if let Some(handler) = &on_click
+                            && !entered
+                        {
                             handler(!checked, window, cx);
                         }
                     })
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if matches!(event.keystroke.key.as_str(), "space" | "enter") {
+                    // The release toggles; the press is spent here.
+                    .on_key_down(|event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
                             cx.stop_propagation();
-                            if let Some(handler) = &on_key {
-                                handler(!checked, window, cx);
-                            }
                         }
                     })
             })
@@ -218,5 +248,8 @@ impl RenderOnce for ToggleSwitch {
                         thumb.into_any_element()
                     }),
             )
+            .when(ring, |el| {
+                el.child(FocusRing::new(FOCUS_RADIUS).margin(FOCUS_INLINE, FOCUS_BLOCK))
+            })
     }
 }

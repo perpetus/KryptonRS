@@ -6,6 +6,7 @@ use crate::core::{
     ids::{SpaceId, SplitGroupId, TabId},
 };
 use crate::metrics::multi_page as metrics;
+use crate::metrics::quick_window::{INTRO_WIDTH, OVERLAY_INSET};
 use crate::model::{
     multi_page::{
         glance::{GlancePhase, GlanceState},
@@ -35,6 +36,35 @@ pub enum SplitDrop {
 pub fn present_glance_prompt(pages: &MultiPageState) -> Option<GlanceState> {
     let glance = pages.glance();
     (matches!(glance.phase(), GlancePhase::Open(_)) && glance.prompt_due).then_some(glance)
+}
+
+/// The Glance prompt measures inside the inset intersection of its page and the client.
+/// The width is capped and right-aligned before measuring the wrapping text.
+#[must_use]
+pub fn glance_prompt_measure_bounds(client: Rect, page: Rect) -> Option<Rect> {
+    let x = client.x.max(page.x) + OVERLAY_INSET;
+    let y = client.y.max(page.y) + OVERLAY_INSET;
+    let right = client.right().min(page.right()) - OVERLAY_INSET;
+    let bottom = client.bottom().min(page.bottom()) - OVERLAY_INSET;
+    if right <= x || bottom <= y {
+        return None;
+    }
+    let width = INTRO_WIDTH.min(right - x);
+    Some(Rect {
+        x: right - width,
+        y,
+        width,
+        height: bottom - y,
+    })
+}
+
+/// Hides the prompt when its content cannot fit at the measured width.
+#[must_use]
+pub fn place_glance_prompt(measure_bounds: Rect, measured_height: f32) -> Option<Rect> {
+    (measured_height > 0.0 && measured_height <= measure_bounds.height).then_some(Rect {
+        height: measured_height,
+        ..measure_bounds
+    })
 }
 
 /// Reusable candidate list for the split chooser. Only the browser's tab order
@@ -82,6 +112,12 @@ pub struct SplitChooser<'a> {
 }
 
 impl SplitChooser<'_> {
+    /// Tab IDs in browser order, ready for virtualized views to resolve by row.
+    #[must_use]
+    pub const fn candidate_ids(&self) -> &[TabId] {
+        self.candidates
+    }
+
     /// Borrow tab names and images from live state without cloning either.
     pub fn candidates<'a>(&'a self, tabs: &'a TabsState) -> impl Iterator<Item = TabItem<'a>> {
         self.candidates

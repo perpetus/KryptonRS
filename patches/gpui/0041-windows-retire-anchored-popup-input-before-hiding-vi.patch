@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 05:34:35 +0530
+Subject: [PATCH 41/59] windows: retire anchored popup input before hiding
+ visuals
+
+---
+ crates/gpui/src/platform.rs                |  4 ++++
+ crates/gpui/src/window.rs                  |  8 ++++++++
+ crates/gpui_platform_windows/src/window.rs | 18 ++++++++++++++++++
+ 3 files changed, 30 insertions(+)
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index e125f6fc..e26e8d71 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1431,6 +1431,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         None
+     }
+     fn hide_anchored_popup(&self) {}
++    /// Releases an anchored popup's input while leaving its retained visuals visible.
++    fn retire_anchored_popup_input(&self) -> bool {
++        false
++    }
+ 
+     /// Presents a hidden anchored popup's last frame in a non-interactive target.
+     fn play_anchored_popup_exit(
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index a214fc28..551083ae 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -3722,6 +3722,14 @@ impl Window {
+         self.platform_window.hide_anchored_popup();
+     }
+ 
++    /// Makes a visible anchored popup pointer-transparent and hands activation
++    /// back once. Returns false when the platform cannot leave a visual-only
++    /// surface. The caller must eventually hide the popup, or restore its input
++    /// bounds and show it for a new interaction.
++    pub fn retire_anchored_popup_input(&self) -> bool {
++        self.platform_window.retire_anchored_popup_input()
++    }
++
+     /// Animates the last frame of an already hidden anchored popup. Focus and
+     /// pointer routing stay with the live windows throughout the exit.
+     pub fn play_anchored_popup_exit(
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 0abdbf2f..1707e037 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1505,6 +1505,24 @@ impl PlatformWindow for WindowsWindow {
+         }
+     }
+ 
++    fn retire_anchored_popup_input(&self) -> bool {
++        let Some(popup) = self.inner.anchored_popup.as_ref() else {
++            return false;
++        };
++        if self.inner.destroyed.get() || !unsafe { IsWindowVisible(self.inner.hwnd) }.as_bool() {
++            return false;
++        }
++        self.state.pending_show.take();
++        self.state.pending_anchored_show.take();
++        popup.hit_bounds.set(Some(Bounds::default()));
++        self.inner.return_popup_focus_once();
++        // A later focus generation can forbid the hand-back. In that case
++        // hide immediately instead of leaving a keyboard-active visual.
++        !unsafe {
++            GetActiveWindow() == self.inner.hwnd || GetForegroundWindow() == self.inner.hwnd
++        }
++    }
++
+     fn play_anchored_popup_exit(
+         &self,
+         motion: gpui::CompositorMotion<'_>,

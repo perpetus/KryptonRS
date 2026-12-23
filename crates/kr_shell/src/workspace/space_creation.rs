@@ -9,9 +9,9 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-    KeyDownEvent, Pixels, Render, Rgba, Role, SharedString, Subscription, WeakEntity, Window,
-    WindowId, canvas, div, px,
+    AnyElement, AnyWindowHandle, App, Bounds, Context, CursorStyle, Entity, FocusHandle,
+    Focusable as _, FontWeight, KeyDownEvent, Pixels, Render, Rgba, Role, SharedString,
+    Subscription, WeakEntity, Window, canvas, div, px,
 };
 use kr_core::{
     core::{
@@ -25,7 +25,7 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, Appearance, TextInput, TextInputPolicy, TextInputVariant,
+    ActiveTheme as _, Appearance, FocusStop, TextInput, TextInputPolicy, TextInputVariant,
     tokens::{
         menus::MENU,
         workspace::{SPACE_COLORS, SPACE_CREATION},
@@ -33,8 +33,11 @@ use kr_ui::{
 };
 
 use crate::{
-    Browser, ChromeSurface, ShellSession, TextInputSurface,
-    chrome::backdrop::{core_color_to_rgba, rgba_to_core_color},
+    Browser, ShellSession,
+    chrome::{
+        backdrop::{core_color_to_rgba, rgba_to_core_color},
+        keyboard::SurfaceEdges,
+    },
     host::ShellHost,
 };
 
@@ -77,11 +80,12 @@ pub(crate) struct SidebarSpaceCreation {
     create_on_close: bool,
     close_interaction: u64,
     pending_initial_focus: bool,
+    edges: SurfaceEdges,
     error_visible: bool,
     exit_serial: u64,
     motion: Option<FormMotion>,
-    focus_window: Option<WindowId>,
-    subscriptions: Vec<Subscription>,
+    /// The window whose field has, or had, the keyboard.
+    typing_window: Option<AnyWindowHandle>,
     _motion_policy: Subscription,
 }
 
@@ -96,6 +100,7 @@ impl SidebarSpaceCreation {
         let weak_name = cx.weak_entity();
         let name_input = cx.new(|cx| {
             let mut input = TextInput::new("space-creation-name", t!("space-creation-name"), cx);
+            input.set_placeholder(t!("space-creation-name"), cx);
             input.set_variant(TextInputVariant::Bare, cx);
             // `sidebar_space_creation.cpp:205 -> StyleBareInput`: spell check & prediction off.
             input.set_policy(TextInputPolicy::search_or_command(), cx);
@@ -141,6 +146,7 @@ impl SidebarSpaceCreation {
                 t!("workspace-profile-name"),
                 cx,
             );
+            input.set_placeholder(t!("workspace-profile-name"), cx);
             input.set_variant(TextInputVariant::Bare, cx);
             input.set_policy(TextInputPolicy::default(), cx);
             input.on_change(move |_, _, cx| {
@@ -212,6 +218,10 @@ impl SidebarSpaceCreation {
             });
         });
 
+        for field in [&name_input, &new_profile_input] {
+            drop(field.read(cx).focus_handle(cx).tab_stop(true));
+        }
+
         Self {
             session: session.clone(),
             browser,
@@ -240,11 +250,11 @@ impl SidebarSpaceCreation {
             create_on_close: false,
             close_interaction: 0,
             pending_initial_focus: false,
+            edges: SurfaceEdges::new(cx),
             error_visible: false,
             exit_serial: 0,
             motion: None,
-            focus_window: None,
-            subscriptions: Vec::new(),
+            typing_window: None,
             _motion_policy: cx.observe_global::<kr_ui::Theme>(|this, cx| {
                 if !cx.theme().animations_enabled(cx) && this.motion.take().is_some() {
                     if this.closing {
@@ -257,88 +267,78 @@ impl SidebarSpaceCreation {
         }
     }
 
-    fn ensure_focus_subscriptions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let window_id = window.window_handle().window_id();
-        if self.focus_window == Some(window_id) {
+    /// Puts the keyboard in one of the form's fields.
+    ///
+    /// The sidebar is a child window, which never counts as the active window,
+    /// so its fields get no focus events. Each way into a field claims the
+    /// keyboard itself.
+    fn type_in(&mut self, field: &FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open || self.closing {
             return;
         }
-        self.focus_window = Some(window_id);
-        self.subscriptions.clear();
-
-        let name_focus = self.name_input.focus_handle(cx);
-        let prof_focus = self.new_profile_input.focus_handle(cx);
-        let nf1 = name_focus.clone();
-        let pf1 = prof_focus.clone();
-        self.subscriptions.push(
-            cx.on_focus_in(&name_focus, window, move |this, window, cx| {
-                let surface = this.current_text_surface(window, &nf1, &pf1, cx);
-                this.publish_editor_surface(surface, cx);
-            }),
-        );
-        let nf2 = name_focus.clone();
-        let pf2 = prof_focus.clone();
-        self.subscriptions.push(cx.on_focus_out(
-            &name_focus,
-            window,
-            move |this, _ev, window, cx| {
-                let surface = this.current_text_surface(window, &nf2, &pf2, cx);
-                this.publish_editor_surface(surface, cx);
-            },
-        ));
-        let nf3 = name_focus.clone();
-        let pf3 = prof_focus.clone();
-        self.subscriptions.push(
-            cx.on_focus_in(&prof_focus, window, move |this, window, cx| {
-                let surface = this.current_text_surface(window, &nf3, &pf3, cx);
-                this.publish_editor_surface(surface, cx);
-            }),
-        );
-        let nf4 = name_focus;
-        let pf4 = prof_focus.clone();
-        self.subscriptions.push(cx.on_focus_out(
-            &prof_focus,
-            window,
-            move |this, _ev, window, cx| {
-                let surface = this.current_text_surface(window, &nf4, &pf4, cx);
-                this.publish_editor_surface(surface, cx);
-            },
-        ));
+        field.focus(window, cx);
+        self.typing_window = Some(window.window_handle());
+        self.claim_keyboard(cx);
     }
 
-    fn current_text_surface(
-        &self,
-        window: &Window,
-        name_focus: &FocusHandle,
-        profile_focus: &FocusHandle,
-        cx: &App,
-    ) -> Option<TextInputSurface> {
-        if !self.open || self.closing {
-            return None;
-        }
-        if !name_focus.is_focused(window) && !profile_focus.is_focused(window) {
-            return None;
-        }
-        let s = self.session.upgrade()?;
-        let reveal_open = s.read(cx).layout().sidebar_overlays;
-        Some(TextInputSurface::Chrome(if reveal_open {
-            ChromeSurface::SidebarReveal
-        } else {
-            ChromeSurface::Sidebar
-        }))
+    fn claim_keyboard(&self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let serial = self.serial;
+        cx.defer(move |cx| {
+            drop(session.update(cx, |session, cx| {
+                session.claim_space_creation_text(serial, cx);
+            }));
+        });
     }
 
-    fn publish_editor_surface(&self, surface: Option<TextInputSurface>, cx: &mut Context<Self>) {
-        let Some(s) = self.session.upgrade() else {
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.name_input.focus_handle(cx).is_focused(window)
+            || self.new_profile_input.focus_handle(cx).is_focused(window)
+    }
+
+    /// Returns the keyboard to the field that had it before one of the form's
+    /// own popups opened.
+    fn resume_typing(&self, cx: &mut Context<Self>) {
+        let Some(handle) = self.typing_window else {
             return;
         };
-        s.update(cx, |s, cx| {
-            if let Some(surface) = surface {
-                s.publish_text_input(Some(surface), cx);
-            } else {
-                s.release_text_input(TextInputSurface::Chrome(ChromeSurface::Sidebar), cx);
-                s.release_text_input(TextInputSurface::Chrome(ChromeSurface::SidebarReveal), cx);
-            }
+        let form = cx.weak_entity();
+        cx.defer(move |cx| {
+            drop(handle.update(cx, |_, window, cx| {
+                drop(form.update(cx, |form, cx| {
+                    // A press outside the form may have taken the keyboard since.
+                    let typing = form.typing_window.is_some() && form.typing(window, cx);
+                    if form.open && !form.closing && typing {
+                        form.claim_keyboard(cx);
+                    }
+                }));
+            }));
         });
+    }
+
+    /// Takes the caret out of the form after the page took the keyboard.
+    pub(crate) fn leave_typing(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = self.typing_window.take() else {
+            return;
+        };
+        let form = cx.weak_entity();
+        cx.defer(move |cx| {
+            drop(handle.update(cx, |_, window, cx| {
+                if form
+                    .upgrade()
+                    .is_some_and(|form| form.read(cx).typing(window, cx))
+                {
+                    window.blur(cx);
+                }
+            }));
+        });
+    }
+
+    fn release_keyboard(&mut self, cx: &mut Context<Self>) {
+        self.typing_window = None;
+        if let Some(session) = self.session.upgrade() {
+            session.update(cx, ShellSession::release_space_creation_text);
+        }
     }
 
     #[must_use]
@@ -352,6 +352,14 @@ impl SidebarSpaceCreation {
             || self.container_choice.read(cx).owns_input()
             || self.glyph.read(cx).owns_input()
             || self.accent_flyout.is_open()
+            || self.session.upgrade().is_some_and(|session| {
+                self.draft.is_some()
+                    && session
+                        .read(cx)
+                        .store()
+                        .theme_editor()
+                        .is_some_and(|editor| editor.space == self.draft)
+            })
     }
 
     pub(crate) fn destroy(&self, cx: &mut App) {
@@ -691,6 +699,7 @@ impl SidebarSpaceCreation {
 
     fn on_child_popup_closed(&mut self, cx: &mut Context<Self>) {
         self.try_finish_close(cx);
+        self.resume_typing(cx);
         cx.notify();
     }
 
@@ -707,8 +716,16 @@ impl SidebarSpaceCreation {
             return;
         }
         if let Some(draft) = self.draft {
-            let browser = Rc::clone(&self.browser);
-            cx.defer(move |cx| browser.request_space_creation_theme(draft, cx));
+            let session = self.session.clone();
+            let serial = self.serial;
+            cx.defer(move |cx| {
+                drop(session.update(cx, |session, cx| {
+                    let editor = session.store().workspace_editor();
+                    if editor.open && editor.serial == serial && editor.value.id == Some(draft) {
+                        drop(session.show_theme_editor(Some(draft), cx));
+                    }
+                }));
+            });
             return;
         }
         let Some(bounds) = self.theme_button_bounds.get() else {
@@ -739,6 +756,7 @@ impl SidebarSpaceCreation {
             drop(weak_dismiss.update(cx, |this, cx| {
                 this.accent_flyout.hide(cx);
                 this.try_finish_close(cx);
+                this.resume_typing(cx);
                 cx.notify();
             }));
         });
@@ -805,7 +823,8 @@ impl SidebarSpaceCreation {
             self.closing = true;
             self.motion = None;
             self.close_popups(cx);
-            self.publish_editor_surface(None, cx);
+            self.release_keyboard(cx);
+            let weak_creation = cx.weak_entity();
             cx.defer(move |cx| {
                 if let Some(pid) = profile
                     && let Err(err) =
@@ -818,12 +837,17 @@ impl SidebarSpaceCreation {
                     ..space_value
                 };
                 browser.edit_workspace(WorkspaceEditKind::Upsert, &committed, cx);
-                let _ = browser.finish_space_draft(draft, true, cx);
-                session_entity.update(cx, |s, cx| {
-                    if s.store().workspace_editor().serial == serial {
-                        s.dismiss_workspace_editor_from_view(true, cx);
-                    }
-                });
+                if browser.finish_space_draft(draft, true, cx) {
+                    session_entity.update(cx, |s, cx| s.finish_sidebar_draft(serial, draft, cx));
+                } else {
+                    drop(weak_creation.update(cx, |this, cx| {
+                        if this.serial == serial {
+                            this.closing = false;
+                            this.error_visible = true;
+                            cx.notify();
+                        }
+                    }));
+                }
             });
             cx.notify();
             return;
@@ -833,7 +857,7 @@ impl SidebarSpaceCreation {
         self.create_on_close = create && self.draft.is_none();
         self.close_interaction = session_entity.read(cx).input_generation();
         self.close_popups(cx);
-        self.publish_editor_surface(None, cx);
+        self.release_keyboard(cx);
 
         let animate = create
             && cx.theme().animations_enabled(cx)
@@ -917,19 +941,19 @@ impl SidebarSpaceCreation {
             let session_ref = session_entity;
             cx.defer(move |cx| {
                 let target_profile = if make_profile { None } else { profile };
+                // The browser may answer from inside the call, so remember the
+                // container before asking for the Space.
+                if let Some(profile) = target_profile
+                    && !container.is_empty()
+                {
+                    session_ref.update(cx, |session, _| {
+                        session.expect_container_default(space_value.clone(), profile, container);
+                    });
+                }
                 if profiles_shown && browser.can_set_space_profiles() {
                     browser.create_space(&space_value, target_profile, &new_profile, cx);
                 } else {
                     browser.edit_workspace(WorkspaceEditKind::Upsert, &space_value, cx);
-                }
-                if let Some(pid) = profile
-                    && !make_profile
-                    && !container.is_empty()
-                    && let Some(active) = session_ref.read(cx).store().workspaces().active()
-                    && let Err(err) =
-                        browser.set_space_default_container(active, pid, &container, cx)
-                {
-                    log::warn!("workspace: set_space_default_container failed: {err:?}");
                 }
                 session_ref.update(cx, |s, cx| {
                     if s.store().workspace_editor().serial == serial {
@@ -973,19 +997,33 @@ impl SidebarSpaceCreation {
         self.motion = None;
         self.exit_serial = self.exit_serial.wrapping_add(1);
         self.close_popups(cx);
-        self.publish_editor_surface(None, cx);
+        self.release_keyboard(cx);
         cx.notify();
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape"
-            && !self.closing
-            && !self.popup_owns_input(cx)
-            && !event.keystroke.modifiers.control
-            && !event.keystroke.modifiers.alt
-        {
-            self.request_close(false, window, cx);
-            cx.stop_propagation();
+        let modifiers = event.keystroke.modifiers;
+        if self.closing || self.popup_owns_input(cx) || modifiers.control || modifiers.alt {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.request_close(false, window, cx);
+                cx.stop_propagation();
+            }
+            "tab" => {
+                self.edges.cycle(modifiers.shift, window, cx);
+                if self.typing(window, cx) {
+                    self.typing_window = Some(window.window_handle());
+                    self.claim_keyboard(cx);
+                }
+                cx.stop_propagation();
+            }
+            // The focused button clicks when the key comes up.
+            "enter" | "space" if !self.typing(window, cx) && window.focused(cx).is_some() => {
+                cx.stop_propagation();
+            }
+            _ => {}
         }
     }
 }
@@ -995,11 +1033,41 @@ impl Render for SidebarSpaceCreation {
         if !self.open {
             return div().into_any_element();
         }
-        self.ensure_focus_subscriptions(window, cx);
         if self.pending_initial_focus {
             self.pending_initial_focus = false;
-            let focus = self.name_input.focus_handle(cx);
-            focus.focus(window, cx);
+            let serial = self.serial;
+            let weak = cx.weak_entity();
+            window.on_next_frame(move |window, cx| {
+                drop(weak.update(cx, |this, cx| {
+                    let Some(session) = this.session.upgrade() else {
+                        return;
+                    };
+                    let target = session.read(cx);
+                    let editor = target.store().workspace_editor();
+                    if !editor.open || editor.serial != serial || this.closing {
+                        return;
+                    }
+                    let eligible = target.presented()
+                        && target.layout().sidebar_visible
+                        && editor.sidebar_creation.is_some_and(|state| {
+                            state.interaction == target.input_generation()
+                                && state.native_interaction
+                                    == target.host().interaction_generation()
+                        });
+                    if eligible {
+                        let name = this.name_input.focus_handle(cx);
+                        this.type_in(&name, window, cx);
+                    } else {
+                        cx.defer(move |cx| {
+                            session.update(cx, |session, cx| {
+                                if session.store().workspace_editor().serial == serial {
+                                    session.cancel_space_creation_from_host(cx);
+                                }
+                            });
+                        });
+                    }
+                }));
+            });
         }
 
         let theme = cx.theme().clone();
@@ -1073,11 +1141,18 @@ impl Render for SidebarSpaceCreation {
             .child(self.glyph.clone())
             .child(
                 div()
+                    .id("space-creation-name-field")
                     .flex_1()
                     .min_w_0()
                     .min_h(theme.spacing.pill_height)
+                    .px(theme.spacing.field_padding)
                     .flex()
                     .items_center()
+                    .cursor(CursorStyle::IBeam)
+                    .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                        let name = this.name_input.focus_handle(cx);
+                        this.type_in(&name, window, cx);
+                    }))
                     .child(self.name_input.clone()),
             );
 
@@ -1128,8 +1203,13 @@ impl Render for SidebarSpaceCreation {
                         .items_center()
                         .child(
                             div()
+                                .id("space-creation-profile-field")
                                 .flex_1()
                                 .min_w_0()
+                                .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
+                                    let profile = this.new_profile_input.focus_handle(cx);
+                                    this.type_in(&profile, window, cx);
+                                }))
                                 .child(self.new_profile_input.clone()),
                         ),
                 );
@@ -1174,7 +1254,10 @@ impl Render for SidebarSpaceCreation {
                     .border(MENU.border_width)
                     .border_color(theme.menu.border),
             );
-        fields = fields.child(animated(Row::Theme, theme_btn.into_any_element()));
+        fields = fields.child(animated(
+            Row::Theme,
+            FocusStop::new(theme_btn, field_radius).into_any_element(),
+        ));
 
         if self.error_visible {
             fields = fields.child(animated(
@@ -1189,69 +1272,71 @@ impl Render for SidebarSpaceCreation {
             ));
         }
 
+        let submit = div()
+            .id("space-creation-submit")
+            .role(Role::Button)
+            .aria_label(t!("space-creation-create"))
+            .w_full()
+            .min_h(SPACE_CREATION.row_min_height)
+            .px(SPACE_CREATION.field_padding_inline)
+            .py(SPACE_CREATION.field_padding_block)
+            .rounded(field_radius)
+            .bg(if can_submit {
+                accent_btn_bg
+            } else {
+                secondary_fill
+            })
+            .when(!can_submit, |el| el.opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(font_family.clone())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(body_size)
+            .text_color(if can_submit {
+                accent_btn_text
+            } else {
+                theme.chrome_ink.text
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.request_close(true, window, cx);
+            }))
+            .child(t!("space-creation-create"));
+        let submit = if can_submit {
+            FocusStop::new(submit, field_radius).into_any_element()
+        } else {
+            submit.into_any_element()
+        };
+        let cancel = div()
+            .id("space-creation-cancel")
+            .role(Role::Button)
+            .aria_label(t!("workspace-cancel"))
+            .w_full()
+            .min_h(SPACE_CREATION.row_min_height)
+            .px(SPACE_CREATION.field_padding_inline)
+            .py(SPACE_CREATION.field_padding_block)
+            .rounded(field_radius)
+            .bg(secondary_fill)
+            .hover(move |s| s.bg(hover_bg))
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(font_family.clone())
+            .text_size(body_size)
+            .text_color(theme.chrome_ink.text)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.request_close(false, window, cx);
+            }))
+            .child(t!("workspace-cancel"));
         let footer = div()
             .w_full()
             .flex()
             .flex_col()
             .gap(SPACE_CREATION.footer_gap)
-            .child(animated(
-                Row::Submit,
-                div()
-                    .id("space-creation-submit")
-                    .role(Role::Button)
-                    .aria_label(t!("space-creation-create"))
-                    .w_full()
-                    .min_h(SPACE_CREATION.row_min_height)
-                    .px(SPACE_CREATION.field_padding_inline)
-                    .py(SPACE_CREATION.field_padding_block)
-                    .rounded(field_radius)
-                    .bg(if can_submit {
-                        accent_btn_bg
-                    } else {
-                        secondary_fill
-                    })
-                    .when(!can_submit, |el| el.opacity(0.45))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(font_family.clone())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(body_size)
-                    .text_color(if can_submit {
-                        accent_btn_text
-                    } else {
-                        theme.chrome_ink.text
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.request_close(true, window, cx);
-                    }))
-                    .child(t!("space-creation-create"))
-                    .into_any_element(),
-            ))
+            .child(animated(Row::Submit, submit))
             .child(animated(
                 Row::Cancel,
-                div()
-                    .id("space-creation-cancel")
-                    .role(Role::Button)
-                    .aria_label(t!("workspace-cancel"))
-                    .w_full()
-                    .min_h(SPACE_CREATION.row_min_height)
-                    .px(SPACE_CREATION.field_padding_inline)
-                    .py(SPACE_CREATION.field_padding_block)
-                    .rounded(field_radius)
-                    .bg(secondary_fill)
-                    .hover(move |s| s.bg(hover_bg))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(font_family.clone())
-                    .text_size(body_size)
-                    .text_color(theme.chrome_ink.text)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.request_close(false, window, cx);
-                    }))
-                    .child(t!("workspace-cancel"))
-                    .into_any_element(),
+                FocusStop::new(cancel, field_radius).into_any_element(),
             ));
 
         let content = div()
@@ -1266,6 +1351,7 @@ impl Render for SidebarSpaceCreation {
             .flex_col()
             .justify_between()
             .on_key_down(cx.listener(Self::on_key_down))
+            .child(self.edges.start())
             .child(
                 div()
                     .w_full()
@@ -1306,6 +1392,7 @@ impl Render for SidebarSpaceCreation {
                     .child(fields),
             )
             .child(footer)
+            .child(self.edges.end())
             .when(self.closing, |el| {
                 el.child(div().absolute().inset_0().occlude())
             });
@@ -1352,6 +1439,7 @@ fn render_accent_picker_content(creation: &Entity<SidebarSpaceCreation>, cx: &Ap
                     if let Some(c) = weak_creation.upgrade() {
                         c.update(cx, |this, cx| {
                             this.accent_flyout.hide(cx);
+                            this.resume_typing(cx);
                             cx.notify();
                         });
                     }

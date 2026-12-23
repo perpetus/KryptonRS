@@ -24,7 +24,7 @@ use kr_ui::{
 };
 
 /// Logical asset path served by [`kr_ui::KrAssets`] for the hard-light grain texture.
-const GRAIN_TEXTURE_PATH: &str = "textures/grain-bg.png";
+pub(crate) const GRAIN_TEXTURE_PATH: &str = "textures/grain-bg.png";
 
 use crate::{
     ShellSession,
@@ -321,7 +321,7 @@ impl RenderOnce for ThemeBackdropView {
     }
 }
 
-fn render_gradient_frame(
+pub(crate) fn render_gradient_frame(
     rendered: RenderedGradient,
     opacity: f32,
     client: Rect,

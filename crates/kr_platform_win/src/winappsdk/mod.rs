@@ -117,6 +117,20 @@ pub struct BackdropSurface {
 }
 
 impl BackdropSurface {
+    /// Lends the active clipped material to a visual-only popup window.
+    pub fn attach_popup_exit(
+        &self,
+        hwnd: isize,
+    ) -> gpui::Result<Option<Box<dyn gpui::PopupExitBackdrop>>> {
+        #[cfg(windows)]
+        if let Some(inner) = self.inner.as_ref() {
+            return Ok(inner.attach_exit(hwnd)?);
+        }
+        #[cfg(not(windows))]
+        let _ = hwnd;
+        Ok(None)
+    }
+
     /// Starts the native portion of an anchored popup entrance.
     #[must_use]
     pub fn play_anchor_entrance(&self, motion: kr_ui::tokens::motion::PopupEntranceMotion) -> bool {
@@ -258,11 +272,23 @@ impl Drop for BackdropSurface {
     }
 }
 
-/// Prepares the system dispatcher for the opt-in compositor probe on the
+/// Prepares the system dispatcher for compositor effects on the
 /// current UI STA, before a native caption or chrome window is opened.
 #[cfg(windows)]
-pub fn prepare_system_composition_probe(cx: &mut App) {
-    runtime::prepare_system_composition_probe(cx);
+pub fn prepare_system_composition(cx: &mut App) {
+    runtime::prepare_system_composition(cx);
+}
+
+/// Starts apartment-independent preparation before a shell is created.
+#[cfg(windows)]
+pub fn prepare_launch() {
+    let _started = runtime::start_bootstrap();
+}
+
+/// Joins launch preparation during explicit shutdown, outside the loader lock.
+#[cfg(windows)]
+pub fn join_launch() {
+    runtime::join_bootstrap();
 }
 
 /// Schedules dedicated-thread COM-initialized `MddBootstrapInitialize2` +
@@ -328,7 +354,13 @@ pub fn module_directory() -> Option<std::path::PathBuf> {
 /// popup backdrop surface.
 #[cfg(windows)]
 pub fn sync_open_backdrops(cx: &mut App) {
-    runtime::sync_open_backdrops(cx);
+    runtime::sync_open_backdrops(None, cx);
+}
+
+/// Updates only backdrop surfaces owned by this window context.
+#[cfg(windows)]
+pub fn sync_window_backdrops(owner: gpui::EntityId, cx: &mut App) {
+    runtime::sync_open_backdrops(Some(owner), cx);
 }
 
 /// Detaches controllers on failed surfaces (or all surfaces after a session

@@ -1,4 +1,6 @@
-use crate::metrics::workspace_swipe::{ACTIVATION_DELTA, AXIS_DOMINANCE, AXIS_LOCK_DELTA};
+use crate::metrics::workspace_swipe::{
+    ACTIVATION_DELTA, ADD_THRESHOLD, AXIS_DOMINANCE, AXIS_LOCK_DELTA,
+};
 use crate::model::workspace_swipe::{
     WorkspaceSwipeDirection, WorkspaceSwipeInput, WorkspaceSwipePhase, WorkspaceSwipeResult,
 };
@@ -9,11 +11,20 @@ enum Tracking {
     Inactive,
     Undecided,
     Horizontal,
+    Adding,
     Vertical,
     Switched,
 }
 
-/// A gesture can switch once, including its inertial continuation.
+fn direction_of(horizontal: f32) -> WorkspaceSwipeDirection {
+    if horizontal > 0.0 {
+        WorkspaceSwipeDirection::Next
+    } else {
+        WorkspaceSwipeDirection::Previous
+    }
+}
+
+/// A gesture can switch once, on the way or as the fingers lift.
 #[derive(Debug, Default)]
 pub struct WorkspaceSwipeState {
     tracking: Tracking,
@@ -27,9 +38,31 @@ impl WorkspaceSwipeState {
 
     /// Routes one input update and optionally selects the neighboring space.
     #[must_use]
-    pub fn update(&mut self, input: WorkspaceSwipeInput) -> WorkspaceSwipeResult {
+    pub fn update(
+        &mut self,
+        input: WorkspaceSwipeInput,
+        add_width: Option<f32>,
+    ) -> WorkspaceSwipeResult {
         match input.phase {
-            WorkspaceSwipePhase::End | WorkspaceSwipePhase::Cancel => {
+            WorkspaceSwipePhase::End if self.tracking == Tracking::Adding => {
+                self.reset();
+                return WorkspaceSwipeResult {
+                    consume: true,
+                    create: add_width
+                        .is_some_and(|width| input.horizontal >= width * ADD_THRESHOLD),
+                    ..WorkspaceSwipeResult::default()
+                };
+            }
+            WorkspaceSwipePhase::End => {
+                let direction = self.direction_at_lift(input, add_width);
+                self.reset();
+                return WorkspaceSwipeResult {
+                    consume: direction.is_some(),
+                    direction,
+                    ..WorkspaceSwipeResult::default()
+                };
+            }
+            WorkspaceSwipePhase::Cancel => {
                 self.reset();
                 return WorkspaceSwipeResult::default();
             }
@@ -48,10 +81,31 @@ impl WorkspaceSwipeState {
             Tracking::Switched => {
                 return WorkspaceSwipeResult {
                     consume: true,
-                    direction: None,
+                    ..WorkspaceSwipeResult::default()
                 };
             }
+            Tracking::Adding => {
+                return add_width.map_or_else(WorkspaceSwipeResult::default, |width| {
+                    let value = input.horizontal / (width * ADD_THRESHOLD);
+                    let excess = if value < 0.0 {
+                        value
+                    } else {
+                        (value - 1.0).max(0.0)
+                    };
+                    let damped =
+                        0.2 * (1.0 - (-(excess.abs() * 0.08) / 0.2).exp()) * excess.signum();
+                    WorkspaceSwipeResult {
+                        consume: true,
+                        add_progress: Some(value.clamp(0.0, 1.0) + damped),
+                        ..WorkspaceSwipeResult::default()
+                    }
+                });
+            }
             Tracking::Undecided | Tracking::Horizontal => {}
+        }
+        if self.tracking == Tracking::Horizontal && input.horizontal > 0.0 && add_width.is_some() {
+            self.tracking = Tracking::Adding;
+            return self.update(input, add_width);
         }
 
         let horizontal = input.horizontal.abs();
@@ -67,19 +121,27 @@ impl WorkspaceSwipeState {
         }
         if self.tracking == Tracking::Horizontal && horizontal >= ACTIVATION_DELTA {
             self.tracking = Tracking::Switched;
-            let direction = if input.horizontal > 0.0 {
-                WorkspaceSwipeDirection::Next
-            } else {
-                WorkspaceSwipeDirection::Previous
-            };
             return WorkspaceSwipeResult {
                 consume: true,
-                direction: Some(direction),
+                direction: Some(direction_of(input.horizontal)),
+                ..WorkspaceSwipeResult::default()
             };
         }
         WorkspaceSwipeResult {
             consume: horizontal != 0.0,
-            direction: None,
+            ..WorkspaceSwipeResult::default()
         }
+    }
+
+    /// The space a flick reaches that lifted before it got there.
+    fn direction_at_lift(
+        &self,
+        input: WorkspaceSwipeInput,
+        add_width: Option<f32>,
+    ) -> Option<WorkspaceSwipeDirection> {
+        let horizontal = input.horizontal.abs();
+        let adds = input.horizontal > 0.0 && add_width.is_some();
+        (self.tracking == Tracking::Horizontal && !adds && horizontal >= ACTIVATION_DELTA)
+            .then(|| direction_of(input.horizontal))
     }
 }

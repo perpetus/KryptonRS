@@ -1,15 +1,72 @@
 //! Motion for the clipped SystemBackdrop visual, independent of GPUI paint.
 
-use kr_ui::tokens::motion::{ANCHORED_POPUP_SCALE, PopupEntranceMotion, curves};
+use kr_ui::tokens::motion::{PopupEntranceCurve, PopupEntranceMotion};
 use windows::{
     Foundation::{
         Numerics::{Vector2, Vector3},
         TimeSpan,
     },
-    UI::Composition::{AnimationStopBehavior, SpriteVisual},
+    UI::Composition::{
+        AnimationStopBehavior, ContainerVisual, Desktop::DesktopWindowTarget, SpriteVisual,
+    },
     Win32::Foundation::E_INVALIDARG,
-    core::{Error, Result, h},
+    Win32::{Foundation::HWND, System::WinRT::Composition::ICompositorDesktopInterop},
+    core::{Error, Interface as _, Result, h},
 };
+
+pub(super) struct ExitBackdrop {
+    source: DesktopWindowTarget,
+    target: DesktopWindowTarget,
+    content: SpriteVisual,
+    wrapper: ContainerVisual,
+    detached: bool,
+}
+
+impl ExitBackdrop {
+    pub(super) fn attach(
+        hwnd: HWND,
+        source: DesktopWindowTarget,
+        content: SpriteVisual,
+    ) -> Result<Self> {
+        let compositor = content.Compositor()?;
+        let interop = compositor.cast::<ICompositorDesktopInterop>()?;
+        // SAFETY: the proxy is a live unregistered HWND on the caller's STA.
+        let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false) }?;
+        let mut exit = Self {
+            source,
+            target,
+            content,
+            wrapper: compositor.CreateLayerVisual()?.cast()?,
+            detached: false,
+        };
+        exit.source.SetRoot(None)?;
+        exit.detached = true;
+        exit.wrapper.Children()?.InsertAtTop(&exit.content)?;
+        exit.target.SetRoot(&exit.wrapper)?;
+        Ok(exit)
+    }
+}
+
+// SAFETY: the lease owns the container and target, and it cannot leave the UI thread.
+unsafe impl gpui::PopupExitBackdrop for ExitBackdrop {
+    fn composition_container(&self) -> *mut std::ffi::c_void {
+        self.wrapper.as_raw()
+    }
+}
+
+impl Drop for ExitBackdrop {
+    fn drop(&mut self) {
+        drop(self.target.SetRoot(None));
+        if self.detached {
+            if let Ok(children) = self.wrapper.Children() {
+                drop(children.Remove(&self.content));
+            }
+            drop(self.source.SetRoot(&self.content));
+        }
+        drop(self.wrapper.Close());
+        drop(self.target.Close());
+    }
+}
 
 pub(super) struct Target {
     pub(super) visual: SpriteVisual,
@@ -24,17 +81,21 @@ impl Target {
         let dy = f32::from(motion.from_offset.y) * self.dpi;
         let end = Vector3::new(x, y, 0.0);
         let full = Vector3::new(1.0, 1.0, 1.0);
-        let small = Vector3::new(ANCHORED_POPUP_SCALE, ANCHORED_POPUP_SCALE, 1.0);
+        let small = Vector3::new(motion.from_scale, motion.from_scale, 1.0);
         let elapsed = motion.started.elapsed();
         if elapsed >= motion.duration {
             return self.stop();
         }
         let compositor = self.visual.Compositor()?;
-        let curve = curves::TAB_DRAG_SHIFT;
-        let easing = compositor.CreateCubicBezierEasingFunction(
-            Vector2::new(curve.x1, curve.y1),
-            Vector2::new(curve.x2, curve.y2),
-        )?;
+        let easing: windows::UI::Composition::CompositionEasingFunction = match motion.curve {
+            PopupEntranceCurve::Bezier(curve) => compositor
+                .CreateCubicBezierEasingFunction(
+                    Vector2::new(curve.x1, curve.y1),
+                    Vector2::new(curve.x2, curve.y2),
+                )?
+                .cast()?,
+            PopupEntranceCurve::Spring(..) => compositor.CreateLinearEasingFunction()?.cast()?,
+        };
         let duration = TimeSpan {
             duration: i64::try_from((motion.duration.as_nanos() / 100).max(1))
                 .map_err(|_| Error::from_hresult(E_INVALIDARG))?,
@@ -45,22 +106,43 @@ impl Target {
             f32::from(motion.pivot.y) * self.dpi - y,
             0.0,
         ))?;
-        for (key, from, to) in [
-            (h!("Offset"), Vector3::new(x + dx, y + dy, 0.0), end),
-            (h!("Scale"), small, full),
-        ] {
-            let animation = compositor.CreateVector3KeyFrameAnimation()?;
+        let offset = compositor.CreateVector3KeyFrameAnimation()?;
+        let scale = compositor.CreateVector3KeyFrameAnimation()?;
+        let fade = compositor.CreateScalarKeyFrameAnimation()?;
+        for animation in [&offset, &scale] {
             animation.SetDuration(duration)?;
             animation.SetStopBehavior(AnimationStopBehavior::SetToFinalValue)?;
-            animation.InsertKeyFrame(0.0, from)?;
-            animation.InsertKeyFrameWithEasingFunction(1.0, to, &easing)?;
-            self.visual.StartAnimation(key, &animation)?;
         }
-        let fade = compositor.CreateScalarKeyFrameAnimation()?;
         fade.SetDuration(duration)?;
         fade.SetStopBehavior(AnimationStopBehavior::SetToFinalValue)?;
+        offset.InsertKeyFrame(0.0, Vector3::new(x + dx, y + dy, 0.0))?;
+        scale.InsertKeyFrame(0.0, small)?;
         fade.InsertKeyFrame(0.0, 0.0)?;
+        const INTERVALS: u16 = 48;
+        if let PopupEntranceCurve::Spring(..) = motion.curve {
+            for index in 1..INTERVALS {
+                let time = f32::from(index) / f32::from(INTERVALS);
+                let progress = motion.curve.evaluate(time);
+                let remaining = 1.0 - progress;
+                offset.InsertKeyFrameWithEasingFunction(
+                    time,
+                    Vector3::new(x + dx * remaining, y + dy * remaining, 0.0),
+                    &easing,
+                )?;
+                let factor = motion.from_scale + (1.0 - motion.from_scale) * progress;
+                scale.InsertKeyFrameWithEasingFunction(
+                    time,
+                    Vector3::new(factor, factor, 1.0),
+                    &easing,
+                )?;
+                fade.InsertKeyFrameWithEasingFunction(time, progress.clamp(0.0, 1.0), &easing)?;
+            }
+        }
+        offset.InsertKeyFrameWithEasingFunction(1.0, end, &easing)?;
+        scale.InsertKeyFrameWithEasingFunction(1.0, full, &easing)?;
         fade.InsertKeyFrameWithEasingFunction(1.0, 1.0, &easing)?;
+        self.visual.StartAnimation(h!("Offset"), &offset)?;
+        self.visual.StartAnimation(h!("Scale"), &scale)?;
         self.visual.StartAnimation(h!("Opacity"), &fade)?;
         let progress = motion.started.elapsed().as_secs_f32() / motion.duration.as_secs_f32();
         for key in [h!("Offset"), h!("Scale"), h!("Opacity")] {

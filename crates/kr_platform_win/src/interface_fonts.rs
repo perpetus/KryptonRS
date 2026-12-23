@@ -30,6 +30,19 @@ pub struct InterfaceFont {
 
 static FONTS: OnceLock<Vec<InterfaceFont>> = OnceLock::new();
 
+/// Opens DirectWrite's shared collection without enumerating picker rows.
+pub(crate) fn prime_directwrite() {
+    // SAFETY: The requested DirectWrite interface is the shared factory.
+    let Ok(factory) =
+        (unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) })
+    else {
+        return;
+    };
+    let mut collection = None;
+    // SAFETY: The factory is live and the writable slot receives the collection.
+    let _collection = unsafe { factory.GetSystemFontCollection(&raw mut collection, false) };
+}
+
 /// Enumerates and caches the system font families on a background thread.
 pub fn installed_interface_fonts(cx: &App) -> Task<&'static [InterfaceFont]> {
     cx.background_executor().spawn(async {

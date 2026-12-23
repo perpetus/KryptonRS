@@ -8,7 +8,10 @@ use gpui::{
     SharedString, WeakEntity, Window, div, svg,
 };
 use kr_core::{
-    core::{geometry::Rect, ids::FolderId},
+    core::{
+        geometry::Rect,
+        ids::{FolderId, SpaceId},
+    },
     model::{
         folder::{FolderCommand, FolderCommandKind, LiveFolderProvider},
         navigation::Disposition,
@@ -64,12 +67,28 @@ pub(crate) const fn provider_icon(provider: LiveFolderProvider) -> Option<&'stat
     }
 }
 
+/// What saving the editor changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditorTarget {
+    Folder(FolderId),
+    /// A feed folder that saving creates in this Space.
+    NewFeed(SpaceId),
+}
+
+struct Draft {
+    provider: LiveFolderProvider,
+    source: String,
+    interval: u32,
+    limit: u32,
+    quick_feed: bool,
+}
+
 pub(super) struct LiveFolderEditor {
     session: WeakEntity<ShellSession>,
     host: Rc<dyn ShellHost>,
     flyout: FlyoutWindowController,
     surface: Rc<Cell<Option<ChromeSurface>>>,
-    folder: Option<FolderId>,
+    target: Option<EditorTarget>,
     provider: LiveFolderProvider,
     quick_feed: bool,
     invalid: bool,
@@ -112,7 +131,7 @@ impl LiveFolderEditor {
             session,
             host,
             surface,
-            folder: None,
+            target: None,
             provider: LiveFolderProvider::Off,
             quick_feed: false,
             invalid: false,
@@ -124,7 +143,18 @@ impl LiveFolderEditor {
     }
 
     pub(super) const fn folder(&self) -> Option<FolderId> {
-        self.folder
+        match self.target {
+            Some(EditorTarget::Folder(id)) => Some(id),
+            Some(EditorTarget::NewFeed(_)) | None => None,
+        }
+    }
+
+    /// The Space a feed folder is being added to, while its address is asked.
+    pub(super) const fn new_feed_space(&self) -> Option<SpaceId> {
+        match self.target {
+            Some(EditorTarget::NewFeed(space)) => Some(space),
+            Some(EditorTarget::Folder(_)) | None => None,
+        }
     }
 
     pub(super) fn open(
@@ -150,19 +180,41 @@ impl LiveFolderEditor {
             return;
         };
         let draft = present_live_folder_draft(folder, preset);
-        let source = draft.source.to_owned();
-        let interval = draft.interval_minutes;
-        let limit = draft.max_items;
+        let draft = Draft {
+            provider: draft.provider,
+            source: draft.source.to_owned(),
+            interval: draft.interval_minutes,
+            limit: draft.max_items,
+            quick_feed: preset == Some(LiveFolderProvider::Rss),
+        };
+        self.begin(EditorTarget::Folder(id), draft, anchor, cx);
+    }
+
+    /// Asks for the address of a feed folder that saving will create.
+    pub(super) fn open_new_feed(&mut self, space: SpaceId, anchor: Rect, cx: &mut Context<Self>) {
+        let defaults = FolderCommand::default();
+        let draft = Draft {
+            provider: LiveFolderProvider::Rss,
+            source: String::new(),
+            interval: defaults.live_interval_minutes,
+            limit: defaults.live_max_items,
+            quick_feed: true,
+        };
+        self.begin(EditorTarget::NewFeed(space), draft, anchor, cx);
+    }
+
+    fn begin(&mut self, target: EditorTarget, draft: Draft, anchor: Rect, cx: &mut Context<Self>) {
         self.provider = draft.provider;
-        self.folder = Some(id);
-        self.quick_feed = preset == Some(LiveFolderProvider::Rss);
+        self.target = Some(target);
+        self.quick_feed = draft.quick_feed;
         self.invalid = false;
         self.serial = self.serial.wrapping_add(1);
-        self.update_source(source, cx);
-        self.interval
-            .update(cx, |input, cx| input.set_value(interval.to_string(), cx));
+        self.update_source(draft.source, cx);
+        self.interval.update(cx, |input, cx| {
+            input.set_value(draft.interval.to_string(), cx);
+        });
         self.limit
-            .update(cx, |input, cx| input.set_value(limit.to_string(), cx));
+            .update(cx, |input, cx| input.set_value(draft.limit.to_string(), cx));
         let serial = self.serial;
         let editor = cx.weak_entity();
         self.host.with_popup_anchor(
@@ -182,7 +234,7 @@ impl LiveFolderEditor {
         serial: u64,
         cx: &mut Context<Self>,
     ) {
-        if serial != self.serial || self.folder.is_none() {
+        if serial != self.serial || self.target.is_none() {
             return;
         }
         let Some(session) = self.session.upgrade() else {
@@ -266,7 +318,7 @@ impl LiveFolderEditor {
 
     pub(super) fn hide(&mut self, cx: &mut Context<Self>) {
         self.serial = self.serial.wrapping_add(1);
-        let owned = self.folder.take().is_some();
+        let owned = self.target.take().is_some();
         self.flyout.hide(cx);
         if owned {
             self.surface.set(None);
@@ -309,7 +361,7 @@ impl LiveFolderEditor {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.folder else {
+        let Some(target) = self.target else {
             return;
         };
         let Some(interval) = numeric_value(&self.interval, MIN_INTERVAL..=MAX_INTERVAL, cx) else {
@@ -343,21 +395,29 @@ impl LiveFolderEditor {
             };
             let browser = {
                 let shell = session.read(cx);
-                if shell
-                    .store()
-                    .folders()
-                    .find(id)
-                    .is_none_or(|folder| !folder.live_supported)
-                {
+                let store = shell.store();
+                let current = match target {
+                    EditorTarget::Folder(id) => store
+                        .folders()
+                        .find(id)
+                        .is_some_and(|folder| folder.live_supported),
+                    EditorTarget::NewFeed(space) => store.workspaces().active() == Some(space),
+                };
+                if !current {
                     return;
                 }
                 Rc::clone(shell.browser())
             };
+            let (kind, folder, space) = match target {
+                EditorTarget::Folder(id) => (FolderCommandKind::SetLive, Some(id), None),
+                EditorTarget::NewFeed(space) => (FolderCommandKind::Create, None, Some(space)),
+            };
             let accepted = browser
                 .folder_command(
                     &FolderCommand {
-                        kind: FolderCommandKind::SetLive,
-                        folder: Some(id),
+                        kind,
+                        folder,
+                        space,
                         live_kind: provider,
                         live_source: &source,
                         live_interval_minutes: interval,
@@ -404,7 +464,7 @@ impl LiveFolderEditor {
         let sign_in_editor = editor.clone();
         let provider_editor = editor.clone();
         let status = self.session.upgrade().and_then(|session| {
-            let folder = session.read(cx).store().folders().find(self.folder?)?;
+            let folder = session.read(cx).store().folders().find(self.folder()?)?;
             let sign_in = live_folder_needs_sign_in(folder);
             Some((
                 sign_in,
@@ -419,7 +479,12 @@ impl LiveFolderEditor {
             .flex()
             .flex_col()
             .gap(MENU.padding)
-            .child(kr_i18n::text(source.source_label.fluent_id()))
+            // The feed editor has room for one line, so the label asks again.
+            .child(if self.invalid && self.quick_feed {
+                t!("folders-live-folder-feed-invalid")
+            } else {
+                kr_i18n::text(source.source_label.fluent_id())
+            })
             .child(
                 div()
                     .flex()
@@ -534,7 +599,7 @@ impl LiveFolderEditor {
                 status.filter(|_| !self.quick_feed && !show_sign_in),
                 ParentElement::child,
             )
-            .when(self.invalid, |root| {
+            .when(self.invalid && !self.quick_feed, |root| {
                 root.child(t!("folders-live-folder-invalid"))
             })
             .child(EditorButton::new(

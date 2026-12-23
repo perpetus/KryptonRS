@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 07:17:00 +0530
+Subject: [PATCH 44/59] d3d11: Reuse clip geometry textures by nesting depth
+
+---
+ .../src/fast/rounded_clip.rs                  | 76 +++++++++++++++----
+ 1 file changed, 61 insertions(+), 15 deletions(-)
+
+diff --git a/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs b/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
+index 86afd189..e0659e1f 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
+@@ -1,4 +1,4 @@
+-//! Rounded scopes evaluate an immutable geometry texture of padding edges
++//! Rounded scopes evaluate a geometry texture of padding edges
+ //! directly in the colour shader. Each child appends its geometry and restores
+ //! the enclosing stack afterward; no mask render targets or passes are needed.
+ 
+@@ -9,8 +9,9 @@ use gpui::{AtlasTextureId, LayerFrame, Scene};
+ use windows::{
+     Win32::Graphics::Direct3D11::{
+         D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC,
+-        D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_IMMUTABLE, ID3D11Buffer,
+-        ID3D11Device, ID3D11ShaderResourceView,
++        D3D11_CPU_ACCESS_WRITE, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
++        D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE,
++        ID3D11Buffer, ID3D11Device, ID3D11ShaderResourceView, ID3D11Texture2D,
+     },
+     Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SAMPLE_DESC},
+ };
+@@ -35,6 +36,7 @@ pub(crate) struct Masks {
+     device: Option<ID3D11Device>,
+     flags: Option<ID3D11Buffer>,
+     clips: Vec<Clip>,
++    geometry: Vec<ClipTexture>,
+ }
+ 
+ #[repr(C)]
+@@ -45,6 +47,11 @@ struct Clip {
+     vertical: [f32; 4],
+ }
+ 
++struct ClipTexture {
++    texture: ID3D11Texture2D,
++    view: ID3D11ShaderResourceView,
++}
++
+ impl Masks {
+     fn for_device(&mut self, device: &ID3D11Device) {
+         if self.device.as_ref() != Some(device) {
+@@ -55,12 +62,52 @@ impl Masks {
+         }
+     }
+ 
+-    fn clip_view(&self, device: &ID3D11Device) -> Result<Option<ID3D11ShaderResourceView>> {
++    fn clip_view(&mut self, target: &Target<'_>) -> Result<ID3D11ShaderResourceView> {
++        let depth = self.clips.len();
++        // A parent clip stays intact until its child finishes. Keep one
++        // texture per nesting depth and reuse it across groups and frames.
++        while self.geometry.len() < depth {
++            self.geometry.push(ClipTexture::new(
++                target.device,
++                u32::try_from(self.geometry.len() + 1)?,
++            )?);
++        }
++        let slot = &self.geometry[depth - 1];
++        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
++        let context = target.device_context;
++        // WRITE_DISCARD preserves copies already submitted to the GPU.
++        unsafe {
++            context.Map(
++                &slot.texture,
++                0,
++                D3D11_MAP_WRITE_DISCARD,
++                0,
++                Some(&mut mapped),
++            )?;
++            let bytes = std::mem::size_of::<Clip>();
++            let output = mapped.pData.cast::<u8>();
++            let pitch = mapped.RowPitch as usize;
++            if pitch == bytes {
++                std::ptr::copy_nonoverlapping(self.clips.as_ptr(), output.cast::<Clip>(), depth);
++            } else {
++                for (index, clip) in self.clips.iter().enumerate() {
++                    let source = std::ptr::from_ref(clip).cast::<u8>();
++                    std::ptr::copy_nonoverlapping(source, output.add(index * pitch), bytes);
++                }
++            }
++            context.Unmap(&slot.texture, 0);
++        }
++        Ok(slot.view.clone())
++    }
++}
++
++impl ClipTexture {
++    fn new(device: &ID3D11Device, depth: u32) -> Result<Self> {
+         // ps_4_1 does not support StructuredBuffer. Three full-precision
+         // texels per edge preserve the same geometry on the existing profile.
+         let desc = D3D11_TEXTURE2D_DESC {
+             Width: 3,
+-            Height: u32::try_from(self.clips.len())?,
++            Height: depth,
+             MipLevels: 1,
+             ArraySize: 1,
+             Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+@@ -68,26 +115,25 @@ impl Masks {
+                 Count: 1,
+                 Quality: 0,
+             },
+-            Usage: D3D11_USAGE_IMMUTABLE,
++            Usage: D3D11_USAGE_DYNAMIC,
+             BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+-            ..Default::default()
+-        };
+-        let data = D3D11_SUBRESOURCE_DATA {
+-            pSysMem: self.clips.as_ptr().cast(),
+-            SysMemPitch: std::mem::size_of::<Clip>() as u32,
++            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+             ..Default::default()
+         };
+         let mut texture = None;
+         let mut view = None;
+         unsafe {
+-            device.CreateTexture2D(&desc, Some(&data), Some(&mut texture))?;
++            device.CreateTexture2D(&desc, None, Some(&mut texture))?;
+             device.CreateShaderResourceView(
+                 texture.as_ref().context("clip geometry texture")?,
+                 None,
+                 Some(&mut view),
+             )?;
+         }
+-        Ok(view)
++        Ok(Self {
++            texture: texture.context("clip geometry texture")?,
++            view: view.context("clip geometry shader resource view")?,
++        })
+     }
+ }
+ 
+@@ -168,7 +214,7 @@ pub(crate) fn draw_group(
+         vertical: [radii.r, radii.g, radii.b, radii.a],
+     });
+     let result = (|| {
+-        let view = frame.rounded_masks.clip_view(target.device)?;
++        let view = frame.rounded_masks.clip_view(target)?;
+         let context = target.device_context;
+         let content_target = Target {
+             device: target.device,
+@@ -184,7 +230,7 @@ pub(crate) fn draw_group(
+         let depth = frame.group_depth;
+         let viewport = group_globals(target, depth, true)?;
+         upload(&content_target, pipelines, child)?;
+-        let drawn = draw_scene_masked(&content_target, pipelines, frame, child, view.as_ref());
++        let drawn = draw_scene_masked(&content_target, pipelines, frame, child, Some(&view));
+         if let Some(viewport) = viewport {
+             restore_globals(target, &viewport)?;
+         }

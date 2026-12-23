@@ -86,18 +86,15 @@ unsafe extern "C" fn set_load_progress(
         };
         #[cfg(feature = "embed-shell")]
         {
-            if let Some(result) =
-                shell.try_mutate_session(|store, _| match store.set_load_progress(sample) {
-                    Ok(changes) => (changes, Ok(())),
-                    Err(error) => (Changes::EMPTY, Err(error)),
-                })
-            {
-                return status(result);
-            }
-            shell.mutate_session_changes(move |store| {
-                store.set_load_progress(sample).unwrap_or(Changes::EMPTY)
-            });
-            KrResult_KR_OK
+            shell
+                .publish_chrome_data(
+                    move |store| match store.set_load_progress(sample) {
+                        Ok(changes) => (changes, Ok(())),
+                        Err(error) => (Changes::EMPTY, Err(error)),
+                    },
+                    |_| {},
+                )
+                .map_or(KrResult_KR_OK, status)
         }
         #[cfg(not(feature = "embed-shell"))]
         status(shell.store.borrow_mut().set_load_progress(sample))

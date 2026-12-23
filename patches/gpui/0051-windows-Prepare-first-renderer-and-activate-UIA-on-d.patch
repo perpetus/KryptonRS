@@ -1,0 +1,271 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 16:32:04 +0530
+Subject: [PATCH 51/59] windows: Prepare first renderer and activate UIA on
+ demand
+
+---
+ crates/gpui_platform_windows/src/events.rs    | 10 ++++
+ .../src/fast/attached_graphics.rs             | 10 +++-
+ crates/gpui_platform_windows/src/window.rs    | 47 ++++++++++++-------
+ .../src/directx_renderer.rs                   | 21 +++++++--
+ .../src/gpui_renderer_d3d11.rs                | 20 +++++++-
+ 5 files changed, 85 insertions(+), 23 deletions(-)
+
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index 381d2c7b..c00b19b1 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -1013,6 +1013,16 @@ impl WindowsWindowInner {
+         if let Some(result) = hidden_titlebar_getobject_result(self.hide_title_bar, lparam) {
+             return Some(result);
+         }
++        // Create the inactive adapter on the query that would activate it,
++        // including a query that arrives before first paint.
++        const UIA_ROOT_OBJECT_ID: i32 = -25;
++        let object = lparam.0 as i32;
++        if (object >= 0 || object == OBJID_CLIENT.0 || object == UIA_ROOT_OBJECT_ID)
++            && let Some(callbacks) = self.state.a11y_pending.take()
++        {
++            let adapter = crate::window::A11yState::new(self.hwnd, callbacks);
++            self.state.a11y.replace(Some(adapter));
++        }
+         let result = {
+             let mut a11y = self.state.a11y.borrow_mut();
+             let a11y = a11y.as_mut()?;
+diff --git a/crates/gpui_platform_windows/src/fast/attached_graphics.rs b/crates/gpui_platform_windows/src/fast/attached_graphics.rs
+index 4e1d349d..9393569b 100644
+--- a/crates/gpui_platform_windows/src/fast/attached_graphics.rs
++++ b/crates/gpui_platform_windows/src/fast/attached_graphics.rs
+@@ -31,7 +31,15 @@ impl AttachedGraphicsWarmup {
+             .spawn(move || {
+                 let apartment = WorkerApartment::enter();
+                 let graphics = match &apartment {
+-                    Ok(_) => GraphicsSession::new(disable_composition),
++                    Ok(_) => GraphicsSession::new(disable_composition).map(|mut graphics| {
++                        #[cfg(feature = "d3d11")]
++                        if let Err(error) = graphics.prepare_first_renderer() {
++                            log::debug!(
++                                "preparing the first renderer on the worker failed: {error:#}"
++                            );
++                        }
++                        graphics
++                    }),
+                     Err(error) => Err(anyhow::anyhow!("initializing the graphics worker: {error}")),
+                 };
+                 if let Ok(reply) = receive.recv_timeout(Duration::from_secs(15)) {
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 847863bf..7d07cf5a 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -99,6 +99,7 @@ pub(crate) struct WindowsWindowState {
+     pending_anchored_show: Cell<Option<PendingAnchoredShow>>,
+     hwnd: HWND,
+     pub(crate) a11y: RefCell<Option<A11yState>>,
++    pub(crate) a11y_pending: RefCell<Option<gpui::A11yCallbacks>>,
+     pub(crate) mouse_position: Cell<Point<Pixels>>,
+     /// The `CF_HDROP` data of a drag that `start_external_drag` accepted, waiting for
+     /// `WM_GPUI_START_EXTERNAL_DRAG` to start the OS drag outside of GPUI's update.
+@@ -224,6 +225,7 @@ impl WindowsWindowState {
+             draw_coordinator,
+             direct_manipulation,
+             a11y: RefCell::new(None),
++            a11y_pending: RefCell::new(None),
+             mouse_position: Cell::new(Point::default()),
+             pending_external_drag: RefCell::new(None),
+             explicit_file_drag: Default::default(),
+@@ -1676,23 +1678,18 @@ impl PlatformWindow for WindowsWindow {
+     }
+ 
+     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+-        let action_handler = A11yActionHandler(callbacks.action);
+-        let is_focused = unsafe { GetForegroundWindow() } == self.inner.hwnd;
+-
+-        let adapter = accesskit_windows::Adapter::new(
+-            accesskit_windows::HWND(self.inner.hwnd.0),
+-            is_focused,
+-            action_handler,
+-        );
+-
+-        let activation_handler = A11yActivationHandler {
+-            callback: callbacks.activation,
+-        };
+-
+-        *self.state.a11y.borrow_mut() = Some(A11yState {
+-            adapter,
+-            activation_handler,
+-        });
++        if self
++            .inner
++            .platform
++            .upgrade()
++            .is_some_and(|platform| platform.fast_attached)
++        {
++            self.state.a11y_pending.replace(Some(callbacks));
++        } else {
++            self.state
++                .a11y
++                .replace(Some(A11yState::new(self.inner.hwnd, callbacks)));
++        }
+     }
+ 
+     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
+@@ -1721,6 +1718,22 @@ pub(crate) struct A11yState {
+     pub(crate) activation_handler: A11yActivationHandler,
+ }
+ 
++impl A11yState {
++    pub(crate) fn new(hwnd: HWND, callbacks: gpui::A11yCallbacks) -> Self {
++        let focused = unsafe { GetFocus() == hwnd || GetForegroundWindow() == hwnd };
++        Self {
++            adapter: accesskit_windows::Adapter::new(
++                accesskit_windows::HWND(hwnd.0),
++                focused,
++                A11yActionHandler(callbacks.action),
++            ),
++            activation_handler: A11yActivationHandler {
++                callback: callbacks.activation,
++            },
++        }
++    }
++}
++
+ pub(crate) struct A11yActivationHandler {
+     callback: Box<dyn Fn() -> Option<accesskit::TreeUpdate> + Send + 'static>,
+ }
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index ad04af1f..aaa4aab3 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -229,6 +229,7 @@ impl D3D11Renderer {
+         topmost_direct_composition: bool,
+         font_rendering_params: FontRenderingParams,
+         invalidate_devices: Arc<AtomicBool>,
++        pipelines: Option<DirectXRenderPipelines>,
+     ) -> Result<Self> {
+         if disable_direct_composition {
+             log::info!("Direct Composition is disabled.");
+@@ -242,6 +243,7 @@ impl D3D11Renderer {
+             directx_devices,
+             font_rendering_params,
+             invalidate_devices,
++            pipelines,
+         )
+     }
+ 
+@@ -256,6 +258,7 @@ impl D3D11Renderer {
+             directx_devices,
+             font_rendering_params,
+             Arc::new(AtomicBool::new(false)),
++            None,
+         )
+     }
+ 
+@@ -264,6 +267,7 @@ impl D3D11Renderer {
+         directx_devices: &DirectXDevices,
+         font_rendering_params: FontRenderingParams,
+         invalidate_devices: Arc<AtomicBool>,
++        pipelines: Option<DirectXRenderPipelines>,
+     ) -> Result<Self> {
+         let devices =
+             DirectXRendererDevices::new(directx_devices, !target.uses_direct_composition())
+@@ -276,8 +280,13 @@ impl D3D11Renderer {
+             DirectXResources::new(&devices, 1, 1, target).context("Creating DirectX resources")?;
+         let globals = DirectXGlobalElements::new(&devices.device)
+             .context("Creating DirectX global elements")?;
+-        let pipelines = DirectXRenderPipelines::new(&devices.device)
+-            .context("Creating DirectX render pipelines")?;
++        let pipelines = pipelines.map_or_else(
++            || {
++                DirectXRenderPipelines::new(&devices.device)
++                    .context("Creating DirectX render pipelines")
++            },
++            Ok,
++        )?;
+         let fast_frame = crate::fast::frame::FrameState::for_adapter(&atlas, &devices.adapter);
+         let fast_partial = crate::fast::partial::Partial::for_adapter(&devices.adapter);
+ 
+@@ -2095,8 +2104,12 @@ pub(crate) mod shader_resources {
+             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
+                 compiled_shader!("polychrome_sprite_ps")
+             }
+-            (ShaderModule::GaussianBlur, ShaderStage::Vertex) => compiled_shader!("gaussian_blur_vs"),
+-            (ShaderModule::GaussianBlur, ShaderStage::Fragment) => compiled_shader!("gaussian_blur_ps"),
++            (ShaderModule::GaussianBlur, ShaderStage::Vertex) => {
++                compiled_shader!("gaussian_blur_vs")
++            }
++            (ShaderModule::GaussianBlur, ShaderStage::Fragment) => {
++                compiled_shader!("gaussian_blur_ps")
++            }
+         };
+         // The build script emits empty placeholders when it cannot run fxc.exe.
+         anyhow::ensure!(
+diff --git a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+index ca62887a..a131a720 100644
+--- a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
++++ b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
+@@ -8,7 +8,7 @@ pub mod fast;
+ mod headless;
+ 
+ use std::sync::{
+-    Arc,
++    Arc, Mutex,
+     atomic::{AtomicBool, Ordering},
+ };
+ use std::time::Duration;
+@@ -18,6 +18,7 @@ use windows::Win32::Foundation::HWND;
+ 
+ use directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
+ pub use directx_renderer::D3D11Renderer;
++use directx_renderer::DirectXRenderPipelines;
+ #[cfg(any(test, feature = "headless-renderer"))]
+ pub use headless::D3D11HeadlessRenderer;
+ 
+@@ -36,6 +37,7 @@ pub struct D3D11Session {
+     pub(crate) devices: DirectXDevices,
+     disable_direct_composition: bool,
+     invalidate_devices: Arc<AtomicBool>,
++    first_pipelines: Option<Arc<Mutex<Option<DirectXRenderPipelines>>>>,
+ }
+ 
+ impl D3D11Session {
+@@ -45,9 +47,17 @@ impl D3D11Session {
+             devices: DirectXDevices::new().context("Creating DirectX devices")?,
+             disable_direct_composition,
+             invalidate_devices: Arc::new(AtomicBool::new(false)),
++            first_pipelines: None,
+         })
+     }
+ 
++    /// Builds the first window's pipelines with this device before any HWND exists.
++    pub fn prepare_first_renderer(&mut self) -> Result<()> {
++        let pipelines = DirectXRenderPipelines::new(&self.devices.device)?;
++        self.first_pipelines = Some(Arc::new(Mutex::new(Some(pipelines))));
++        Ok(())
++    }
++
+     /// Whether windows need a DirectComposition presentation target.
+     pub fn uses_direct_composition(&self) -> bool {
+         !self.disable_direct_composition
+@@ -67,6 +77,9 @@ impl D3D11Session {
+             topmost_direct_composition,
+             font_params,
+             self.invalidate_devices.clone(),
++            self.first_pipelines
++                .as_ref()
++                .and_then(|pipelines| pipelines.lock().ok()?.take()),
+         )
+         .context("Creating DirectX renderer")
+     }
+@@ -99,6 +112,11 @@ impl D3D11Session {
+ 
+             // Recreating the device too soon after loss can leave windows blank.
+             std::thread::sleep(Duration::from_millis(350));
++            if let Some(prepared) = graphics.first_pipelines.take()
++                && let Ok(mut pipelines) = prepared.lock()
++            {
++                pipelines.take();
++            }
+             graphics.devices = try_to_recover_from_device_lost(|| {
+                 DirectXDevices::new()
+                     .context("Failed to recreate new DirectX devices after device lost")

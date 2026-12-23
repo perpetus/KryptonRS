@@ -88,4 +88,14 @@ impl LibraryCalendar for WindowsLibraryCalendar {
             None
         }
     }
+
+    #[cfg(windows)]
+    fn date_text(&self, date: CivilDate) -> Option<String> {
+        crate::date_text::date(self.local_midnight(date)?)
+    }
+
+    #[cfg(windows)]
+    fn moment_text(&self, unix_seconds: i64) -> Option<String> {
+        crate::date_text::moment(unix_seconds)
+    }
 }

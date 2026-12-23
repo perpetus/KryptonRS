@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 07:24:55 +0530
+Subject: [PATCH 46/59] windows: Skip clearing a DWM backdrop on hosted
+ children
+
+---
+ crates/gpui_platform_windows/src/window.rs | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 57b6dd02..fe35c87d 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1254,11 +1254,17 @@ impl PlatformWindow for WindowsWindow {
+         match background_appearance {
+             WindowBackgroundAppearance::Opaque => {
+                 set_window_composition_attribute(hwnd, build_number, None, 0);
+-                crate::fast::backdrop::clear(hwnd);
++                if !self.inner.hosted_child {
++                    crate::fast::backdrop::clear(hwnd);
++                }
+             }
+             WindowBackgroundAppearance::Transparent => {
+                 set_window_composition_attribute(hwnd, build_number, None, 2);
+-                crate::fast::backdrop::clear(hwnd);
++                // A hosted child draws over its parent's material. It has no
++                // DWM system backdrop of its own to clear.
++                if !self.inner.hosted_child {
++                    crate::fast::backdrop::clear(hwnd);
++                }
+             }
+             WindowBackgroundAppearance::Blurred => {
+                 crate::fast::backdrop::blur(hwnd, build_number);

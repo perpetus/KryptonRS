@@ -135,6 +135,13 @@ pub(super) fn defer_or_run(
     }
 }
 
+/// Queues an activation update without entering GPUI from a window message.
+#[cfg(feature = "embed-shell")]
+pub(super) fn defer_native_activation(owner: ShellId, action: impl FnOnce(&mut App) + 'static) {
+    PENDING_TASKS.with_borrow_mut(|queue| queue.push_back((Some(owner), Box::new(action))));
+    crate::native_input::post_drain_wake(Some(owner));
+}
+
 /// Drains any queued tasks inside an active top-level `App` borrow (e.g. from
 /// `cx.defer` after a synchronous entity-scoped host callback).
 #[cfg_attr(

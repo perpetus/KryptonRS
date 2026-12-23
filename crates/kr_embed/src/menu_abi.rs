@@ -155,7 +155,7 @@ extern "C" fn dismiss_menu(handle: *mut c_void, id: u32) {
                 reentrancy::defer_or_run(&shell.app, Some(shell_id), move |cx| {
                     crate::spike::with_live(shell_id, |live| {
                         live.update_session_direct(cx, |s, cx, snap| {
-                            let _update = s.dismiss_menu(id, cx);
+                            let _update = s.menu_unavailable(id, cx);
                             snap.menu_id = s.menu().map(|open| open.request.id);
                             snap.menu_kind = s.menu().map(|open| open.request.kind);
                         });

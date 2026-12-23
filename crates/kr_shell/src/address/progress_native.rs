@@ -7,7 +7,7 @@ use gpui::{
     Pixels, Subscription, Window, canvas, prelude::*,
 };
 use kr_ui::{
-    composition_layer::system_composition_probe_enabled,
+    composition_layer::system_composition_enabled,
     compositor_progress::{
         ProgressPlacement, ProgressVisual, ProgressVisualSpec, progress_compositor,
     },
@@ -91,7 +91,7 @@ pub(crate) fn retain(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<RetainedProgress> {
-    if !system_composition_probe_enabled() || progress_compositor(cx).is_none() {
+    if !system_composition_enabled() || progress_compositor(cx).is_none() {
         return None;
     }
     let foreground = window.window_composition()?.overlay_surface();

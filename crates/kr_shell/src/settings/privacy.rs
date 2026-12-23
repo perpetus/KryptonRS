@@ -4,7 +4,9 @@
 use std::{collections::HashSet, rc::Rc};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, FontWeight, Role, SharedString, Window, div, px};
+use gpui::{
+    AnyElement, App, ClickEvent, FocusHandle, FontWeight, Role, SharedString, Window, div, px,
+};
 use kr_core::{
     core::ids::PrivacyFeatureId,
     model::{
@@ -41,7 +43,13 @@ pub(crate) struct PrivacyCallbacks {
     pub on_relaunch: PrivacyRelaunchHandler,
 }
 
-const fn group_label_key(group: PrivacyFeatureGroup) -> &'static str {
+/// The consent dialog's buttons, for a host that keeps focus inside it.
+pub(crate) struct ConfirmationFocus {
+    pub cancel: FocusHandle,
+    pub enable: FocusHandle,
+}
+
+pub(crate) const fn group_label_key(group: PrivacyFeatureGroup) -> &'static str {
     match group {
         PrivacyFeatureGroup::Remote => "privacy-remote",
         PrivacyFeatureGroup::LocalNetwork => "privacy-local-network",
@@ -58,7 +66,7 @@ const fn risk_label_key(risk: PrivacyRisk) -> &'static str {
     }
 }
 
-fn render_feature_card(
+pub(crate) fn render_feature_card(
     feature: &PrivacyFeature,
     editable: bool,
     expanded: bool,
@@ -85,6 +93,7 @@ fn render_feature_card(
     let on_toggle = Rc::clone(&cb.on_toggle_feature);
     let toggle = ToggleSwitch::new(("privacy-feature-toggle", id.get()), title.clone(), enabled)
         .enabled(editable)
+        .tab_stop()
         .fill_on(style.accent)
         .thumb_on(style.accent_ink)
         .border_off(style.secondary)
@@ -108,6 +117,8 @@ fn render_feature_card(
         .id(("privacy-feature-details", id.get()))
         .role(Role::Button)
         .aria_label(kr_i18n::t!("privacy-details"))
+        .tab_index(0)
+        .focus_visible(move |s| s.bg(hover_bg))
         .w_full()
         .min_h(SETTINGS.button_min_height)
         .px(SETTINGS.row_inset)
@@ -171,6 +182,8 @@ fn render_feature_card(
                         .id(("privacy-feature-manage", id.get()))
                         .role(Role::Button)
                         .aria_label(kr_i18n::t!("privacy-manage"))
+                        .tab_index(0)
+                        .focus_visible(move |s| s.border_color(style.foreground))
                         .min_h(SETTINGS.button_min_height)
                         .px(SETTINGS.button_padding_inline)
                         .py(SETTINGS.button_padding_block)
@@ -389,6 +402,7 @@ pub(crate) fn render_confirmation_dialog(
     feature: &PrivacyFeature,
     style: SettingsStyle,
     on_confirm: PrivacyConfirmHandler,
+    focus: Option<&ConfirmationFocus>,
     cx: &App,
 ) -> AnyElement {
     let id = feature.id;
@@ -459,6 +473,11 @@ pub(crate) fn render_confirmation_dialog(
                                 .id("privacy-confirm-cancel")
                                 .role(Role::Button)
                                 .aria_label(kr_i18n::t!("privacy-cancel"))
+                                .when_some(focus, |button, focus| {
+                                    button
+                                        .track_focus(&focus.cancel)
+                                        .focus_visible(move |s| s.border_color(style.foreground))
+                                })
                                 .min_h(SETTINGS.button_min_height)
                                 .px(SETTINGS.button_padding_inline)
                                 .py(SETTINGS.button_padding_block)
@@ -483,6 +502,13 @@ pub(crate) fn render_confirmation_dialog(
                                 .id("privacy-confirm-enable")
                                 .role(Role::Button)
                                 .aria_label(kr_i18n::t!("privacy-enable"))
+                                .border(SETTINGS.border_width)
+                                .border_color(style.accent)
+                                .when_some(focus, |button, focus| {
+                                    button
+                                        .track_focus(&focus.enable)
+                                        .focus_visible(move |s| s.border_color(style.foreground))
+                                })
                                 .min_h(SETTINGS.button_min_height)
                                 .px(SETTINGS.button_padding_inline)
                                 .py(SETTINGS.button_padding_block)

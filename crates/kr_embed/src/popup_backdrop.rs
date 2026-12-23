@@ -8,8 +8,7 @@ use kr_platform_win::{
     SystemThemeMode, init_system_theme_with_mode,
     winappsdk::{
         BackdropMaterial, BackdropSurface, PopupBackdropConfig, PopupContentRect,
-        attach_popup_backdrop, module_directory, prepare_system_composition_probe,
-        sync_open_backdrops, warm_up_if_needed,
+        attach_popup_backdrop, module_directory, prepare_system_composition, warm_up_if_needed,
     },
 };
 use kr_shell::{PopupBackdropHandle, PopupBackdropRectPx, PopupBackdropSpec};
@@ -30,27 +29,17 @@ const fn appearance_for_host(dark: bool) -> kr_ui::Appearance {
 pub(super) fn install(host_dark: bool, cx: &mut App) {
     let appearance = appearance_for_host(host_dark);
     if cx.try_global::<kr_ui::Theme>().is_none() {
-        prepare_system_composition_probe(cx);
+        prepare_system_composition(cx);
         kr_ui::init(appearance, cx);
         init_system_theme_with_mode(SystemThemeMode::HostOwnsAppearance, cx);
         // Bundled interface fonts ship in `fonts/` beside this DLL, which need
         // not sit beside the browser's executable.
         kr_ui::BundledFontLoader::init(module_directory().into_iter().collect(), cx);
-    } else {
-        kr_ui::update_appearance(appearance, cx);
-        sync_open_backdrops(cx);
+        // Library lists, date filters and day headings need the local calendar.
+        kr_shell::init_library_calendar(Arc::new(kr_platform_win::WindowsLibraryCalendar), cx);
     }
     kr_shell::init_popup_backdrop(
         Arc::new(|window, spec, cx| {
-            if kr_ui::composition_layer::system_composition_probe_enabled() {
-                static LOGGED: std::sync::Once = std::sync::Once::new();
-                LOGGED.call_once(|| match window.enable_system_composition() {
-                    Ok(_) => log::warn!("chrome: popup compositor probe: system target active"),
-                    Err(error) => {
-                        log::warn!("chrome: popup compositor probe: legacy fallback ({error})");
-                    }
-                });
-            }
             let surface = attach_popup_backdrop(
                 window,
                 popup_content_rect(spec.content_rect),
@@ -61,13 +50,6 @@ pub(super) fn install(host_dark: bool, cx: &mut App) {
         }),
         cx,
     );
-}
-
-/// Applies host-driven light/dark appearance updates to `kr_ui`'s theme global
-/// and refreshes any open WinAppSDK popup backdrops.
-pub(super) fn sync_host_appearance(host_dark: bool, cx: &mut App) {
-    kr_ui::update_appearance(appearance_for_host(host_dark), cx);
-    sync_open_backdrops(cx);
 }
 
 /// Schedules off-critical-path WinAppSDK bootstrap and composition warm-up
@@ -102,6 +84,13 @@ impl PopupBackdropHandle for EmbedPopupBackdrop {
 
     fn stop_anchor_entrance(&self) {
         self.0.stop_anchor_entrance();
+    }
+
+    fn attach_popup_exit(
+        &self,
+        hwnd: isize,
+    ) -> gpui::Result<Option<Box<dyn gpui::PopupExitBackdrop>>> {
+        self.0.attach_popup_exit(hwnd)
     }
 }
 

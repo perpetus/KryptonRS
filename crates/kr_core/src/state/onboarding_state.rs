@@ -57,6 +57,14 @@ pub struct OnboardingState {
 }
 
 impl OnboardingState {
+    /// Forgets the flow. Only its opening serial carries over.
+    pub fn reset(&mut self) {
+        *self = Self {
+            open_serial: self.open_serial,
+            ..Self::default()
+        };
+    }
+
     /// The browser's available import sources in stable order.
     #[must_use]
     pub fn import_sources(&self) -> &[ImportSource] {

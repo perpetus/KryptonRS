@@ -6,8 +6,8 @@ use std::{
 };
 
 use gpui::{
-    Bounds, CompositionSurfaceId, Context, DynamicTexture, IntoElement, Pixels, Window, canvas,
-    prelude::*, px,
+    Bounds, CompositionSurfaceId, Context, DynamicTexture, IntoElement, Pixels, Task, Window,
+    canvas, prelude::*, px,
 };
 use kr_ui::{
     ActiveTheme as _, compositor_edge_shimmer::command_bar_edge_shimmer_style,
@@ -16,12 +16,15 @@ use kr_ui::{
 
 use super::{edge_shimmer_raster::EdgeRaster, geometry::CommandBarGeometry, view::CommandBarView};
 
+const FALLBACK_INTERVAL: Duration = Duration::from_millis(33);
+
 #[derive(Default)]
 pub(super) struct EdgeShimmer {
     generation: u64,
     run: Option<Sweep>,
     raster: EdgeRaster,
     frame: Option<(Bounds<Pixels>, DynamicTexture)>,
+    next_sample: Option<Task<()>>,
 }
 
 struct Sweep {
@@ -65,7 +68,8 @@ impl EdgeShimmer {
             surface,
         });
         if surface.is_none() {
-            self.request_frame(window, cx);
+            report_fallback(&"no retained layer for edge shimmer");
+            self.schedule_sample(window, cx);
         }
     }
 
@@ -89,11 +93,13 @@ impl EdgeShimmer {
             drop(composition.stop_edge_shimmer(surface));
         }
         run.surface = None;
-        self.request_frame(window, cx);
+        report_fallback(&"retained edge shimmer layer was lost");
+        self.schedule_sample(window, cx);
     }
 
     pub(super) fn stop(&mut self, window: &Window) {
         self.generation = self.generation.wrapping_add(1);
+        self.next_sample = None;
         let surface = self.run.take().and_then(|run| run.surface);
         if let Some((composition, surface)) = window.window_composition().zip(surface) {
             drop(composition.stop_edge_shimmer(surface));
@@ -101,14 +107,19 @@ impl EdgeShimmer {
         self.frame = None;
     }
 
-    fn request_frame(&self, window: &Window, cx: &Context<CommandBarView>) {
-        let weak = cx.weak_entity();
+    fn schedule_sample(&mut self, window: &Window, cx: &Context<CommandBarView>) {
+        let Some(run) = &self.run else { return };
+        let delay = FALLBACK_INTERVAL.min(run.duration.saturating_sub(run.start.elapsed()));
+        let handle = window.window_handle();
         let generation = self.generation;
-        window.on_next_frame(move |window, cx| {
-            drop(weak.update(cx, |view, cx| {
-                view.advance_edge_shimmer(generation, window, cx);
+        self.next_sample = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(delay).await;
+            drop(handle.update(cx, |_, window, cx| {
+                drop(weak.update(cx, |view, cx| {
+                    view.advance_edge_shimmer(generation, window, cx);
+                }));
             }));
-        });
+        }));
     }
 
     pub(super) fn advance(
@@ -140,7 +151,7 @@ impl EdgeShimmer {
             }
         }
         cx.notify();
-        self.request_frame(window, cx);
+        self.schedule_sample(window, cx);
     }
 
     pub(super) fn fallback_layer(&self) -> Option<impl IntoElement + use<>> {

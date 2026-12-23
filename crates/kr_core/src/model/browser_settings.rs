@@ -8,6 +8,7 @@ pub enum BrowserSetting {
     AskDownloadLocation = 1,
     ReleaseNotes = 2,
     ArchiveInactiveTabs = 3,
+    InboxPreviews = 4,
 }
 
 /// Intent advertised by the browser settings host.
@@ -59,6 +60,7 @@ pub enum SettingsControl {
     Search = 6,
     ReleaseNotes = 7,
     ArchiveInactiveTabs = 8,
+    InboxPreviews = 9,
 }
 
 impl Flag for SettingsControl {
@@ -76,6 +78,7 @@ impl BrowserSetting {
             Self::AskDownloadLocation => SettingsControl::AskDownloadLocation,
             Self::ReleaseNotes => SettingsControl::ReleaseNotes,
             Self::ArchiveInactiveTabs => SettingsControl::ArchiveInactiveTabs,
+            Self::InboxPreviews => SettingsControl::InboxPreviews,
         }
     }
 }
@@ -111,6 +114,7 @@ pub struct BrowserSettingsSnapshot {
     pub platform: String,
     pub show_release_notes: bool,
     pub archive_inactive_tabs: u32,
+    pub inbox_previews: bool,
 }
 
 impl Default for BrowserSettingsSnapshot {
@@ -134,6 +138,7 @@ impl Default for BrowserSettingsSnapshot {
             platform: String::new(),
             show_release_notes: true,
             archive_inactive_tabs: 0,
+            inbox_previews: false,
         }
     }
 }
@@ -145,6 +150,7 @@ pub enum BrowserSettingValue {
     AskDownloadLocation(bool),
     ReleaseNotes(bool),
     ArchiveInactiveTabs(u32),
+    InboxPreviews(bool),
 }
 
 impl BrowserSettingsSnapshot {
@@ -161,6 +167,9 @@ impl BrowserSettingsSnapshot {
             }
             BrowserSetting::ArchiveInactiveTabs => {
                 BrowserSettingValue::ArchiveInactiveTabs(self.archive_inactive_tabs)
+            }
+            BrowserSetting::InboxPreviews => {
+                BrowserSettingValue::InboxPreviews(self.inbox_previews)
             }
         }
     }

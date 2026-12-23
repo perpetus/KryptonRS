@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 07:24:39 +0530
+Subject: [PATCH 45/59] gpui: Report optional frame phase timings
+
+---
+ crates/gpui/src/fast/stats.rs |  4 +++
+ crates/gpui/src/window.rs     | 48 ++++++++++++++++++++++++++++++++---
+ 2 files changed, 49 insertions(+), 3 deletions(-)
+
+diff --git a/crates/gpui/src/fast/stats.rs b/crates/gpui/src/fast/stats.rs
+index 7c134f5c..fddc2d59 100644
+--- a/crates/gpui/src/fast/stats.rs
++++ b/crates/gpui/src/fast/stats.rs
+@@ -104,6 +104,10 @@ pub(crate) struct FramePhaseTimes {
+ }
+ 
+ impl FramePhaseTimes {
++    pub(crate) fn snapshot(&self) -> [Duration; 3] {
++        [self.build, self.prepaint, self.paint]
++    }
++
+     /// Starts timing the first phase of a frame.
+     pub(crate) fn begin(&mut self) {
+         self.phase_started_at = Some(gpui_scheduler::Instant::now());
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 31cbd4f3..8dc61bb1 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1554,7 +1554,22 @@ impl WindowGlyphCache {
+     }
+ }
+ 
+-type FramePresentedCallback = Box<dyn FnMut(Duration)>;
++/// CPU-side measurements for a submitted window frame.
++#[derive(Clone, Copy, Debug, Default)]
++pub struct FrameTiming {
++    /// Time inside the window frame update.
++    pub total: Duration,
++    /// Building elements and computing layout and hitboxes.
++    pub layout: Duration,
++    /// Recording the scene's primitives.
++    pub paint: Duration,
++    /// Encoding, submitting and presenting the scene. This is not GPU time.
++    pub submit_and_present: Duration,
++    /// Whether the window reused its previous GPUI scene.
++    pub present_only: bool,
++}
++
++type FramePresentedCallback = Box<dyn FnMut(FrameTiming)>;
+ 
+ /// Holds the state for a specific window.
+ pub struct Window {
+@@ -2439,6 +2454,10 @@ impl Window {
+                             .then(Instant::now)
+                     })
+                     .flatten();
++                let mut timing = FrameTiming {
++                    present_only: !should_draw,
++                    ..Default::default()
++                };
+                 if should_draw {
+                     measure("frame duration", || {
+                         handle
+@@ -2452,9 +2471,22 @@ impl Window {
+                                     // atlas tile references after a GPU device recovery.
+                                     window.refresh();
+                                 }
++                                let before = frame_started
++                                    .map(|_| window.fast_layout.phase_times.snapshot());
+                                 let arena_clear_needed = window.draw(cx);
++                                if let Some([build, prepaint, paint]) = before {
++                                    let [next_build, next_prepaint, next_paint] =
++                                        window.fast_layout.phase_times.snapshot();
++                                    timing.layout =
++                                        (next_build - build) + (next_prepaint - prepaint);
++                                    timing.paint = next_paint - paint;
++                                }
++                                let submit_started = frame_started.map(|_| Instant::now());
+                                 window.advance_scene_animations(cx);
+                                 window.present();
++                                if let Some(started) = submit_started {
++                                    timing.submit_and_present = started.elapsed();
++                                }
+                                 arena_clear_needed.clear(cx);
+                             })
+                             .with_context(|| {
+@@ -2475,13 +2507,16 @@ impl Window {
+                             format!("presenting frame for window {:?}", handle.window_id())
+                         })
+                         .log_err();
++                    if let Some(started) = frame_started {
++                        timing.submit_and_present = started.elapsed();
++                    }
+                 }
+                 if let Some(started) = frame_started {
+-                    let elapsed = started.elapsed();
++                    timing.total = started.elapsed();
+                     if let Ok(mut slot) = frame_presented_callback.try_borrow_mut()
+                         && let Some(callback) = slot.as_deref_mut()
+                     {
+-                        callback(elapsed);
++                        callback(timing);
+                     }
+                 }
+ 
+@@ -3109,6 +3144,13 @@ impl Window {
+ 
+     /// Sets a callback invoked with the elapsed duration after each frame draw or present completes.
+     pub fn set_frame_presented_callback(&self, callback: Option<Box<dyn FnMut(Duration)>>) {
++        self.set_frame_timing_callback(callback.map(|mut callback| {
++            Box::new(move |sample: FrameTiming| callback(sample.total)) as FramePresentedCallback
++        }));
++    }
++
++    /// Observes frame timings. Passing `None` disables frame callback timing.
++    pub fn set_frame_timing_callback(&self, callback: Option<Box<dyn FnMut(FrameTiming)>>) {
+         *self.frame_presented_callback.borrow_mut() = callback;
+     }
+ 

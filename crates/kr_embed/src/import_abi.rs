@@ -56,10 +56,9 @@ unsafe extern "C" fn upsert_import_source(
         let Some(name) = (unsafe { owned(name) }) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        const KNOWN_ITEMS: u32 = (1 << 5) - 1;
         let source = ImportSource {
             id,
-            items: Flags::from_bits(items & KNOWN_ITEMS),
+            items: Flags::from_bits(items),
             order,
             name,
             icon: ImageId::from_raw(icon),

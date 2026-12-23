@@ -38,6 +38,7 @@ pub struct OpenMenu {
 pub(super) struct Menus {
     serial: u32,
     open: Option<OpenMenu>,
+    last_anchor: Rect,
 }
 
 impl Menus {
@@ -62,9 +63,55 @@ impl Store {
         self.menus.open.as_ref()
     }
 
+    /// Where the latest menu opened, for an editor that one of its rows opens
+    /// after the menu closed.
+    #[must_use]
+    pub const fn last_menu_anchor(&self) -> Rect {
+        self.menus.last_anchor
+    }
+
     /// Registers a request before the receiver can synchronously answer it.
     #[must_use]
     pub fn request_menu(
+        &mut self,
+        kind: MenuKind,
+        target: u64,
+        anchor: Rect,
+        full_context: bool,
+    ) -> MenuUpdate {
+        let (kind, target) = if kind == MenuKind::Tab {
+            (
+                kind,
+                TabId::from_raw(target)
+                    .and_then(|tab| self.multi_page.split_for_tab(tab))
+                    .map_or(target, |group| group.active.get()),
+            )
+        } else if kind == MenuKind::NewTabContainers {
+            // Without containers to pick from, the button shows the sidebar's menu.
+            (MenuKind::Sidebar, SidebarZone::Tabs as u64)
+        } else {
+            (kind, target)
+        };
+        self.begin_menu(kind, target, anchor, full_context)
+    }
+
+    /// Opens a menu whose rows need nothing from the browser.
+    #[must_use]
+    pub fn open_local_menu(&mut self, kind: MenuKind, anchor: Rect, tree: MenuTree) -> MenuUpdate {
+        let opened = self.begin_menu(kind, 0, anchor, false);
+        let Some(request) = opened.request else {
+            return opened;
+        };
+        let shown = self.show_menu(request.id, tree);
+        MenuUpdate {
+            changes: opened.changes | shown.changes,
+            closed: opened.closed.or(shown.closed),
+            request: None,
+            published: shown.published,
+        }
+    }
+
+    fn begin_menu(
         &mut self,
         kind: MenuKind,
         target: u64,
@@ -81,24 +128,14 @@ impl Store {
         {
             return MenuUpdate::default();
         }
-        let (kind, target) = if kind == MenuKind::Tab {
-            (
-                kind,
-                TabId::from_raw(target)
-                    .and_then(|tab| self.multi_page.split_for_tab(tab))
-                    .map_or(target, |group| group.active.get()),
-            )
-        } else if kind == MenuKind::NewTabContainers {
-            // The separate local container picker can intercept this before
-            // using the browser sidebar-menu fallback.
-            (MenuKind::Sidebar, SidebarZone::Tabs as u64)
-        } else {
-            (kind, target)
-        };
-        let changes = self.close_editors() | self.close_address() | self.dismiss_preview();
+        let changes = self
+            .close_editors(super::appearance_editors::AppearanceDismissalSource::Menu)
+            | self.close_address()
+            | self.dismiss_preview();
         let closed = self.menus.retire();
         let id = NonZeroU32::new(self.menus.serial.wrapping_add(1)).unwrap_or(NonZeroU32::MIN);
         self.menus.serial = id.get();
+        self.menus.last_anchor = anchor;
         let request = MenuRequest {
             id,
             kind,

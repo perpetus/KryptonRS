@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:18:04 +0530
+Subject: [PATCH 50/59] windows: Fade retained window surfaces as a single
+ visual
+
+---
+ crates/gpui/src/fast/composition.rs           | 18 +++++
+ crates/gpui/src/fast/keyframe_motion.rs       | 11 +++
+ .../src/fast/system_composition.rs            | 75 +++++++++++++++++--
+ 3 files changed, 99 insertions(+), 5 deletions(-)
+
+diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
+index ee2b9946..3ef9d667 100644
+--- a/crates/gpui/src/fast/composition.rs
++++ b/crates/gpui/src/fast/composition.rs
+@@ -994,6 +994,24 @@ impl WindowComposition<'_> {
+         Ok(())
+     }
+ 
++    /// Applies one opacity animation after all the retained surfaces are composited.
++    pub fn fade_window_group(&self, from: f32, to: f32, duration: std::time::Duration) -> Result<()> {
++        self.platform_window.apply_compositor_motion(
++            self.base_surface(),
++            crate::PlatformMotion::FadeWindow { from, to, duration },
++        )?;
++        self.record_system_visual_update();
++        Ok(())
++    }
++
++    /// Cancels the grouped window fade and restores full opacity.
++    pub fn reset_window_group_fade(&self) -> Result<()> {
++        self.platform_window
++            .apply_compositor_motion(self.base_surface(), crate::PlatformMotion::ResetWindowFade)?;
++        self.record_system_visual_update();
++        Ok(())
++    }
++
+     /// Registers a cooperating windowless producer's mouse/wheel consumer.
+     /// Capture runs first; coordinates are in window-content logical pixels.
+     /// OS-managed child views need no handler and keep their platform input path.
+diff --git a/crates/gpui/src/fast/keyframe_motion.rs b/crates/gpui/src/fast/keyframe_motion.rs
+index 72138c69..a41d9c52 100644
+--- a/crates/gpui/src/fast/keyframe_motion.rs
++++ b/crates/gpui/src/fast/keyframe_motion.rs
+@@ -56,6 +56,17 @@ pub enum PlatformMotion<'a> {
+     },
+     /// Moves a retained surface without submitting a new scene.
+     SetOffset(Point<Pixels>),
++    /// Fades the composited window surfaces as a single image.
++    FadeWindow {
++        /// Starting opacity.
++        from: f32,
++        /// Final opacity.
++        to: f32,
++        /// Duration of the linear fade.
++        duration: Duration,
++    },
++    /// Clears any grouped opacity animation on the window.
++    ResetWindowFade,
+     /// Stops active animations and restores the surface transform.
+     Stop,
+ }
+diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+index d49eb749..db4ebb4a 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+@@ -17,7 +17,7 @@ use windows::{
+         Graphics::Dxgi::IDXGISwapChain1,
+         System::WinRT::Composition::{ICompositorDesktopInterop, ICompositorInterop},
+     },
+-    core::{IUnknown, Interface as _},
++    core::{IUnknown, Interface as _, h},
+ };
+ use windows_numerics::{Vector2, Vector3};
+ 
+@@ -32,6 +32,7 @@ use super::{
+ pub(crate) struct SystemComposition {
+     target: DesktopWindowTarget,
+     root: ContainerVisual,
++    opacity_group: Option<ContainerVisual>,
+     base: Layer,
+     layers: FxHashMap<CompositionSurfaceId, Layer>,
+     compositor: Compositor,
+@@ -53,7 +54,11 @@ struct Layer {
+ 
+ impl SystemComposition {
+     pub(super) fn exit_target(&self) -> (&Compositor, &DesktopWindowTarget, &ContainerVisual) {
+-        (&self.compositor, &self.target, &self.root)
++        (
++            &self.compositor,
++            &self.target,
++            self.opacity_group.as_ref().unwrap_or(&self.root),
++        )
+     }
+ 
+     pub(crate) fn prepare() -> Result<Compositor> {
+@@ -81,6 +86,7 @@ impl SystemComposition {
+         let composition = Self {
+             target,
+             root,
++            opacity_group: None,
+             base,
+             layers: FxHashMap::default(),
+             compositor,
+@@ -90,8 +96,59 @@ impl SystemComposition {
+     }
+ 
+     pub(crate) fn resize(&self, width: u32, height: u32) -> Result<()> {
+-        self.root
+-            .SetSize(Vector2::new(width as f32, height as f32))?;
++        let size = Vector2::new(width as f32, height as f32);
++        self.root.SetSize(size)?;
++        if let Some(group) = &self.opacity_group {
++            group.SetSize(size)?;
++        }
++        Ok(())
++    }
++
++    fn fade_window(&mut self, from: f32, to: f32, duration: Duration) -> Result<()> {
++        let animation = self.compositor.CreateScalarKeyFrameAnimation()?;
++        let linear = self.compositor.CreateLinearEasingFunction()?;
++        animation.SetDuration(time_span(duration)?)?;
++        animation.InsertKeyFrameWithEasingFunction(0.0, from, &linear)?;
++        animation.InsertKeyFrameWithEasingFunction(1.0, to, &linear)?;
++        if self.opacity_group.is_none() {
++            let group: ContainerVisual = self.compositor.CreateLayerVisual()?.cast()?;
++            group.SetSize(self.root.Size()?)?;
++            let children = group.Children()?;
++            self.target.SetRoot(None)?;
++            if let Err(error) = children
++                .InsertAtTop(&self.root)
++                .and_then(|()| self.target.SetRoot(&group))
++            {
++                children.Remove(&self.root).ok();
++                self.target.SetRoot(&self.root).ok();
++                return Err(error.into());
++            }
++            self.opacity_group = Some(group);
++        }
++        let group = self
++            .opacity_group
++            .as_ref()
++            .context("window opacity group")?;
++        group.SetOpacity(to)?;
++        if let Err(error) = group.StartAnimation(h!("Opacity"), &animation) {
++            group.SetOpacity(1.0).ok();
++            return Err(error.into());
++        }
++        Ok(())
++    }
++
++    fn reset_window_fade(&mut self) -> Result<()> {
++        if let Some(group) = &self.opacity_group {
++            group.StopAnimation(h!("Opacity"))?;
++            group.SetOpacity(1.0)?;
++            let children = group.Children()?;
++            children.Remove(&self.root)?;
++            if let Err(error) = self.target.SetRoot(&self.root) {
++                children.InsertAtTop(&self.root).ok();
++                return Err(error.into());
++            }
++            self.opacity_group = None;
++        }
+         Ok(())
+     }
+ 
+@@ -165,6 +222,14 @@ impl SystemComposition {
+         scale: f32,
+         command: gpui::PlatformMotion<'_>,
+     ) -> Result<()> {
++        use gpui::PlatformMotion;
++        match command {
++            PlatformMotion::FadeWindow { from, to, duration } => {
++                return self.fade_window(from, to, duration);
++            }
++            PlatformMotion::ResetWindowFade => return self.reset_window_fade(),
++            PlatformMotion::Play { .. } | PlatformMotion::SetOffset(_) | PlatformMotion::Stop => {}
++        }
+         let layer = if id == base {
+             &mut self.base
+         } else {
+@@ -172,7 +237,6 @@ impl SystemComposition {
+                 .get_mut(&id)
+                 .context("system compositor layer is missing")?
+         };
+-        use gpui::PlatformMotion;
+         if layer.motion.take().is_some() || !matches!(command, PlatformMotion::SetOffset(_)) {
+             reset_motion(&layer.content)?;
+         }
+@@ -194,6 +258,7 @@ impl SystemComposition {
+                 ))?;
+             }
+             PlatformMotion::Stop => {}
++            PlatformMotion::FadeWindow { .. } | PlatformMotion::ResetWindowFade => unreachable!(),
+         }
+         Ok(())
+     }

@@ -17,7 +17,7 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, Icon, IconButton, IconRole, IconSurface, IconView, TextInput,
+    ActiveTheme as _, FocusStop, Icon, IconButton, IconRole, IconSurface, IconView, TextInput,
     TextInputPolicy, TextInputVariant,
     tokens::{
         menus::MENU,
@@ -465,6 +465,7 @@ impl Render for WorkspaceIconPicker {
                 )
             });
 
+        let button = FocusStop::new(button, button_radius);
         if self.compact {
             return button.into_any_element();
         }

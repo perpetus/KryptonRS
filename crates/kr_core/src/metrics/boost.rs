@@ -19,6 +19,10 @@ pub const ORBIT_SIZE: f32 = 100.0;
 pub const FOREGROUND_KNOB: f32 = 24.0;
 pub const BACKGROUND_KNOB: f32 = 32.0;
 pub const BUTTON_HEIGHT: f32 = 38.0;
+/// Inner width of the native color controls flyout.
+pub const COLOR_CONTROLS_WIDTH: f32 = 200.0;
+/// Width of the native CSS editor.
+pub const CODE_WIDTH: f32 = 420.0;
 pub const FONT_COLUMNS: usize = 5;
 pub const FONT_CELL_HEIGHT: f32 = 26.0;
 pub const COLOR_HIT_SLOP: f32 = 3.0;

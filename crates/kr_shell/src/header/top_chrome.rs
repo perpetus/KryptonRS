@@ -2,31 +2,44 @@
 //! horizontal tab strip for `Vertical`, `Classic`, `Compact`, and `Dynamic`
 //! layouts (ported from `top_chrome.cpp:22-182`).
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Entity, IntoElement, Rgba, Role, StyleRefinement, WeakEntity, Window, canvas,
-    div, px,
+    AnyElement, App, Bounds, Entity, IntoElement, MouseButton, Rgba, Role, StyleRefinement,
+    WeakEntity, Window, canvas, div, px,
 };
 use kr_core::{
     core::color::Color,
     layout::shell_layout::ShellLayout,
-    model::{layout::TabLayout, navigation::NavState},
+    model::{
+        layout::TabLayout,
+        menu::MenuKind,
+        navigation::NavState,
+        window::{AnchorTarget, Element},
+    },
 };
 use kr_i18n::t;
-use kr_ui::{ActiveTheme as _, FadeTextCache, Icon, IconButton, IconRole, SpriteIcon};
+use kr_ui::{ActiveTheme as _, FadeTextCache, FocusStop, Icon, IconButton, IconRole, SpriteIcon};
 
 use crate::{
     Browser, ShellSession,
-    chrome::caption_controls::{
-        CaptionControlsCollector, address_anchor_probe, schedule_caption_publish,
-        toolbar_control_probe, top_chrome_new_tab_probe,
+    chrome::{
+        caption_controls::{
+            CaptionControlsCollector, address_anchor_probe, schedule_caption_publish,
+            toolbar_control_probe, top_chrome_new_tab_probe,
+        },
+        host_anchors::host_anchor_probe,
     },
     header::{
         ToolbarColors, build_address_pill, compact_tab_strip_width, render_app_menu_button,
-        render_navigation_buttons, render_sidebar_toggle, tab_strip::HorizontalTabStrip,
+        render_navigation_buttons, render_sidebar_toggle,
+        tab_strip::HorizontalTabStrip,
         toolbar_address_width,
+        window_buttons::{joined_buttons, joined_width},
     },
     toolbar::ActionStrip,
 };
@@ -57,6 +70,8 @@ pub(crate) fn render_top_chrome(
     let nav_colors =
         ToolbarColors::resolve(cx.theme(), seamless_page_color, layout.seamless_toolbar)
             .blend_ink(workspace_ink);
+    // What a joined toolbar shows beside the page, over a docked sidebar.
+    let neutral_colors = ToolbarColors::resolve(cx.theme(), None, false).blend_ink(workspace_ink);
 
     let nav_rect = if horizontal {
         layout.navigation
@@ -140,6 +155,7 @@ pub(crate) fn render_top_chrome(
         nav,
         nav_rect.width,
         nav_colors,
+        neutral_colors,
         library_sprite,
         strip_inline,
         dynamic_new_tab,
@@ -160,17 +176,21 @@ pub(crate) fn render_top_chrome(
         .child(toolbar_row);
 
     // Seamless toolbar fills `layout.seamless_band` with the active page's top
-    // colour (`join_toolbar_to_page`, `shell_layout.rs:528-656`).
+    // colour (`join_toolbar_to_page`).
     let seamless_band = seamless_fill.map(|page_bg| {
-        let radius = theme.resolve_radius(px(layout.card_radius));
-        let left = (layout.seamless_band.x - layout.toolbar.x).max(0.0);
-        let top = (layout.seamless_band.y - layout.toolbar.y).max(0.0);
+        let band = layout.seamless_band;
+        // On the device pixels the page's own edges round to.
+        let scale = window.scale_factor();
+        let edge = |from: f32, to: f32| {
+            px((((to * scale).round() - (from * scale).round()) / scale).max(0.0))
+        };
+        let radius = px(layout.card_radius.min(band.width / 2.0).min(band.height));
         div()
             .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(layout.seamless_band.width.max(0.0)))
-            .h(px(layout.seamless_band.height.max(0.0)))
+            .left(edge(layout.toolbar.x, band.x))
+            .top(edge(layout.toolbar.y, band.y))
+            .w(edge(band.x, band.right()))
+            .h(edge(band.y, band.bottom()))
             .rounded_tl(radius)
             .rounded_tr(radius)
             .bg(page_bg)
@@ -205,6 +225,7 @@ fn render_toolbar_row(
     nav: &NavState,
     toolbar_width: f32,
     colors: ToolbarColors,
+    neutral: ToolbarColors,
     library_sprite: Entity<SpriteIcon>,
     compact_tab_strip: Option<AnyElement>,
     dynamic_new_tab: Option<AnyElement>,
@@ -216,8 +237,8 @@ fn render_toolbar_row(
 ) -> AnyElement {
     let toggle_in_toolbar = layout.vertical_top_toolbar();
     let docked_sidebar = layout.sidebar_visible && !layout.sidebar_overlays;
-    let toggle_colors = if !toggle_in_toolbar || (layout.seamless_toolbar && docked_sidebar) {
-        ToolbarColors::resolve(theme, None, false)
+    let toggle_colors = if layout.seamless_toolbar && docked_sidebar {
+        neutral
     } else {
         colors
     };
@@ -245,13 +266,7 @@ fn render_toolbar_row(
             .child(toggle)
     });
 
-    let nav_cluster = render_navigation_buttons(
-        browser,
-        nav,
-        colors,
-        theme,
-        Some(toolbar_control_probe(Rc::clone(collector))),
-    );
+    let nav_cluster = render_navigation_buttons(browser, nav, colors, theme, collector, false);
 
     let horizontal = layout.tabs != TabLayout::Vertical;
     let library_in_toolbar = horizontal.then(|| {
@@ -267,7 +282,8 @@ fn render_toolbar_row(
                 let _played = sidebar.update(cx, |sidebar, cx| sidebar.hover_library(hovered, cx));
             }
         };
-        div()
+        let radius = theme.resolve_radius(theme.radii.button);
+        let button = div()
             .id("toolbar-library")
             .role(Role::Button)
             .aria_label(t!("library-library"))
@@ -278,13 +294,18 @@ fn render_toolbar_row(
             .flex()
             .items_center()
             .justify_center()
-            .rounded(theme.resolve_radius(theme.radii.button))
+            .rounded(radius)
             .hover(move |s| s.bg(hover))
             .on_click(move |_, _, cx| {
                 let browser = Rc::clone(&browser);
                 cx.defer(move |cx| browser.toggle_library(cx));
             })
             .child(toolbar_control_probe(Rc::clone(collector)))
+            .child(host_anchor_probe(
+                Rc::clone(collector),
+                false,
+                AnchorTarget::Element(Element::Library),
+            ))
             .map(|el| match library_chrome {
                 Some((visual, hover)) => el.child(visual).on_hover(move |hovered, window, cx| {
                     sprite_hover(*hovered, cx);
@@ -293,7 +314,8 @@ fn render_toolbar_row(
                 None => el
                     .child(library_sprite)
                     .on_hover(move |hovered, _, cx| sprite_hover(*hovered, cx)),
-            })
+            });
+        FocusStop::new(button, radius)
     });
 
     let app_menu = render_app_menu_button(session_weak, collector, false, colors, theme);
@@ -324,7 +346,8 @@ fn render_toolbar_row(
         } else {
             0.0
         }
-        + if show_right_toggle { btn_extent } else { 0.0 };
+        + if show_right_toggle { btn_extent } else { 0.0 }
+        + joined_width(layout);
     let (toolbar_actions, action_width) = session.map_or_else(
         || (Vec::new(), 0.0),
         |session| {
@@ -415,23 +438,32 @@ fn render_toolbar_row(
                 .children(media_button)
                 .children(library_in_toolbar)
                 .child(app_menu)
-                .children(trailing_toggle),
+                .children(trailing_toggle)
+                .when(layout.joined_captions, |el| {
+                    el.child(joined_buttons(
+                        browser, session, layout, colors, neutral, collector, theme,
+                    ))
+                }),
         )
         .into_any_element()
 }
 
-fn render_new_tab_button(
+pub(super) fn render_new_tab_button(
     session: &WeakEntity<ShellSession>,
     colors: ToolbarColors,
     theme: &kr_ui::Theme,
     collector: &Rc<RefCell<CaptionControlsCollector>>,
 ) -> AnyElement {
+    let containers = session.clone();
     let session = session.clone();
+    let measured = Rc::new(Cell::new(Bounds::default()));
+    let measure = Rc::clone(&measured);
     let btn = IconButton::new(
         "top-chrome-new-tab",
         Icon::Role(IconRole::Add),
         t!("sidebar-new-tab"),
     )
+    .tab_stop()
     .size(theme.spacing.button_size)
     .icon_size(theme.spacing.icon_size)
     .color(colors.icon)
@@ -450,6 +482,23 @@ fn render_new_tab_button(
                 .relative()
                 .size(theme.spacing.button_size)
                 .child(top_chrome_new_tab_probe(Rc::clone(collector)))
+                .child(
+                    canvas(
+                        move |bounds, window, _| measure.set(window.visual_bounds(bounds)),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                    cx.stop_propagation();
+                    let bounds = measured.get();
+                    drop(containers.update(cx, |session, cx| {
+                        let anchor = session.surface_bounds_to_frame(false, bounds);
+                        let _ =
+                            session.request_menu(MenuKind::NewTabContainers, 0, anchor, false, cx);
+                    }));
+                })
                 .child(btn),
         )
         .into_any_element()

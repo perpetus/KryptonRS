@@ -76,6 +76,7 @@ pub(crate) struct PreviewShell {
     toolbar: Entity<ChromeRoot>,
     sidebar_reveal: Entity<ChromeRoot>,
     toolbar_reveal: Entity<ChromeRoot>,
+    library: Entity<ChromeRoot>,
     caption_hover_serial: Cell<u64>,
     caption_reveal_task: RefCell<Option<Task<()>>>,
     _subscriptions: Vec<Subscription>,
@@ -106,6 +107,7 @@ impl PreviewShell {
         let toolbar = mount_chrome(&session, ChromeSurface::Toolbar, window, cx);
         let sidebar_reveal = mount_chrome(&session, ChromeSurface::SidebarReveal, window, cx);
         let toolbar_reveal = mount_chrome(&session, ChromeSurface::ToolbarReveal, window, cx);
+        let library = mount_chrome(&session, ChromeSurface::Library, window, cx);
         session.update(cx, |s, cx| {
             s.observe_reveal(&sidebar_reveal, cx);
             s.observe_reveal(&toolbar_reveal, cx);
@@ -127,7 +129,6 @@ impl PreviewShell {
         let session_app = session.clone();
         subscriptions.push(cx.observe_window_appearance(window, move |_, window, cx| {
             let appearance: Appearance = window.appearance().into();
-            kr_ui::update_appearance(appearance, cx);
             let core_theme = CoreTheme {
                 dark: matches!(appearance, Appearance::Dark),
                 incognito: false,
@@ -146,6 +147,7 @@ impl PreviewShell {
             toolbar,
             sidebar_reveal,
             toolbar_reveal,
+            library,
             caption_hover_serial: Cell::new(0),
             caption_reveal_task: RefCell::new(None),
             _subscriptions: subscriptions,
@@ -157,7 +159,7 @@ impl PreviewShell {
         let session = self.session.read(cx);
         let layout = session.layout();
         let card = layout.card;
-        let radius = theme.resolve_radius(px(layout.card_radius));
+        let radius = px(layout.card_radius);
         let top_radius = if layout.seamless_toolbar {
             px(0.0)
         } else {
@@ -898,6 +900,7 @@ impl Render for PreviewShell {
             layout.sidebar_visible && !layout.sidebar_overlays && !layout.sidebar.is_empty();
         let show_steady_toolbar =
             layout.toolbar_visible && !layout.toolbar_overlays && !layout.toolbar.is_empty();
+        let library_region = self.session.read(cx).library_region();
         let show_sidebar_reveal = layout.sidebar_overlays && !layout.sidebar_island.is_empty();
         let caption_bar_rect = (layout.toolbar_layout == ToolbarLayout::Single
             && !layout.caption_strip.is_empty()
@@ -930,6 +933,9 @@ impl Render for PreviewShell {
             })
             .when_some(toolbar_reveal_rect, |el, rect| {
                 el.child(place(rect, self.toolbar_reveal.clone()))
+            })
+            .when(!library_region.is_empty(), |el| {
+                el.child(place(library_region, self.library.clone()))
             })
             .children(caption_strip)
     }

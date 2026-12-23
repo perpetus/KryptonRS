@@ -20,6 +20,7 @@ pub mod privacy_features;
 pub mod quick_window;
 pub mod settings;
 pub mod tab_preview;
+pub mod tab_search;
 pub mod tab_switcher;
 pub mod tabs;
 pub mod theme;

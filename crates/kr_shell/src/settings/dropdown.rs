@@ -13,7 +13,7 @@ use crate::{
     chrome::popup_backdrop::{PopupBackdropRectPx, PopupBackdropSpec, attach_popup_backdrop},
 };
 
-pub(super) fn install(owner: &Window, session: WeakEntity<ShellSession>, cx: &mut App) {
+pub(crate) fn install(owner: &Window, session: WeakEntity<ShellSession>, cx: &mut App) {
     set_dropdown_material(
         owner,
         Rc::new(move |window, bounds, cx| {

@@ -186,6 +186,12 @@ impl ContainerState {
         self.changed_tabs.insert(tab);
     }
 
+    /// The storage container a tab is bound to.
+    #[must_use]
+    pub fn tab_binding(&self, tab: TabId) -> Option<&ContainerKey> {
+        self.bindings.get(&tab)
+    }
+
     /// Releases the tab and any removed catalog entry it kept alive.
     pub fn forget_tab(&mut self, tab: TabId) {
         let Some(key) = self.bindings.remove(&tab) else {

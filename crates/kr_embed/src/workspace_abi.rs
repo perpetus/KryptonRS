@@ -7,13 +7,15 @@ use std::{
     mem::{offset_of, size_of},
 };
 
-#[cfg(feature = "embed-shell")]
-use kr_abi_types::KrResult_KR_OK;
 use kr_abi_types::{
     KR_PROFILE_CURRENT, KR_SPACE_PROFILE_IN_USE, KrProfileChoice, KrResult,
     KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_ERR_UNSUPPORTED, KrShellUI, KrSpace,
     KrSpaceProfile, KrWorkspaceTheme,
 };
+#[cfg(feature = "embed-shell")]
+use kr_abi_types::{KrResult_KR_OK, KrStr, KrTabId};
+#[cfg(feature = "embed-shell")]
+use kr_core::core::ids::TabId;
 #[cfg(feature = "embed-shell")]
 use kr_core::state::store::Changes;
 use kr_core::{
@@ -39,6 +41,11 @@ pub(super) fn install(table: &mut KrShellUI) {
     table.set_workspace_theme = Some(set_workspace_theme);
     table.show_theme_editor = Some(show_theme_editor);
     table.show_workspace_editor = Some(show_workspace_editor);
+    #[cfg(feature = "embed-shell")]
+    {
+        table.show_tab_icon_editor = Some(show_tab_icon_editor);
+    }
+    table.space_draft_ready = Some(space_draft_ready);
 }
 
 unsafe extern "C" fn set_spaces(
@@ -165,35 +172,124 @@ fn read_theme(record: &Record<'_, KrWorkspaceTheme>) -> Option<WorkspaceTheme> {
 }
 
 extern "C" fn show_theme_editor(handle: *mut c_void, space: u64) -> KrResult {
-    show_editor(handle, SpaceId::from_raw(space), true)
+    let space = SpaceId::from_raw(space);
+    #[cfg(feature = "embed-shell")]
+    {
+        with_result(handle, |shell| {
+            if !shell.host.can_edit_workspace_theme() {
+                return KrResult_KR_ERR_UNSUPPORTED;
+            }
+            if !shell.snapshot().has_editor_space(space, true) {
+                return KrResult_KR_ERR_INVALID_ARGUMENT;
+            }
+            shell.defer_session(move |session, cx| {
+                drop(session.show_theme_editor(space, cx));
+            });
+            KrResult_KR_OK
+        })
+    }
+    #[cfg(not(feature = "embed-shell"))]
+    {
+        show_editor(handle, space, true)
+    }
 }
 
 extern "C" fn show_workspace_editor(handle: *mut c_void, space: u64) -> KrResult {
-    show_editor(handle, SpaceId::from_raw(space), false)
-}
-
-fn show_editor(handle: *mut c_void, space: Option<SpaceId>, use_active: bool) -> KrResult {
-    with_result(handle, |shell| {
-        #[cfg(feature = "embed-shell")]
-        if !shell.snapshot().has_editor_space(space, use_active) {
-            return KrResult_KR_ERR_INVALID_ARGUMENT;
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let store = shell.store.borrow();
-            let workspaces = store.workspaces();
-            let space = if use_active {
-                space.or_else(|| workspaces.active())
-            } else {
-                space
-            };
-            if space.is_some_and(|id| workspaces.find(id).is_none()) {
+    let space = SpaceId::from_raw(space);
+    #[cfg(feature = "embed-shell")]
+    {
+        with_result(handle, |shell| {
+            if !shell.host.can_edit_workspaces() {
+                return KrResult_KR_ERR_UNSUPPORTED;
+            }
+            if !shell.snapshot().has_editor_space(space, false) {
                 return KrResult_KR_ERR_INVALID_ARGUMENT;
             }
+            shell.defer_session(move |session, cx| session.show_workspace_editor(space, cx));
+            KrResult_KR_OK
+        })
+    }
+    #[cfg(not(feature = "embed-shell"))]
+    {
+        show_editor(handle, space, false)
+    }
+}
+
+/// The longest icon the contract accepts, in UTF-8 bytes.
+#[cfg(feature = "embed-shell")]
+const MAX_ICON_BYTES: usize = 128;
+
+/// Opens the icon picker for one tab (`abi_bridge.cpp:996`).
+#[cfg(feature = "embed-shell")]
+unsafe extern "C" fn show_tab_icon_editor(
+    handle: *mut c_void,
+    tab: KrTabId,
+    glyph: KrStr,
+) -> KrResult {
+    with_result(handle, |shell| {
+        if glyph.size > MAX_ICON_BYTES {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
         }
-        // The current host has no editor root to mount.
+        // SAFETY: The caller owns the string for this call.
+        let Some(glyph) = (unsafe { owned(glyph) }) else {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
+        };
+        let Some(tab) = TabId::from_raw(tab).filter(|tab| shell.snapshot().has_tab(*tab)) else {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
+        };
+        if !shell.host.can_set_tab_icon() {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
+        }
+        shell.defer_session(move |session, cx| session.show_tab_icon_editor(tab, &glyph, cx));
+        KrResult_KR_OK
+    })
+}
+
+#[cfg(not(feature = "embed-shell"))]
+fn show_editor(handle: *mut c_void, space: Option<SpaceId>, use_active: bool) -> KrResult {
+    with_result(handle, |shell| {
+        let store = shell.store.borrow();
+        let workspaces = store.workspaces();
+        let space = if use_active {
+            space.or_else(|| workspaces.active())
+        } else {
+            space
+        };
+        if space.is_some_and(|id| workspaces.find(id).is_none()) {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
+        }
+        // The embed spike has no editor root to mount.
         KrResult_KR_ERR_UNSUPPORTED
     })
+}
+
+extern "C" fn space_draft_ready(
+    handle: *mut c_void,
+    request: u64,
+    space: u64,
+    result: KrResult,
+) -> KrResult {
+    #[cfg(feature = "embed-shell")]
+    {
+        with_result(handle, |shell| {
+            let Some(request) = std::num::NonZeroU64::new(request) else {
+                return KrResult_KR_ERR_INVALID_ARGUMENT;
+            };
+            let space = SpaceId::from_raw(space);
+            if result == KrResult_KR_OK && space.is_none() {
+                return KrResult_KR_ERR_INVALID_ARGUMENT;
+            }
+            shell.defer_session(move |session, cx| {
+                session.space_draft_ready(request, space, result == KrResult_KR_OK, cx);
+            });
+            KrResult_KR_OK
+        })
+    }
+    #[cfg(not(feature = "embed-shell"))]
+    {
+        let _ = (handle, request, space, result);
+        KrResult_KR_ERR_UNSUPPORTED
+    }
 }
 
 unsafe extern "C" fn set_space_profiles(

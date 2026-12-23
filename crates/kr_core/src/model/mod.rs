@@ -15,6 +15,7 @@ pub mod focus_ownership;
 pub mod folder;
 pub mod folder_order;
 pub mod glass;
+pub mod inbox;
 pub mod layout;
 pub mod library;
 pub mod library_history;

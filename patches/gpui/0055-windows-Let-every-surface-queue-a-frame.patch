@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:05:00 +0530
+Subject: [PATCH 55/59] windows: Let every surface queue a frame
+
+DXGI limits queued frames per device, and all windows and composition
+surfaces share one. With the default limit of three, presenting the
+fourth surface of a frame waited for the compositor on the thread that
+handles input, by several milliseconds while the GPU was busy.
+---
+ crates/gpui_renderer_d3d11/src/directx_devices.rs | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui_renderer_d3d11/src/directx_devices.rs b/crates/gpui_renderer_d3d11/src/directx_devices.rs
+index b198e887..b51f8fd6 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_devices.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_devices.rs
+@@ -15,7 +15,7 @@ use windows::Win32::{
+         },
+         Dxgi::{
+             CreateDXGIFactory2, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
+-            IDXGIAdapter1, IDXGIFactory6,
++            IDXGIAdapter1, IDXGIDevice1, IDXGIFactory6,
+         },
+     },
+ };
+@@ -62,6 +62,7 @@ impl DirectXDevices {
+             }
+             _ => unreachable!(),
+         }
++        allow_queued_frames(&device).log_err();
+ 
+         Ok(Self {
+             adapter,
+@@ -72,6 +73,18 @@ impl DirectXDevices {
+     }
+ }
+ 
++/// DXGI counts queued frames per device, and every window and composition
++/// surface shares this one. With the default limit of three, presenting the
++/// fourth surface of a frame waits until the compositor has taken the first,
++/// on the thread that handles input. Frames are paced by the vsync signal, so
++/// each surface still queues at most one frame per refresh.
++fn allow_queued_frames(device: &ID3D11Device) -> Result<()> {
++    const MOST_ALLOWED: u32 = 16;
++    let device: IDXGIDevice1 = device.cast()?;
++    unsafe { device.SetMaximumFrameLatency(MOST_ALLOWED) }
++        .context("Allowing a queued frame per surface")
++}
++
+ #[inline]
+ fn check_debug_layer_available() -> bool {
+     #[cfg(debug_assertions)]

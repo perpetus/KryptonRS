@@ -18,7 +18,9 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{TextInput, TextInputPolicy, TextInputVariant};
 
-use super::{ShellSession, TextInputSurface, rename_flyout::RenameFlyout};
+use super::{
+    ShellSession, TextInputSurface, feed_folder::PendingFeed, rename_flyout::RenameFlyout,
+};
 use crate::ChromeSurface;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,6 +56,7 @@ struct Pending {
 #[derive(Default)]
 pub(super) struct RenameState {
     pending: Option<Pending>,
+    pending_feed: Option<PendingFeed>,
     pub(super) editor: Option<Entity<RenameEditor>>,
     target: Option<RenameTarget>,
     surface: Option<ChromeSurface>,
@@ -67,6 +70,7 @@ impl RenameState {
     pub(super) fn keeps_sidebar_open(&self) -> bool {
         self.surface == Some(ChromeSurface::SidebarReveal)
             || self.flyout_surface.get() == Some(ChromeSurface::SidebarReveal)
+            || self.feed_waits_on(ChromeSurface::SidebarReveal)
             || self
                 .pending
                 .as_ref()
@@ -77,6 +81,24 @@ impl RenameState {
     pub(super) fn keeps_toolbar_open(&self) -> bool {
         self.surface == Some(ChromeSurface::ToolbarReveal)
             || self.flyout_surface.get() == Some(ChromeSurface::ToolbarReveal)
+            || self.feed_waits_on(ChromeSurface::ToolbarReveal)
+    }
+
+    /// Queues a feed address request in place of a rename still waiting.
+    pub(super) fn queue_feed(&mut self, feed: PendingFeed) {
+        self.pending = None;
+        self.pending_feed = Some(feed);
+    }
+
+    fn feed_waits_on(&self, surface: ChromeSurface) -> bool {
+        self.pending_feed
+            .as_ref()
+            .is_some_and(|feed| feed.surface() == surface)
+    }
+
+    /// Holds `surface` open for a flyout that opens once the session is free.
+    pub(super) fn hold_flyout(&self, surface: ChromeSurface) {
+        self.flyout_surface.set(Some(surface));
     }
 
     pub(super) fn flyout_open(&self) -> bool {
@@ -187,7 +209,7 @@ impl ShellSession {
     }
 
     pub(crate) fn defer_inline_rename(&self, cx: &mut Context<Self>) {
-        if self.rename.pending.is_some() {
+        if self.rename.pending.is_some() || self.rename.pending_feed.is_some() {
             let weak = cx.weak_entity();
             cx.defer(move |cx| {
                 drop(weak.update(cx, ShellSession::start_inline_rename));
@@ -202,9 +224,17 @@ impl ShellSession {
         {
             return;
         }
+        if let Some(feed) = self.rename.pending_feed.take() {
+            self.open_pending_feed(&feed, cx);
+            return;
+        }
         let Some(mut pending) = self.rename.pending.take() else {
             return;
         };
+        // A rename asked for from a Library card happens in the sidebar.
+        if self.library_open() {
+            self.dismiss_library(cx);
+        }
         if !self.presented
             || self.has_owning_transient_surface()
             || pending.space != self.store.workspaces().active()
@@ -259,19 +289,8 @@ impl ShellSession {
                         });
                         return;
                     }
-                    let weak = cx.weak_entity();
-                    let host = Rc::clone(&self.host);
-                    let surface = Rc::clone(&self.rename.flyout_surface);
-                    let editor = self
-                        .rename
-                        .live_editor
-                        .get_or_insert_with(|| {
-                            cx.new(|cx| {
-                                super::live_folder::LiveFolderEditor::new(weak, host, surface, cx)
-                            })
-                        })
-                        .clone();
-                    self.rename.flyout_surface.set(Some(anchor.surface));
+                    let editor = self.live_folder_editor(cx);
+                    self.rename.hold_flyout(anchor.surface);
                     self.dismiss_tab_preview(true, cx);
                     self.recompute_layout(cx);
                     cx.defer(move |cx| {
@@ -380,6 +399,22 @@ impl ShellSession {
         self.notify_rename_rows(cx);
     }
 
+    pub(super) fn live_folder_editor(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<super::live_folder::LiveFolderEditor> {
+        if let Some(editor) = &self.rename.live_editor {
+            return editor.clone();
+        }
+        let session = cx.weak_entity();
+        let host = Rc::clone(&self.host);
+        let surface = Rc::clone(&self.rename.flyout_surface);
+        let editor =
+            cx.new(|cx| super::live_folder::LiveFolderEditor::new(session, host, surface, cx));
+        self.rename.live_editor = Some(editor.clone());
+        editor
+    }
+
     pub(crate) fn inline_rename(&self, target: RenameTarget) -> Option<Entity<RenameEditor>> {
         (self.rename.target == Some(target))
             .then_some(self.rename.editor.as_ref()?)
@@ -471,6 +506,12 @@ impl ShellSession {
             .as_ref()
             .and_then(|flyout| flyout.read(cx).target());
         let active = self.store.workspaces().active();
+        let new_feed_gone = self
+            .rename
+            .live_editor
+            .as_ref()
+            .and_then(|editor| editor.read(cx).new_feed_space())
+            .is_some_and(|space| Some(space) != active);
         let gone = |target: Option<RenameTarget>| match target {
             Some(RenameTarget::Tab(id)) => self
                 .store
@@ -485,7 +526,7 @@ impl ShellSession {
             None => false,
         };
         let inline_gone = gone(self.rename.target);
-        let flyout_gone = gone(flyout_target) || gone(live_target);
+        let flyout_gone = gone(flyout_target) || gone(live_target) || new_feed_gone;
         if inline_gone {
             self.cancel_inline_rename(cx);
         } else if flyout_gone {
@@ -499,6 +540,17 @@ impl ShellSession {
         self.rename.editor.is_some()
     }
 
+    /// Identity of the published inline editor, for cross-surface native presses.
+    #[must_use]
+    pub fn inline_rename_id(&self) -> Option<EntityId> {
+        self.rename.editor.as_ref().map(Entity::entity_id)
+    }
+
+    /// Cancels only the inline editor that was active at the press.
+    pub fn cancel_inline_rename_after_press(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        self.finish_inline_rename(id, None, cx);
+    }
+
     /// Cancels a mounted inline editor when a native page press leaves GPUI.
     pub fn cancel_inline_rename_from_host(&mut self, cx: &mut Context<Self>) {
         self.close_inline_rename(cx);
@@ -506,6 +558,7 @@ impl ShellSession {
 
     pub(super) fn cancel_inline_rename(&mut self, cx: &mut Context<Self>) {
         self.rename.pending = None;
+        self.rename.pending_feed = None;
         self.close_inline_rename(cx);
         self.close_rename_flyout(cx);
     }
@@ -711,6 +764,12 @@ impl Render for RenameEditor {
                 drop(weak.update(cx, |editor, cx| editor.mount(window, cx)));
             });
         }
-        div().w_full().min_w_0().child(self.input.clone())
+        div()
+            .w_full()
+            .min_w_0()
+            .on_mouse_down_out(cx.listener(|editor, _, window, cx| {
+                editor.cancel_on_blur(window, cx);
+            }))
+            .child(self.input.clone())
     }
 }

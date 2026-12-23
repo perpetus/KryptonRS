@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::icon::{Icon, IconArtwork, IconSurface, IconView};
 use crate::tokens::chrome::Spacing;
-use crate::{ActiveTheme as _, IconPack};
+use crate::{ActiveTheme as _, FocusStop, IconPack};
 
 /// What a click on the button runs.
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -29,6 +29,8 @@ pub struct IconButton {
     surface: IconSurface,
     enabled: bool,
     active: bool,
+    plain: bool,
+    tab_stop: bool,
     revealed_by: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
@@ -54,6 +56,8 @@ impl IconButton {
             surface: IconSurface::Chrome,
             enabled: true,
             active: false,
+            plain: false,
+            tab_stop: false,
             revealed_by: None,
             on_click: None,
         }
@@ -116,6 +120,20 @@ impl IconButton {
         self
     }
 
+    /// Shows the icon alone, with no fill under the pointer.
+    #[must_use]
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
+        self
+    }
+
+    /// Lets Tab reach the button while it is enabled.
+    #[must_use]
+    pub fn tab_stop(mut self) -> Self {
+        self.tab_stop = true;
+        self
+    }
+
     /// Keeps the button hidden until the pointer is over the element that
     /// declared `group`.
     #[must_use]
@@ -157,7 +175,9 @@ impl RenderOnce for IconButton {
             icon = icon.pack(pack);
         }
 
-        div()
+        let radius = theme.resolve_radius(theme.radii.button);
+        let stop = self.tab_stop && self.enabled;
+        let button = div()
             .id(self.id)
             .role(Role::Button)
             .aria_label(self.label)
@@ -166,9 +186,9 @@ impl RenderOnce for IconButton {
             .flex_none()
             .items_center()
             .justify_center()
-            .rounded(cx.theme().resolve_radius(theme.radii.button))
+            .rounded(radius)
             .when(self.active && self.enabled, |el| el.bg(hover))
-            .when(self.enabled, |el| {
+            .when(self.enabled && !self.plain, |el| {
                 el.hover(move |style| style.bg(hover))
                     .active(move |style| style.bg(pressed))
             })
@@ -178,6 +198,11 @@ impl RenderOnce for IconButton {
             .when(self.enabled, |button| {
                 button.when_some(self.on_click, |button, handler| button.on_click(handler))
             })
-            .child(icon)
+            .child(icon);
+        if stop {
+            FocusStop::new(button, radius).into_any_element()
+        } else {
+            button.into_any_element()
+        }
     }
 }

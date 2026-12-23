@@ -45,7 +45,7 @@ impl Store {
             && self.workspace_editor.pending_space_draft.is_none()
     }
 
-    fn is_quick_address_only(&self) -> bool {
+    pub(super) fn is_quick_address_only(&self) -> bool {
         self.window.window.flags.has(WindowFlag::Quick)
             && self
                 .window
@@ -130,7 +130,10 @@ impl Store {
         if !select_all && self.defers_address_focus() {
             return FocusAddressPlan::Defer;
         }
-        let changes = self.dismiss_switcher() | self.dismiss_preview() | self.close_editors();
+        let changes = self.dismiss_switcher()
+            | self.dismiss_preview()
+            | self
+                .close_editors(super::appearance_editors::AppearanceDismissalSource::FocusAddress);
         self.command_bar.set_launcher(false);
         let text = self.navigation.nav().full_url.clone();
         let mut effects = self.open_command_bar_with_query(text, select_all, supports_snapshots);
@@ -142,7 +145,10 @@ impl Store {
     /// (`address_controller.cpp:171-184`).
     #[must_use]
     pub fn set_address_text(&mut self, text: String, select_all: bool) -> AddressEffects {
-        let changes = self.dismiss_preview() | self.close_editors();
+        let changes = self.dismiss_preview()
+            | self.close_editors(
+                super::appearance_editors::AppearanceDismissalSource::SetAddressText,
+            );
         let mut effects = self.open_command_bar_with_query(text, select_all, true);
         effects.changes |= changes;
         effects
@@ -155,7 +161,8 @@ impl Store {
         if self.workspace_editor.sidebar_creation.is_some() {
             return LauncherEffect::default();
         }
-        let editor_changes = self.close_editors();
+        let editor_changes =
+            self.close_editors(super::appearance_editors::AppearanceDismissalSource::Launcher);
         if selected_new_tab_behavior(self.settings.appearance()) != NewTabBehavior::SearchBar {
             let mut address = self.close_address_effects();
             address.changes |= editor_changes;
@@ -310,7 +317,7 @@ impl Store {
         select_all: bool,
         query: bool,
     ) -> AddressEffects {
-        let cancel_suggestions = self.command_bar.request_id();
+        let cancel_suggestions = self.command_bar.browser_request_id();
         self.command_bar.open(text.clone(), select_all, None);
         let query_suggestions = query.then(|| {
             let request = self.command_bar.begin_query();

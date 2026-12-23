@@ -13,6 +13,17 @@ pub trait LibraryCalendar {
     /// Interpret local midnight using the platform's default DST resolution,
     /// equivalent to setting `tm_isdst = -1` before calling `mktime`.
     fn local_midnight(&self, date: CivilDate) -> Option<i64>;
+
+    /// The date in the user's regional format, with a short month. `None`
+    /// leaves the wording to the translated pattern.
+    fn date_text(&self, _date: CivilDate) -> Option<String> {
+        None
+    }
+
+    /// The local date and time in the user's regional format and clock.
+    fn moment_text(&self, _unix_seconds: i64) -> Option<String> {
+        None
+    }
 }
 
 /// A validated proleptic-Gregorian civil date.

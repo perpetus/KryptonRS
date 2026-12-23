@@ -46,6 +46,14 @@ pub trait PopupBackdropHandle {
 
     /// Clears any transient transform on the clipped native brush.
     fn stop_anchor_entrance(&self) {}
+
+    /// Lends the clipped native material to a non-interactive exit target.
+    fn attach_popup_exit(
+        &self,
+        _hwnd: isize,
+    ) -> gpui::Result<Option<Box<dyn gpui::PopupExitBackdrop>>> {
+        Ok(None)
+    }
 }
 
 /// Factory registered once at startup to attach native popup backdrops.

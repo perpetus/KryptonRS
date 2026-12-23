@@ -4,8 +4,13 @@
 //! mounts [`ChromeSurface`] roots inside its own window or composed child HWND
 //! and handles top-level tool windows through [`ShellHost`].
 
-use gpui::{AnyWindowHandle, App, ExternalFileDrag, ExternalFileDragCancel, KeyDownEvent, Window};
-use kr_core::core::geometry::Rect;
+use std::rc::Rc;
+
+use gpui::{
+    AnyWindowHandle, App, Bounds, ExternalFileDrag, ExternalFileDragCancel, KeyDownEvent, Pixels,
+    Window,
+};
+use kr_core::{core::geometry::Rect, layout::window_buttons::WindowButtonTargets};
 
 /// One chrome region that a host mounts against a shared [`crate::ShellSession`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -18,6 +23,8 @@ pub enum ChromeSurface {
     SidebarReveal,
     /// Compact-mode floating toolbar overlay raised above the page.
     ToolbarReveal,
+    /// Library panel over the sidebar and page, created on first open.
+    Library,
     /// Full-window onboarding surface.
     Onboarding,
 }
@@ -50,8 +57,24 @@ pub struct EdgeHoverState {
 /// Continuation invoked once the host has a popup anchor window handle.
 pub type PopupAnchorCallback = Box<dyn FnOnce(AnyWindowHandle, &mut App)>;
 
+/// An anchored editor's native light-dismiss target.
+pub struct FlyoutLightDismiss {
+    /// Card bounds in client DIPs, excluding the transparent shadow.
+    pub card: Bounds<Pixels>,
+    /// Generation-checked callback for this presentation.
+    pub dismiss: Rc<dyn Fn(&mut App)>,
+}
+
 /// Host operations that `kr_shell` delegates to `kr_preview` or `kr_embed`.
 pub trait ShellHost: 'static {
+    /// Current native input generation for deferred keyboard-focus claims.
+    fn interaction_generation(&self) -> Option<u64> {
+        None
+    }
+
+    /// Applies a new owner theme to native popup materials already on screen.
+    fn sync_theme_backdrops(&self, _owner: gpui::EntityId, _cx: &mut App) {}
+
     /// Reads a newly copied web URL for an empty address field, when supported.
     fn new_clipboard_link(&self) -> Option<String> {
         None
@@ -70,6 +93,19 @@ pub trait ShellHost: 'static {
         if !interactive {
             self.configure_passive_popup(window);
         }
+    }
+
+    /// Registers a visible, pointer-interactive Glance prompt for native key routing.
+    fn glance_prompt_visibility_changed(&self, _window: &Window, _open: bool) {}
+
+    /// Registers a visible notice card: it takes clicks but never focus. A
+    /// hidden one lets go of the popup anchor and refreshes hover beneath it.
+    fn notice_visibility_changed(&self, _window: &Window, _open: bool) {}
+
+    /// Enters Glance prompt keyboard navigation explicitly.
+    fn focus_glance_prompt(&self, window: &Window, _cx: &mut App) -> bool {
+        window.activate_window();
+        true
     }
 
     /// Whether the native frame owns compact reveal hit testing and timers.
@@ -102,6 +138,15 @@ pub trait ShellHost: 'static {
     /// measured yet (fail closed).
     fn set_caption_controls(&self, _controls: Option<&[Rect]>) {}
 
+    /// Publishes where the system takes the pointer for the window buttons of
+    /// a toolbar that joins the page, in frame-client DIPs. Sent just before
+    /// the caption controls, which contain them.
+    fn set_window_buttons(&self, _targets: WindowButtonTargets) {}
+
+    /// Moves the browser window with the pointer, whose primary button is
+    /// down. The system keeps the button's release.
+    fn start_window_move(&self) {}
+
     /// Publishes which chrome surface currently holds keyboard text-input focus
     /// so the embed host can grant or release Win32 HWND focus.
     fn set_text_input(&self, _surface: Option<TextInputSurface>) {}
@@ -122,6 +167,12 @@ pub trait ShellHost: 'static {
     /// immediately *after* `hide_anchored_popup()` returns (never on release or
     /// destroy).
     fn popup_visibility_changed(&self, _window: &Window, _open: bool) {}
+
+    /// Associates an embedded popup's native lifecycle events with its Boost draft.
+    fn trace_boost_popup(&self, _window: &Window, _serial: Option<u32>) {}
+
+    /// Publishes or clears the light-dismiss target of a registered flyout.
+    fn set_flyout_light_dismiss(&self, _window: &Window, _target: Option<FlyoutLightDismiss>) {}
 
     /// Marks a passive, display-only popup (`tab_preview`, `notification`) as
     /// click-through and non-activating on platforms that support it.

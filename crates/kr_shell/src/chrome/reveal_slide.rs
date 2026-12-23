@@ -1,0 +1,160 @@
+//! Runs a compact reveal's slide on the compositor.
+//!
+//! The window draws its chrome in place once, and the compositor carries the
+//! whole window in or out (`chrome_reveal.cpp:22-72` moves the island's visual
+//! the same way). A slide that the compositor can't run, or that shares its
+//! offset with the Library, is drawn frame by frame instead.
+
+use std::{sync::Once, time::Duration};
+
+use gpui::{CompositorMotion, CompositorMotionKey, Context, Pixels, Point, Task, Window, point};
+
+use super::reveal::{ChromeRevealState, RevealSample};
+
+/// Intervals between the keys that stand in for the slide's curve.
+const INTERVALS: u16 = 32;
+
+/// A view that owns a reveal and its slide.
+pub(crate) trait SlidingReveal: Sized + 'static {
+    /// The clock both ways of drawing the slide follow.
+    fn reveal(&self) -> &ChromeRevealState;
+}
+
+#[derive(Default)]
+pub(crate) struct RevealSlide {
+    /// The window holds this reveal and nothing else, so it may move as one.
+    pub(crate) owns_window: bool,
+    /// Wakes the view once the slide ends. Set only while the compositor has it.
+    running: Option<Task<()>>,
+    /// A transition started and hasn't been drawn yet.
+    pending: bool,
+    /// The window's surfaces may rest away from their place.
+    displaced: bool,
+    /// How far out the last frame drew the chrome itself.
+    drawn: f32,
+}
+
+impl RevealSlide {
+    /// Notes that the reveal started or reversed a transition.
+    pub(crate) const fn restart(&mut self) {
+        self.pending = true;
+    }
+
+    /// Whether the compositor runs the slide, so it needs no frames.
+    pub(crate) const fn running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// How far out to draw the chrome in this frame: `0.0` in place, `1.0` at
+    /// `hidden`. `covered` is how far the Library pushes the sidebar out.
+    pub(crate) fn draw<V: SlidingReveal>(
+        &mut self,
+        reveal: &ChromeRevealState,
+        sample: RevealSample,
+        covered: f32,
+        hidden: Point<Pixels>,
+        window: &Window,
+        cx: &Context<V>,
+    ) -> f32 {
+        let started = std::mem::take(&mut self.pending);
+        if !sample.visible {
+            // The window is empty, so where its surfaces rest doesn't show.
+            self.running = None;
+            self.drawn = 0.0;
+            return 0.0;
+        }
+        if sample.animating && covered <= 0.0 {
+            // Chrome that the last frame drew off its place stays with frames:
+            // the compositor could move it before that frame is replaced.
+            if started && (self.running() || self.drawn.abs() < f32::EPSILON) {
+                self.play(reveal, hidden, window, cx);
+            }
+            if self.running() {
+                self.drawn = 0.0;
+                return 0.0;
+            }
+        }
+        self.running = None;
+        self.rest(window);
+        self.drawn = 1.0 - sample.progress + covered;
+        self.drawn
+    }
+
+    fn play<V: SlidingReveal>(
+        &mut self,
+        reveal: &ChromeRevealState,
+        hidden: Point<Pixels>,
+        window: &Window,
+        cx: &Context<V>,
+    ) {
+        let interrupts = self.running.take().is_some();
+        let Some(composition) = window.window_composition().filter(|_| self.owns_window) else {
+            return;
+        };
+        let remaining = reveal.remaining();
+        let mut index = 0_u16;
+        let keys: [CompositorMotionKey; INTERVALS as usize + 1] = std::array::from_fn(|_| {
+            let time = f32::from(index) / f32::from(INTERVALS);
+            index += 1;
+            CompositorMotionKey {
+                time,
+                offset: hidden * (1.0 - reveal.progress_in(remaining.mul_f32(time))),
+                scale: 1.0,
+                opacity: 1.0,
+                rotation_degrees: 0.0,
+            }
+        });
+        self.displaced = true;
+        let played = composition.play_window_motion(
+            CompositorMotion {
+                keys: &keys,
+                center: point(Pixels::ZERO, Pixels::ZERO),
+                duration: remaining,
+            },
+            interrupts,
+        );
+        if let Err(error) = played {
+            report_fallback(&error);
+            return;
+        }
+        self.running = Some(cx.spawn(async move |view, cx| {
+            let mut left = remaining;
+            while !left.is_zero() {
+                cx.background_executor().timer(left).await;
+                let next = view.update(cx, |view, cx| {
+                    let left = view.reveal().remaining();
+                    if left.is_zero() {
+                        cx.notify();
+                    }
+                    left
+                });
+                left = next.unwrap_or(Duration::ZERO);
+            }
+        }));
+    }
+
+    /// Leaves the reveal to a motion that isn't a slide.
+    pub(crate) fn stop(&mut self, window: &Window) {
+        self.pending = false;
+        self.running = None;
+        self.drawn = 0.0;
+        self.rest(window);
+    }
+
+    fn rest(&mut self, window: &Window) {
+        if std::mem::take(&mut self.displaced)
+            && let Some(composition) = window.window_composition()
+        {
+            drop(
+                composition
+                    .stop_window_motion()
+                    .inspect_err(|error| report_fallback(error)),
+            );
+        }
+    }
+}
+
+fn report_fallback(error: &dyn std::fmt::Display) {
+    static LOGGED: Once = Once::new();
+    LOGGED.call_once(|| log::warn!("chrome: drawing reveal slides frame by frame: {error}"));
+}

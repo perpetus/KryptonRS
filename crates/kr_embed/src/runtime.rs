@@ -19,6 +19,18 @@ use windows::Win32::{
     UI::WindowsAndMessaging::GetWindowThreadProcessId,
 };
 
+#[cfg(feature = "embed-shell")]
+use windows::{
+    Win32::{
+        Foundation::HMODULE,
+        System::LibraryLoader::{
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
+            GetModuleHandleExW,
+        },
+    },
+    core::PCWSTR,
+};
+
 use crate::reentrancy;
 
 static OWNER_THREAD: OnceLock<u32> = OnceLock::new();
@@ -34,6 +46,49 @@ thread_local! {
     // Release the application during explicit shutdown on the UI thread, while the host
     // can still dispatch native callbacks. TLS teardown must never drop its COM objects.
     static RUNTIME: RefCell<Runtime> = const { RefCell::new(Runtime::Idle) };
+}
+
+#[cfg(feature = "embed-shell")]
+static WARMUP_STARTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "embed-shell")]
+static WARMUP: std::sync::Mutex<Option<gpui_platform::AttachedGraphicsWarmup>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(feature = "embed-shell")]
+pub(super) fn warm_up_graphics() {
+    if WARMUP_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if let Ok(mut pending) = WARMUP.lock()
+        && !is_terminated()
+    {
+        let mut module = HMODULE::default();
+        // SAFETY: FROM_ADDRESS interprets the pointer as a code address in this
+        // module. The output slot is writable. PIN keeps this module loaded
+        // for the lifetime the host contract already requires.
+        let pin = unsafe {
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                PCWSTR((warm_up_graphics as *const ()).cast()),
+                &raw mut module,
+            )
+        };
+        if let Err(error) = pin {
+            log::warn!("embed: graphics warm-up skipped: {error}");
+            return;
+        }
+        kr_platform_win::winappsdk::prepare_launch();
+        match gpui_platform::AttachedGraphicsWarmup::start() {
+            Ok(worker) => *pending = Some(worker),
+            Err(error) => log::warn!("embed: graphics warm-up did not start: {error}"),
+        }
+    }
+}
+
+#[cfg(feature = "embed-shell")]
+fn take_warmup() -> Option<gpui_platform::AttachedGraphicsWarmup> {
+    WARMUP.lock().ok()?.take()
 }
 
 pub(super) fn is_terminated() -> bool {
@@ -72,6 +127,13 @@ pub(super) fn attach(frame: HWND) -> gpui::Result<Rc<ApplicationHandle>> {
     }
 
     // Launch outside the TLS borrow so a synchronous native callback can observe Starting.
+    #[cfg(feature = "embed-shell")]
+    let application = {
+        // Some test hosts call create directly instead of probing first.
+        warm_up_graphics();
+        gpui_platform::application_attached_lazy(take_warmup())
+    };
+    #[cfg(not(feature = "embed-shell"))]
     let application = gpui_platform::application_attached();
     match application {
         Ok(application) => {
@@ -105,6 +167,11 @@ pub(super) fn shutdown() -> io::Result<()> {
     })?;
     TERMINATED.store(true, Ordering::Release);
     reentrancy::clear_pending();
+    #[cfg(feature = "embed-shell")]
+    {
+        drop(take_warmup());
+        kr_platform_win::winappsdk::join_launch();
+    }
     if let Runtime::Attached(app) = previous {
         drop(ManuallyDrop::into_inner(app));
     }

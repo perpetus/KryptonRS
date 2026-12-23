@@ -1,18 +1,25 @@
 //! The per-shell model and scoped effects of browser and UI mutations.
 
 mod address;
+mod appearance_editors;
 mod browser_tools;
 mod command_bar;
 mod containers;
+mod dictation;
 mod downloads;
 pub mod drag;
 mod folders;
+mod inbox;
+mod library;
+mod library_history;
 mod media;
 mod menus;
 mod multi_page;
 mod navigation;
+mod onboarding;
 mod privacy;
 mod settings;
+mod tab_search;
 mod tabs;
 mod window;
 mod workspace;
@@ -29,8 +36,10 @@ use crate::{
         browser_tools::{PermissionsState, TasksState},
         command_bar::CommandBarState,
         containers::ContainerState,
+        dictation::DictationState,
         folder_state::FolderState,
         image_store::ImageStore,
+        inbox::InboxState,
         library::LibraryState,
         loading_state::NavigationState,
         multi_page_state::MultiPageState,
@@ -55,7 +64,14 @@ pub use command_bar::{
     AddressStateSnapshot, AddressSubmitAction, FocusAddressPlan, LauncherAction, LauncherEffect,
     NativeFocusEffect, SuggestionSnapshotTarget,
 };
+pub use dictation::DictationEffects;
+pub use drag::WorkspaceSwipe;
+pub use library::{LIBRARY_TEXT_MAX_BYTES, LibraryRequest, LibraryVisibility};
+pub use library_history::{
+    LibraryFilterChange, LibraryHistoryFlag, LibraryHistoryQuery, history_sort_allowed,
+};
 pub use menus::{MenuRequest, MenuUpdate, OpenMenu};
+pub use onboarding::{OnboardingRequest, OnboardingTheme, OnboardingUpdate};
 pub use settings::{SettingsCompletion, SettingsHostCapabilities};
 pub use window::{SidebarToggleOutcome, WindowUpdate};
 
@@ -88,6 +104,7 @@ pub enum Dirty {
     // Bit 22 belongs to an excluded feature.
     PageColor = 1 << 23,
     Containers = 1 << 24,
+    Inbox = 1 << 25,
 }
 
 impl Flag for Dirty {
@@ -117,7 +134,9 @@ pub struct Store {
     workspace_editor: WorkspaceEditorState,
     themes: WorkspaceThemesState,
     boost: BoostEditorState,
+    appearance_dismissals: appearance_editors::AppearanceDismissals,
     containers: ContainerState,
+    inbox: InboxState,
     library: LibraryState,
     privacy_features: PrivacyFeaturesState,
     onboarding: OnboardingState,
@@ -128,6 +147,7 @@ pub struct Store {
     tasks: TasksState,
     permissions: PermissionsState,
     command_bar: CommandBarState,
+    dictation: DictationState,
     address_tab_generation: u64,
     native_focus_serial: u64,
     presented: bool,
@@ -284,9 +304,11 @@ impl Store {
             closed: self.menus.retire(),
             changes: self.dismiss_switcher()
                 | self.dismiss_preview()
+                | self.dismiss_split_chooser()
                 | self.close_address()
                 | self.close_library()
-                | self.close_editors(),
+                | self.close_inbox()
+                | self.close_editors(appearance_editors::AppearanceDismissalSource::HideShell),
             ..MenuUpdate::default()
         }
     }
@@ -306,16 +328,23 @@ impl Store {
         change(Dirty::Library, changed)
     }
 
-    fn close_editors(&mut self) -> Changes {
-        let boost_open = self.boost.open;
-        if boost_open {
-            self.boost.close();
+    fn close_editors(&mut self, source: appearance_editors::AppearanceDismissalSource) -> Changes {
+        let boost_changes = self.retire_boost_draft(source);
+        let theme_open = self.themes.editor().is_some();
+        if let Some(theme) = self.themes.finish(true) {
+            self.appearance_dismissals.theme = Some(theme);
         }
         let workspace_open = self.workspace_editor.open;
+        if self.workspace_editor.sidebar_creation.is_some() {
+            self.appearance_dismissals.space_draft = self.workspace_editor.value.id;
+        }
+        self.cancel_pending_space_draft();
         let layout = self.workspace_editor.close();
-        change(Dirty::WorkspaceEditor, workspace_open || boost_open)
+        boost_changes
+            | change(Dirty::WorkspaceEditor, workspace_open)
             | change(Dirty::Layout, layout)
-            | change(Dirty::ThemeEditor, self.themes.close())
+            | change(Dirty::ThemeEditor, theme_open)
+            | change(Dirty::Theme, theme_open)
     }
 }
 

@@ -12,6 +12,8 @@ use crate::tokens::menus::APP_MENU;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SystemColors {
     pub high_contrast: bool,
+    /// Whether the OS allows transparency and related visual effects.
+    pub advanced_effects: Option<bool>,
     pub accent: Option<Rgba>,
     pub foreground: Option<Rgba>,
     pub background: Option<Rgba>,

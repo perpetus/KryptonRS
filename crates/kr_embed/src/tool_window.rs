@@ -181,22 +181,18 @@ impl ToolWindowHandle {
     /// Updates the DWM titlebar appearance without overriding high contrast
     /// (`browser_tools_window.cpp:612-620`).
     pub(crate) fn set_titlebar_theme(&self, dark: bool, high_contrast: bool) {
-        let effective_dark = !high_contrast && dark;
-        if self.dark_applied.get() == Some(effective_dark) {
-            return;
+        if let Some((hwnd, dark)) = self.prepare_titlebar_theme(dark, high_contrast) {
+            apply_tool_titlebar_theme(hwnd, dark);
         }
-        self.dark_applied.set(Some(effective_dark));
-        let value = BOOL::from(effective_dark);
-        let value_size = u32::try_from(size_of::<BOOL>()).unwrap_or(4);
-        // SAFETY: Passes a stack `BOOL` of size `size_of::<BOOL>()` for the call duration.
-        let _ignored = unsafe {
-            DwmSetWindowAttribute(
-                self.hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                std::ptr::from_ref(&value).cast(),
-                value_size,
-            )
-        };
+    }
+
+    pub(crate) fn prepare_titlebar_theme(
+        &self,
+        dark: bool,
+        high_contrast: bool,
+    ) -> Option<(HWND, bool)> {
+        let dark = dark && !high_contrast;
+        (self.dark_applied.replace(Some(dark)) != Some(dark)).then_some((self.hwnd, dark))
     }
 
     /// Shows and activates the tool window on the UI thread.
@@ -223,6 +219,20 @@ impl ToolWindowHandle {
         }
         self.input.queue_hover_refresh();
     }
+}
+
+pub(crate) fn apply_tool_titlebar_theme(hwnd: HWND, dark: bool) {
+    let value = BOOL::from(dark);
+    let value_size = u32::try_from(size_of::<BOOL>()).unwrap_or(4);
+    // SAFETY: The caller passes the live owned tool HWND and a stack BOOL for the call.
+    let _result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            std::ptr::from_ref(&value).cast(),
+            value_size,
+        )
+    };
 }
 
 impl Drop for ToolWindowHandle {

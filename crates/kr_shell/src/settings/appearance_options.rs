@@ -31,7 +31,7 @@ use kr_ui::{
     tokens::settings::{APPEARANCE_CONTROLS, SETTINGS, SETTINGS_LAYOUT_PREVIEW},
 };
 
-use super::style::SettingsStyle;
+use super::{general::BrowserSettingHandler, style::SettingsStyle};
 
 pub(crate) type DropdownToggleHandler = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App)>;
 pub(crate) type AppearanceEditHandler = Rc<dyn Fn(AppearanceEdit, &mut Window, &mut App)>;
@@ -46,6 +46,7 @@ pub(crate) struct AppearanceCallbacks {
     pub open_dropdown: Option<SharedString>,
     pub on_toggle_dropdown: DropdownToggleHandler,
     pub on_appearance_edit: AppearanceEditHandler,
+    pub on_browser_setting: BrowserSettingHandler,
     pub on_interface_font: InterfaceFontHandler,
     pub on_layout_choice: LayoutChoiceHandler,
     pub on_layout_edit: LayoutEditHandler,
@@ -634,7 +635,10 @@ pub(crate) fn render_layout_section(
 
 /// Computes a schematic preview for `choice` using `kr_core::layout::compute_layout`
 /// on the canonical `860×460` preview viewport (`layout_preview.cpp:100-190`).
-fn build_layout_preview_spec(base: &LayoutPrefs, choice: LayoutChoice) -> LayoutPreviewSpec {
+pub(crate) fn build_layout_preview_spec(
+    base: &LayoutPrefs,
+    choice: LayoutChoice,
+) -> LayoutPreviewSpec {
     let mut prefs = select_layout(*base, choice);
     prefs.flags.set(LayoutFlag::CompactMode, false);
     prefs.flags.set(LayoutFlag::FramelessMode, false);

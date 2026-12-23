@@ -8,8 +8,8 @@ use kr_core::{
         flags::Flags,
         geometry::Rect,
         ids::{
-            ActionId, DownloadId, MediaId, PermissionId, ProfileId, SpaceId, SplitGroupId, TabId,
-            TaskId,
+            ActionId, DownloadId, ImportSourceId, LibraryItemId, MediaId, PermissionId, ProfileId,
+            SearchEngineId, SpaceId, SplitGroupId, TabId, TaskId,
         },
         result::{Error, ErrorCode, Result as CoreResult},
     },
@@ -19,16 +19,21 @@ use kr_core::{
         browser_tools::{PermissionDecision, PermissionSetting},
         downloads::DownloadCommand,
         folder::FolderCommand,
+        inbox::InboxCommand,
         layout::SidebarToggle,
+        library::{LibraryCommand, LibrarySection},
+        library_history::LibraryCapabilities,
         media::MediaCommand,
         multi_page::split::{MAX_SPLIT_MEMBERS, SplitEdit, SplitLayout},
         navigation::{Disposition, NavCommand},
+        onboarding::{ImportData, OnboardingOutcome, OnboardingStep},
+        routing::RoutingDraft,
         space::Space,
         tabs::TabFlag,
-        window::WindowCommand,
+        window::{Anchor, WindowCommand},
         workspace_editor::WorkspaceEditKind,
     },
-    state::store::{MenuRequest, drag::SplitDropCommand},
+    state::store::{LibraryHistoryQuery, MenuRequest, drag::SplitDropCommand},
 };
 
 /// Multi-page host capability flags mirroring `KrMultiPageCapability` (`abi.h:1900-1909`).
@@ -149,6 +154,12 @@ pub trait Browser: 'static {
     /// Click on the site-security button inside the address bar.
     fn request_security_menu(&self, _cx: &mut App) {}
 
+    /// Whether the host rounds the page's top and bottom corners apart, which
+    /// a toolbar that joins the page needs.
+    fn supports_content_radii(&self) -> bool {
+        false
+    }
+
     /// Whether the host delivers versioned suggestion snapshots (`abi.h`).
     fn supports_suggestion_snapshots(&self) -> bool {
         false
@@ -217,11 +228,17 @@ pub trait Browser: 'static {
     ) {
     }
 
-    /// Stops voice dictation when the command bar blurs, submits, or closes.
-    fn stop_dictation(&self, _cx: &mut App) {}
+    /// Whether the browser can turn speech into address text.
+    fn can_dictate(&self) -> bool {
+        false
+    }
 
-    /// Begins pending dictation when address focus lands.
-    fn begin_dictation(&self, _cx: &mut App) {}
+    /// Starts listening for `request`. Text arrives through
+    /// [`crate::ShellSession::set_dictation`].
+    fn start_dictation(&self, _request: NonZeroU32, _cx: &mut App) {}
+
+    /// Stops listening for `request`.
+    fn stop_dictation(&self, _request: NonZeroU32, _cx: &mut App) {}
 
     /// Invokes a toolbar/address action (such as the dictation microphone).
     fn invoke_action(&self, _action: ActionId, _bounds: Rect, _cx: &mut App) {}
@@ -331,8 +348,60 @@ pub trait Browser: 'static {
         ))
     }
 
+    /// Whether the host can persist the first-use Glance choice.
+    fn can_answer_glance_prompt(&self) -> bool {
+        false
+    }
+
+    /// Keeps Glance enabled or turns it off after the first-use prompt.
+    fn answer_glance_prompt(&self, _keep: bool, _cx: &mut App) {}
+
     /// Toggles the Library panel (`OnLibraryToggled`).
     fn toggle_library(&self, _cx: &mut App) {}
+
+    /// Optional Library operations the browser implements.
+    fn library_capabilities(&self) -> LibraryCapabilities {
+        LibraryCapabilities::default()
+    }
+
+    /// Starts or stops publishing one Library section.
+    fn library_visibility_changed(&self, _section: LibrarySection, _visible: bool, _cx: &mut App) {}
+
+    /// Runs a validated Library row or section command.
+    fn library_command(
+        &self,
+        _section: LibrarySection,
+        _item: Option<LibraryItemId>,
+        _command: LibraryCommand,
+        _cx: &mut App,
+    ) {
+    }
+
+    /// Replaces the browser's history query. `false` means it was rejected.
+    fn set_library_history_query(&self, _query: &LibraryHistoryQuery, _cx: &mut App) -> bool {
+        false
+    }
+
+    /// Asks for the next page of the current query.
+    fn load_more_library_history(&self, _generation: u64, _cx: &mut App) -> bool {
+        false
+    }
+
+    /// Switches one Boost on or off.
+    fn set_library_item_enabled(
+        &self,
+        _section: LibrarySection,
+        _item: LibraryItemId,
+        _enabled: bool,
+        _cx: &mut App,
+    ) -> bool {
+        false
+    }
+
+    /// Saves a routing rule. `false` keeps the form open with an error.
+    fn save_routing_rule(&self, _draft: &RoutingDraft, _cx: &mut App) -> bool {
+        false
+    }
 
     /// Refreshes the Library download list on window activation (`WindowUpdate::refresh_downloads`).
     fn refresh_downloads(&self, _cx: &mut App) {}
@@ -354,6 +423,36 @@ pub trait Browser: 'static {
 
     /// Sends a caption window command (`Minimize`, `ToggleMaximize`, `Close`).
     fn window_command(&self, _command: WindowCommand, _cx: &mut App) {}
+
+    /// Whether the host accepts workspace appearance transactions.
+    fn can_edit_workspace_theme(&self) -> bool {
+        false
+    }
+
+    /// Publishes a preview or confirms one workspace appearance.
+    fn edit_workspace_theme(
+        &self,
+        _space: Option<SpaceId>,
+        _theme: &kr_core::model::workspace_theme::WorkspaceTheme,
+        _commit: bool,
+        _cx: &mut App,
+    ) {
+    }
+
+    /// Whether the host accepts page styling transactions.
+    fn can_edit_boost(&self) -> bool {
+        false
+    }
+
+    /// Applies one operation to the matching live browser draft.
+    fn edit_boost(
+        &self,
+        _kind: kr_core::model::boost::BoostEdit,
+        _draft: &kr_core::model::boost::BoostDraft,
+        _cx: &mut App,
+    ) -> bool {
+        false
+    }
 
     /// Whether the host supports creating/editing/deleting workspaces (`abi.h`).
     fn can_edit_workspaces(&self) -> bool {
@@ -454,6 +553,16 @@ pub trait Browser: 'static {
     /// Cancels an active tab hover preview request (`abi.h:2536`).
     fn cancel_tab_preview(&self, _request_id: u32, _cx: &mut App) {}
 
+    /// Asks for a mail tab's inbox. The browser replies through
+    /// [`crate::ShellSession::set_inbox_preview`] until the request is cancelled.
+    fn request_inbox_preview(&self, _request: NonZeroU32, _tab: TabId, _cx: &mut App) {}
+
+    /// Ends an inbox request.
+    fn cancel_inbox_preview(&self, _request: NonZeroU32, _cx: &mut App) {}
+
+    /// Runs a command on a tab's inbox.
+    fn run_inbox_command(&self, _tab: TabId, _command: &InboxCommand, _cx: &mut App) {}
+
     /// Requests thumbnails for one visible page of the Ctrl+Tab switcher (`abi.h:2667`).
     fn request_tab_switcher_previews(&self, _request_id: u32, _tabs: &[TabId], _cx: &mut App) {}
 
@@ -551,6 +660,36 @@ pub trait Browser: 'static {
         false
     }
 
+    /// Reports controls that moved, appeared or left, so the browser's own
+    /// popups open against them.
+    fn set_anchors(&self, _anchors: Vec<Anchor>, _cx: &mut App) {}
+
+    /// Unloads a tab and keeps it in the list.
+    fn sleep_tab(&self, _tab: TabId, _cx: &mut App) {}
+
+    /// Whether a pinned tab can return to the page it was pinned on.
+    fn can_reset_pinned_tabs(&self) -> bool {
+        false
+    }
+
+    /// Returns a pinned tab to the page it was pinned on.
+    fn reset_pinned_tab(&self, _tab: TabId, _cx: &mut App) {}
+
+    /// Whether a new tab can open in a chosen container.
+    fn can_open_container_tab(&self) -> bool {
+        false
+    }
+
+    /// Opens a foreground tab in one of `profile`'s containers.
+    fn new_tab_in_container(
+        &self,
+        _space: SpaceId,
+        _profile: ProfileId,
+        _container: &str,
+        _cx: &mut App,
+    ) {
+    }
+
     /// Publishes updated layout preferences from Settings.
     fn set_layout_prefs(&self, _prefs: kr_core::model::layout::LayoutPrefs, _cx: &mut App) {}
 
@@ -595,9 +734,49 @@ pub trait Browser: 'static {
     fn request_default_browser(&self, _request: NonZeroU64, _cx: &mut App) {}
 
     /// Sets the default search engine.
-    fn set_default_search_engine(
+    fn set_default_search_engine(&self, _engine: SearchEngineId, _cx: &mut App) {}
+
+    /// Whether the browser records the end of first-run setup.
+    fn can_onboard(&self) -> bool {
+        false
+    }
+
+    /// Whether the browser can import from another browser profile.
+    fn can_import(&self) -> bool {
+        false
+    }
+
+    /// Setup covers the window, or has left it.
+    fn onboarding_visibility_changed(&self, _visible: bool, _cx: &mut App) {}
+
+    /// Starts copying `items` from `source`.
+    fn start_import(
         &self,
-        _engine: kr_core::core::ids::SearchEngineId,
+        _source: ImportSourceId,
+        _items: Flags<ImportData>,
+        _cx: &mut App,
+    ) -> CoreResult {
+        Err(Error::new(ErrorCode::Unsupported, "import unsupported"))
+    }
+
+    /// Asks to become the default browser, and says whether the request began.
+    fn ask_default_browser(&self, _cx: &mut App) -> CoreResult {
+        Err(Error::new(
+            ErrorCode::Unsupported,
+            "default browser unsupported",
+        ))
+    }
+
+    /// Makes `engine` the default, and says whether the browser accepted it.
+    fn choose_search_engine(&self, _engine: SearchEngineId, _cx: &mut App) -> CoreResult {
+        Err(Error::new(ErrorCode::Unsupported, "search unsupported"))
+    }
+
+    /// Setup ended on `last_step`.
+    fn onboarding_finished(
+        &self,
+        _outcome: OnboardingOutcome,
+        _last_step: OnboardingStep,
         _cx: &mut App,
     ) {
     }

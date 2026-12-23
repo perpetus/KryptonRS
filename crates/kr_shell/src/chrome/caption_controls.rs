@@ -17,12 +17,20 @@ use gpui::{
 };
 use kr_core::{
     core::geometry::Rect,
-    layout::shell_layout::ShellLayout,
-    model::layout::{TabLayout, ToolbarLayout},
+    layout::{
+        shell_layout::ShellLayout,
+        window_buttons::{WindowButtonTargets, window_button_targets},
+    },
+    model::{
+        layout::{TabLayout, ToolbarLayout},
+        window::{Anchor, AnchorTarget, Element},
+    },
 };
 use kr_ui::{Theme, tokens::chrome::WINDOW_HANDLES};
 
 use crate::{ChromeRoot, ChromeSurface, ShellSession};
+
+use super::host_anchors::HostAnchors;
 
 /// Reveal surface readiness state for caption control measurement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +92,10 @@ pub(crate) struct CaptionControlsCollector {
     menu_anchors_frame: MenuAnchors,
     horizontal_tabs: Vec<Rect>,
     top_chrome_new_tab: Option<Rect>,
+    /// The joined toolbar's minimize, maximize and close, as drawn.
+    window_buttons_raw: [Rect; 3],
+    window_buttons_frame: WindowButtonTargets,
+    host_anchors: HostAnchors,
     publish_scheduled: bool,
     observed_roots: Vec<EntityId>,
     pending_roots: Vec<Entity<ChromeRoot>>,
@@ -116,6 +128,9 @@ impl Default for CaptionControlsCollector {
             menu_anchors_frame: MenuAnchors::default(),
             horizontal_tabs: Vec::with_capacity(32),
             top_chrome_new_tab: None,
+            window_buttons_raw: [Rect::default(); 3],
+            window_buttons_frame: WindowButtonTargets::default(),
+            host_anchors: HostAnchors::default(),
             publish_scheduled: false,
             observed_roots: Vec::with_capacity(4),
             pending_roots: Vec::with_capacity(2),
@@ -138,6 +153,26 @@ impl CaptionControlsCollector {
         self.sidebar_security_raw = None;
         self.workspace_raw = None;
         self.create_raw = None;
+        self.host_anchors.begin_surface(true);
+    }
+
+    pub(super) fn record_host_anchor(
+        &mut self,
+        sidebar: bool,
+        target: AnchorTarget,
+        bounds: Bounds<Pixels>,
+    ) {
+        self.host_anchors.record(sidebar, target, bounds);
+    }
+
+    /// Anchors the browser has to hear about since the last call.
+    pub(crate) fn take_host_anchor_changes(&mut self) -> Vec<Anchor> {
+        self.host_anchors.take_changes()
+    }
+
+    /// Anchors the browser currently holds.
+    pub(crate) fn host_anchors(&self) -> &[Anchor] {
+        self.host_anchors.published()
     }
 
     /// Records one interactive control inside the single-sidebar header.
@@ -216,6 +251,8 @@ impl CaptionControlsCollector {
         self.toolbar_address_raw = None;
         self.toolbar_app_menu_raw = None;
         self.toolbar_security_raw = None;
+        self.window_buttons_raw = [Rect::default(); 3];
+        self.host_anchors.begin_surface(false);
         if clear_strip {
             self.horizontal_tabs.clear();
         }
@@ -230,6 +267,15 @@ impl CaptionControlsCollector {
         if !rect.is_empty() {
             self.toolbar_address_raw = Some(rect);
             self.toolbar_header.push(rect);
+        }
+    }
+
+    /// Records an address field whose gutters still drag the window. Its
+    /// controls are pushed on their own.
+    pub(crate) fn set_toolbar_address_field(&mut self, bounds: Bounds<Pixels>) {
+        let rect = gpui_bounds_to_rect(bounds);
+        if !rect.is_empty() {
+            self.toolbar_address_raw = Some(rect);
         }
     }
 
@@ -363,6 +409,19 @@ impl CaptionControlsCollector {
         }
     }
 
+    /// Records one of the joined toolbar's window buttons.
+    pub(crate) fn set_window_button(&mut self, index: usize, bounds: Bounds<Pixels>) {
+        if let Some(button) = self.window_buttons_raw.get_mut(index) {
+            *button = gpui_bounds_to_rect(bounds);
+        }
+    }
+
+    /// Where the system takes the pointer for the joined toolbar's window
+    /// buttons, as of the last [`Self::assemble`].
+    pub(crate) const fn window_buttons(&self) -> WindowButtonTargets {
+        self.window_buttons_frame
+    }
+
     /// Starts one horizontal tab strip prepaint pass.
     pub(crate) fn begin_strip_pass(&mut self) {
         self.horizontal_tabs.clear();
@@ -477,6 +536,7 @@ impl CaptionControlsCollector {
         //     `chrome_header.cpp:1288-1326`) & menu anchors.
         self.address_anchor_frame = None;
         self.menu_anchors_frame = MenuAnchors::default();
+        self.host_anchors.begin_frame(layout);
         let sidebar_offset = if layout.sidebar_visible
             && sidebar_controls_ready
             && let Some(origin) = self.sidebar_origin
@@ -489,6 +549,7 @@ impl CaptionControlsCollector {
             None
         };
         if let Some((dx, dy)) = sidebar_offset {
+            self.host_anchors.add_surface(true, dx, dy);
             self.menu_anchors_frame.workspace = self
                 .workspace_raw
                 .map(|r| r.offset(dx, dy))
@@ -525,6 +586,7 @@ impl CaptionControlsCollector {
         {
             let dx = layout.toolbar.x - f32::from(origin.x);
             let dy = layout.toolbar.y - f32::from(origin.y);
+            self.host_anchors.add_surface(false, dx, dy);
             if let Some(addr) = self.toolbar_address_raw {
                 let translated = addr.offset(dx, dy);
                 if !translated.is_empty() {
@@ -542,6 +604,15 @@ impl CaptionControlsCollector {
             for rect in &self.toolbar_header {
                 push_offset(&mut self.assembled, *rect, dx, dy);
             }
+        }
+        for (element, bounds) in [
+            (Element::Address, self.address_anchor_frame),
+            (Element::AppMenu, self.menu_anchors_frame.app_menu),
+            (Element::SecurityChip, self.menu_anchors_frame.security_chip),
+            (Element::Workspace, self.menu_anchors_frame.workspace),
+            (Element::Create, self.menu_anchors_frame.create),
+        ] {
+            self.host_anchors.add(element, bounds);
         }
 
         // (b) Floating single-sidebar client band fallback (`shell_view.cpp:3174-3189, 4174`).
@@ -573,11 +644,36 @@ impl CaptionControlsCollector {
             }
             if let Some(new_tab) = self.top_chrome_new_tab {
                 push_offset(&mut self.assembled, new_tab, dx, dy);
+                self.host_anchors
+                    .add(Element::NewTab, Some(new_tab.offset(dx, dy)));
             }
         }
 
         for row in top_control_rows(layout) {
             keep_client(&mut self.assembled, row);
+        }
+
+        // (e) The joined toolbar's window buttons, after the fallback rows they
+        //     lie in (`shell_view.cpp:4207-4214`).
+        self.window_buttons_frame = WindowButtonTargets::default();
+        if layout.joined_captions
+            && layout.toolbar_visible
+            && let Some(origin) = self.toolbar_origin
+        {
+            let dx = layout.toolbar.x - f32::from(origin.x);
+            let dy = layout.toolbar.y - f32::from(origin.y);
+            self.window_buttons_frame = window_button_targets(
+                self.window_buttons_raw.map(|button| button.offset(dx, dy)),
+                client,
+                layout.toolbar,
+                scale,
+            );
+            self.assembled.extend(
+                self.window_buttons_frame
+                    .as_flattened()
+                    .iter()
+                    .filter(|target| !target.is_empty()),
+            );
         }
 
         // (f) Snap outward to device pixels (`shell_view.cpp:4217-4225`).
@@ -700,6 +796,21 @@ pub(crate) fn toolbar_control_probe(
     .into_any_element()
 }
 
+/// Zero-paint prepaint probe recording one of the joined toolbar's window
+/// buttons.
+pub(crate) fn window_button_probe(
+    collector: Rc<RefCell<CaptionControlsCollector>>,
+    index: usize,
+) -> AnyElement {
+    canvas(
+        move |bounds, _, _| collector.borrow_mut().set_window_button(index, bounds),
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
 /// Zero-paint prepaint probe recording the top-chrome new-tab button's bounds.
 pub(crate) fn top_chrome_new_tab_probe(
     collector: Rc<RefCell<CaptionControlsCollector>>,
@@ -787,7 +898,7 @@ fn push_offset(out: &mut Vec<Rect>, rect: Rect, dx: f32, dy: f32) {
     }
 }
 
-fn gpui_bounds_to_rect(bounds: Bounds<Pixels>) -> Rect {
+pub(super) fn gpui_bounds_to_rect(bounds: Bounds<Pixels>) -> Rect {
     Rect {
         x: f32::from(bounds.origin.x),
         y: f32::from(bounds.origin.y),

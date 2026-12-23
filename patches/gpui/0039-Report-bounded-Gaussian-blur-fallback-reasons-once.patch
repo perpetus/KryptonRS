@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 18:51:27 +0530
+Subject: [PATCH 39/59] Report bounded Gaussian blur fallback reasons once
+
+---
+ crates/gpui/src/fast/rounded_clip.rs        |  5 ++
+ crates/gpui_renderer_d3d11/src/fast/blur.rs | 57 ++++++++++++++++-----
+ 2 files changed, 50 insertions(+), 12 deletions(-)
+
+diff --git a/crates/gpui/src/fast/rounded_clip.rs b/crates/gpui/src/fast/rounded_clip.rs
+index c48f0505..62582341 100644
+--- a/crates/gpui/src/fast/rounded_clip.rs
++++ b/crates/gpui/src/fast/rounded_clip.rs
+@@ -154,6 +154,11 @@ pub(crate) fn blur(
+         .visual_bounds(bounds.dilate(sigma * 3.0))
+         .intersect(&clip);
+     if visible.is_empty() {
++        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++        use std::sync::atomic::Ordering::Relaxed;
++        if !LOGGED.load(Relaxed) && !LOGGED.swap(true, Relaxed) {
++            log::info!("gpu: Gaussian blur skipped: group outside the content mask");
++        }
+         return paint(window);
+     }
+     let sigma = f32::from(sigma) * scale * window.visual_scale.map_or(1.0, |scale| scale.factor);
+diff --git a/crates/gpui_renderer_d3d11/src/fast/blur.rs b/crates/gpui_renderer_d3d11/src/fast/blur.rs
+index 567c1e64..18a516ba 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/blur.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/blur.rs
+@@ -2,7 +2,13 @@
+ //! window target or a backdrop. Each renderer reuses one pair of scratch
+ //! textures across sequential groups and releases them after the last group.
+ 
+-use std::{slice, sync::Once};
++use std::{
++    slice,
++    sync::{
++        Once,
++        atomic::{AtomicBool, Ordering},
++    },
++};
+ 
+ use anyhow::{Context as _, Result, ensure};
+ use gpui::{Bounds, LayerFrame, ScaledPixels, Scene};
+@@ -86,6 +92,13 @@ impl Blur {
+             ]
+         });
+         let size = [size[0].next_multiple_of(32), size[1].next_multiple_of(16)];
++        // Reuse tall and wide groups independently when their combined
++        // reservation exceeds the scratch texture budget.
++        let size = if size[0] * size[1] <= MAX_PIXELS {
++            size
++        } else {
++            requested
++        };
+         let scratch = Scratch {
+             size,
+             source: Texture::new(device, size)?,
+@@ -361,24 +374,37 @@ pub(crate) fn draw_group(
+     sprite: &gpui::PolychromeSprite,
+     parent_mask: Option<&ID3D11ShaderResourceView>,
+ ) -> bool {
+-    if group.generation == 0
+-        || frame.blur.busy
+-        || (frame.blur.failed && frame.blur.device.as_ref() == Some(target.device))
+-    {
++    if group.generation == 0 {
+         return false;
+     }
++    if frame.blur.busy {
++        static LOGGED: AtomicBool = AtomicBool::new(false);
++        return dropped(&LOGGED, "a parent blur already owns the scratch pass");
++    }
++    if frame.blur.failed && frame.blur.device.as_ref() == Some(target.device) {
++        static LOGGED: AtomicBool = AtomicBool::new(false);
++        return dropped(&LOGGED, "an earlier pass failed on this device");
++    }
+     let sigma = f32::from_bits(group.generation as u32);
+-    let Some(region) = Region::new(sprite.bounds).filter(|_| (0.05..=MAX_SIGMA).contains(&sigma))
+-    else {
+-        return false;
++    if !(0.05..=MAX_SIGMA).contains(&sigma) {
++        static LOGGED: AtomicBool = AtomicBool::new(false);
++        return dropped(&LOGGED, "sigma is outside the supported device-pixel range");
++    }
++    let Some(region) = Region::new(sprite.bounds) else {
++        static LOGGED: AtomicBool = AtomicBool::new(false);
++        return dropped(
++            &LOGGED,
++            "the effect region is empty or exceeds the scratch budget",
++        );
+     };
+     let Some(child) = group.content.scene() else {
+-        return false;
++        static LOGGED: AtomicBool = AtomicBool::new(false);
++        return dropped(&LOGGED, "the blur group contains no scene");
+     };
+-    // ClearType blends different alpha in each color channel and cannot be
+-    // represented by premultiplied RGBA on a transparent effect surface.
++    // ClearType cannot be represented in premultiplied RGBA here.
+     if !child.subpixel_sprites.is_empty() {
+-        return false;
++        static LOGGED: AtomicBool = AtomicBool::new(false);
++        return dropped(&LOGGED, "the blur group contains ClearType glyphs");
+     }
+     let resources = frame.blur.resources(target.device, region);
+     let result = resources.and_then(|(pipeline, scratch)| {
+@@ -415,6 +441,13 @@ pub(crate) fn draw_group(
+     }
+ }
+ 
++fn dropped(logged: &AtomicBool, reason: &str) -> bool {
++    if !logged.load(Ordering::Relaxed) && !logged.swap(true, Ordering::Relaxed) {
++        log::info!("gpu: Gaussian blur skipped: {reason}");
++    }
++    false
++}
++
+ fn draw(
+     target: &Target<'_>,
+     pipelines: &mut DirectXRenderPipelines,

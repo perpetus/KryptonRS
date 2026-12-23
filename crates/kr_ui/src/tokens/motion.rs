@@ -3,6 +3,34 @@
 
 use std::time::{Duration, Instant};
 
+/// Timing and geometry of suggestion row replacement.
+pub mod suggestion_replace {
+    use std::{f32::consts::TAU, time::Duration};
+
+    use gpui::SpringConfig;
+
+    /// One row's rise and fade.
+    pub const ENTER: Duration = Duration::from_millis(220);
+    /// Separation between new rows in reading order.
+    pub const STAGGER: Duration = Duration::from_millis(18);
+    /// Initial vertical offset in DIPs.
+    pub const RISE: f32 = 12.0;
+    /// Initial Gaussian standard deviation in DIPs.
+    pub const BLUR: f32 = 10.0;
+    /// Disable blur below this threshold.
+    pub const BLUR_MIN: f32 = 0.05;
+    /// Spring rest tolerance in DIPs.
+    pub const REST: f32 = 0.5;
+    /// Maximum elapsed time applied on a delayed frame.
+    pub const MAX_STEP: Duration = Duration::from_millis(64);
+    const OMEGA: f32 = TAU / 0.22;
+    /// 0.22 s period, 0.04 bounce and unit mass.
+    pub const HEIGHT: SpringConfig = SpringConfig::new(OMEGA * OMEGA, 1.92 * OMEGA, 1.0);
+}
+
+/// Command launcher spring and pending suggestion timings.
+pub mod launcher;
+
 /// Core motion durations from `motion` in `design/tokens.json`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionTokens {
@@ -35,6 +63,14 @@ pub const BOOKMARK_PULSE_MS: f32 = 180.0;
 pub const ANCHORED_POPUP_SCALE: f32 = 0.97;
 /// Starting translation along the resolved popup placement axis.
 pub const ANCHORED_POPUP_OFFSET: gpui::Pixels = gpui::px(4.0);
+/// Exit duration for custom-material arrow panels.
+pub const ARROW_PANEL_EXIT_MS: f32 = 110.0;
+/// Entry duration of a custom-material arrow panel.
+pub const ARROW_PANEL_ENTER_MS: f32 = 140.0;
+/// Scale of the final arrow-panel frame.
+pub const ARROW_PANEL_EXIT_SCALE: f32 = 0.6;
+/// Physical layout offset of the final frame, before DPI adjustment.
+pub const ARROW_PANEL_EXIT_TRAVEL: gpui::Pixels = gpui::px(4.0);
 
 /// Shared popup entrance clock and geometry for the card and its backdrop.
 #[derive(Clone, Copy)]
@@ -47,6 +83,41 @@ pub struct PopupEntranceMotion {
     pub pivot: gpui::Point<gpui::Pixels>,
     /// Starting translation towards the anchor.
     pub from_offset: gpui::Point<gpui::Pixels>,
+    /// Initial uniform scale.
+    pub from_scale: f32,
+    /// Curve shared by the material and its foreground.
+    pub curve: PopupEntranceCurve,
+}
+
+/// Progress curve shared by popup content and native composition targets.
+#[derive(Clone, Copy)]
+pub enum PopupEntranceCurve {
+    /// Standard anchored-popup easing.
+    Bezier(CubicBezier),
+    /// Analytical step response sampled over its natural settle duration.
+    Spring(gpui::SpringConfig, Duration),
+}
+
+impl PopupEntranceCurve {
+    /// Returns normalized progress, including spring overshoot before settling.
+    #[must_use]
+    pub fn evaluate(self, phase: f32) -> f32 {
+        if phase >= 1.0 {
+            return 1.0;
+        }
+        match self {
+            Self::Bezier(curve) => curve.evaluate(phase),
+            Self::Spring(config, natural_duration) => {
+                config
+                    .step(
+                        gpui::SpringState::default(),
+                        1.0,
+                        natural_duration.as_secs_f32() * phase,
+                    )
+                    .position
+            }
+        }
+    }
 }
 
 /// Sidebar neighbour transforms during pointer tracking.
@@ -272,6 +343,8 @@ pub mod curves {
     use super::{CubicBezier, SpringParams, SpringSample};
 
     pub const ICON_PACK_SWAP: CubicBezier = CubicBezier::new(0.1, 0.9, 0.2, 1.0);
+    /// WinUI's easing for implicit property transitions.
+    pub const WINUI_TRANSITION: CubicBezier = CubicBezier::new(0.8, 0.0, 0.2, 1.0);
     pub const ESSENTIALS_REFLOW: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
     pub const SWITCHER_SELECTION: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
     pub const SIDEBAR_DRAG_SETTLE: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
@@ -281,6 +354,8 @@ pub mod curves {
     pub const ESSENTIAL_REFLOW: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
     pub const SIDEBAR_DRAG_SHIFT: CubicBezier = CubicBezier::new(0.42, 0.0, 0.58, 1.0);
     pub const TAB_DRAG_SHIFT: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
+    /// Emphasized easing of a closing arrow panel.
+    pub const ARROW_PANEL_EXIT: CubicBezier = CubicBezier::new(0.2, 0.0, 0.0, 1.0);
     pub const COMPACT_EASING: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
     pub const COMPACT_TOP_SLIDE: CubicBezier = CubicBezier::new(0.2, 0.0, 0.0, 1.0);
     pub const COMPACT_TOOLBAR: CubicBezier = CubicBezier::new(0.42, 0.0, 0.58, 1.0);

@@ -107,6 +107,9 @@ impl Store {
     /// Removes a browser-published search engine.
     pub fn remove_search_engine(&mut self, id: SearchEngineId) -> Result<Changes> {
         self.browser_services.remove_search_engine(id)?;
+        if self.onboarding.draft.engine == Some(id) {
+            self.onboarding.draft.engine = None;
+        }
         if self.browser_settings.pending_engine == Some(id) {
             self.browser_settings.pending_engine = None;
         }
@@ -116,6 +119,9 @@ impl Store {
     /// Updates authoritative default-browser status flags.
     pub fn set_default_browser(&mut self, flags: Flags<DefaultBrowserFlag>) -> Result<Changes> {
         self.browser_services.set_default_browser(flags)?;
+        if !flags.has(DefaultBrowserFlag::Pending) {
+            self.onboarding.default_requested = false;
+        }
         Ok(Changes::from(Dirty::Settings) | Dirty::Onboarding.into())
     }
 
@@ -240,19 +246,10 @@ impl Store {
             ));
         }
         let previous = self.settings.open.then_some(self.settings.section);
-        let mut changes = self.dismiss_switcher() | self.dismiss_preview() | self.close_address();
-        if self.boost.open {
-            self.boost.close();
-            changes |= Dirty::WorkspaceEditor.into();
-        }
-        if self.themes.close() {
-            changes |= Dirty::ThemeEditor.into();
-        }
-        if self.workspace_editor.open {
-            let layout_changed = self.workspace_editor.close();
-            changes |= Dirty::WorkspaceEditor.into();
-            changes |= change(Dirty::Layout, layout_changed);
-        }
+        let mut changes = self.dismiss_switcher()
+            | self.dismiss_preview()
+            | self.close_address()
+            | self.close_editors(super::appearance_editors::AppearanceDismissalSource::Settings);
         self.settings
             .open(section, appearance_editable, layout_editable);
         changes |= Dirty::Settings.into();
@@ -462,6 +459,11 @@ impl Store {
                 SettingsSection::General,
                 4u32,
                 BrowserSettingValue::ArchiveInactiveTabs(raw_value),
+            ),
+            BrowserSetting::InboxPreviews => (
+                SettingsSection::Appearance,
+                1u32,
+                BrowserSettingValue::InboxPreviews(raw_value != 0),
             ),
         };
         if !self.settings.open || self.settings.section != required_section || raw_value > max_value

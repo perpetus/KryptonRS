@@ -27,10 +27,11 @@ pub enum SplitChooserMode {
 }
 
 /// Current split controls. The selected pane IDs fit in one inline array.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SplitChooserState {
     pub layout: SplitLayout,
     pub mode: SplitChooserMode,
+    pub serial: u64,
     selected: [Option<TabId>; MAX_SPLIT_MEMBERS],
 }
 
@@ -70,6 +71,7 @@ struct MultiPageData {
 pub struct MultiPageState {
     data: Option<Box<MultiPageData>>,
     chooser: Option<SplitChooserState>,
+    chooser_serial: u64,
 }
 
 impl MultiPageState {
@@ -132,9 +134,11 @@ impl MultiPageState {
             ([Some(active), None, None, None], SplitLayout::Columns),
             |group| (pack_selection(group.tabs()), group.layout),
         );
+        self.chooser_serial = self.chooser_serial.wrapping_add(1);
         self.chooser = Some(SplitChooserState {
             layout,
             mode: SplitChooserMode::Selection,
+            serial: self.chooser_serial,
             selected: selection,
         });
         Ok(())
@@ -201,15 +205,23 @@ impl MultiPageState {
                 "Invalid split menu anchor",
             ));
         }
+        let (layout, group_id, revision, selected) = (
+            group.layout,
+            group.id,
+            group.revision,
+            pack_selection(group.tabs()),
+        );
+        self.chooser_serial = self.chooser_serial.wrapping_add(1);
         self.chooser = Some(SplitChooserState {
-            layout: group.layout,
+            layout,
             mode: SplitChooserMode::Layout {
                 target: tab,
                 anchor,
-                group: group.id,
-                revision: group.revision,
+                group: group_id,
+                revision,
             },
-            selected: pack_selection(group.tabs()),
+            serial: self.chooser_serial,
+            selected,
         });
         Ok(())
     }

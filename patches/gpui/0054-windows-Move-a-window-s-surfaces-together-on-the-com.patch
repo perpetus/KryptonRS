@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:03:58 +0530
+Subject: [PATCH 54/59] windows: Move a window's surfaces together on the
+ compositor
+
+A sliding panel or an opening popup moves everything its window shows, but
+a motion could only play on one surface, so such windows redrew their scene
+on every frame. Play keyframes on the visual that holds all of them. A
+motion that interrupts another continues from where the compositor has it.
+---
+ crates/gpui/src/fast/composition.rs           | 28 +++++++++++++
+ crates/gpui/src/fast/keyframe_motion.rs       |  9 ++++
+ .../src/fast/keyframe_motion.rs               | 15 ++++++-
+ .../src/fast/system_composition.rs            | 42 ++++++++++++++++++-
+ 4 files changed, 91 insertions(+), 3 deletions(-)
+
+diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
+index 3ef9d667..e6984a71 100644
+--- a/crates/gpui/src/fast/composition.rs
++++ b/crates/gpui/src/fast/composition.rs
+@@ -994,6 +994,34 @@ impl WindowComposition<'_> {
+         Ok(())
+     }
+ 
++    /// Plays keyframes on all of the window's surfaces together, without
++    /// invalidating the GPUI scene. They stay where the last key leaves them
++    /// until the next window motion or [`Self::stop_window_motion`].
++    ///
++    /// With `interrupts`, a motion that is still running is taken over from
++    /// wherever the compositor has it, and the first key only counts if there is
++    /// none. Pointer geometry is unchanged.
++    pub fn play_window_motion(
++        &self,
++        motion: crate::CompositorMotion<'_>,
++        interrupts: bool,
++    ) -> Result<()> {
++        self.platform_window.apply_compositor_motion(
++            self.base_surface(),
++            crate::PlatformMotion::PlayWindow { motion, interrupts },
++        )?;
++        self.record_system_visual_update();
++        Ok(())
++    }
++
++    /// Stops a window motion and puts the window's surfaces back in place.
++    pub fn stop_window_motion(&self) -> Result<()> {
++        self.platform_window
++            .apply_compositor_motion(self.base_surface(), crate::PlatformMotion::StopWindow)?;
++        self.record_system_visual_update();
++        Ok(())
++    }
++
+     /// Applies one opacity animation after all the retained surfaces are composited.
+     pub fn fade_window_group(&self, from: f32, to: f32, duration: std::time::Duration) -> Result<()> {
+         self.platform_window.apply_compositor_motion(
+diff --git a/crates/gpui/src/fast/keyframe_motion.rs b/crates/gpui/src/fast/keyframe_motion.rs
+index a41d9c52..d5afba76 100644
+--- a/crates/gpui/src/fast/keyframe_motion.rs
++++ b/crates/gpui/src/fast/keyframe_motion.rs
+@@ -67,6 +67,15 @@ pub enum PlatformMotion<'a> {
+     },
+     /// Clears any grouped opacity animation on the window.
+     ResetWindowFade,
++    /// Installs an animation that carries every surface of the window together.
++    PlayWindow {
++        /// Keyframes submitted on the UI thread.
++        motion: CompositorMotion<'a>,
++        /// Continues from where a running window motion is, without its first key.
++        interrupts: bool,
++    },
++    /// Stops a window motion and puts the surfaces back in place.
++    StopWindow,
+     /// Stops active animations and restores the surface transform.
+     Stop,
+ }
+diff --git a/crates/gpui_renderer_d3d11/src/fast/keyframe_motion.rs b/crates/gpui_renderer_d3d11/src/fast/keyframe_motion.rs
+index 8aa40469..ea0ce69a 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/keyframe_motion.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/keyframe_motion.rs
+@@ -26,6 +26,19 @@ impl KeyframeMotion {
+         scale: f32,
+         motion: CompositorMotion<'_>,
+         complete: Box<dyn FnOnce() + Send>,
++    ) -> Result<Self> {
++        Self::start_from(compositor, visual, scale, motion, false, complete)
++    }
++
++    /// With `current`, starts from the visual's animated values. The compositor
++    /// does that for an animation that has no key at time zero.
++    pub(super) fn start_from(
++        compositor: &Compositor,
++        visual: &ContainerVisual,
++        scale: f32,
++        motion: CompositorMotion<'_>,
++        current: bool,
++        complete: Box<dyn FnOnce() + Send>,
+     ) -> Result<Self> {
+         anyhow::ensure!(
+             motion.keys.len() >= 2,
+@@ -41,7 +54,7 @@ impl KeyframeMotion {
+         sizing.SetDuration(duration)?;
+         opacity.SetDuration(duration)?;
+         rotation.SetDuration(duration)?;
+-        for key in motion.keys {
++        for key in &motion.keys[usize::from(current)..] {
+             offset.InsertKeyFrameWithEasingFunction(
+                 key.time,
+                 Vector3::new(
+diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+index db4ebb4a..c384ea37 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+@@ -3,7 +3,7 @@
+ use std::time::Duration;
+ 
+ use anyhow::{Context as _, Result};
+-use gpui::{CompositionSurfaceId, PlatformCompositionSurface};
++use gpui::{CompositionSurfaceId, CompositorMotion, PlatformCompositionSurface};
+ use gpui_util::collections::FxHashMap;
+ use windows::{
+     Foundation::TimeSpan,
+@@ -33,6 +33,8 @@ pub(crate) struct SystemComposition {
+     target: DesktopWindowTarget,
+     root: ContainerVisual,
+     opacity_group: Option<ContainerVisual>,
++    /// The last motion of `root`, which leaves it where that motion ended.
++    window_motion: Option<KeyframeMotion>,
+     base: Layer,
+     layers: FxHashMap<CompositionSurfaceId, Layer>,
+     compositor: Compositor,
+@@ -87,6 +89,7 @@ impl SystemComposition {
+             target,
+             root,
+             opacity_group: None,
++            window_motion: None,
+             base,
+             layers: FxHashMap::default(),
+             compositor,
+@@ -152,6 +155,34 @@ impl SystemComposition {
+         Ok(())
+     }
+ 
++    fn play_window(
++        &mut self,
++        scale: f32,
++        motion: CompositorMotion<'_>,
++        interrupts: bool,
++    ) -> Result<()> {
++        let current = self.window_motion.take().is_some() && interrupts;
++        if !current {
++            reset_motion(&self.root)?;
++        }
++        self.window_motion = Some(KeyframeMotion::start_from(
++            &self.compositor,
++            &self.root,
++            scale,
++            motion,
++            current,
++            Box::new(|| {}),
++        )?);
++        Ok(())
++    }
++
++    fn stop_window(&mut self) -> Result<()> {
++        if self.window_motion.take().is_some() {
++            reset_motion(&self.root)?;
++        }
++        Ok(())
++    }
++
+     pub(crate) fn set_base_swap_chain(&self, swap_chain: &IDXGISwapChain1) -> Result<()> {
+         self.base.set_swap_chain(&self.compositor, swap_chain)?;
+         self.size_to_swap_chain(swap_chain)
+@@ -228,6 +259,10 @@ impl SystemComposition {
+                 return self.fade_window(from, to, duration);
+             }
+             PlatformMotion::ResetWindowFade => return self.reset_window_fade(),
++            PlatformMotion::PlayWindow { motion, interrupts } => {
++                return self.play_window(scale, motion, interrupts);
++            }
++            PlatformMotion::StopWindow => return self.stop_window(),
+             PlatformMotion::Play { .. } | PlatformMotion::SetOffset(_) | PlatformMotion::Stop => {}
+         }
+         let layer = if id == base {
+@@ -258,7 +293,10 @@ impl SystemComposition {
+                 ))?;
+             }
+             PlatformMotion::Stop => {}
+-            PlatformMotion::FadeWindow { .. } | PlatformMotion::ResetWindowFade => unreachable!(),
++            PlatformMotion::FadeWindow { .. }
++            | PlatformMotion::ResetWindowFade
++            | PlatformMotion::PlayWindow { .. }
++            | PlatformMotion::StopWindow => unreachable!(),
+         }
+         Ok(())
+     }

@@ -8,7 +8,7 @@ impl BoostEditorState {
             && self.draft.id == value.id
             && self.draft.tab == value.tab
             && self.draft.revision == value.revision;
-        value.serial = self.draft.serial.wrapping_add(u32::from(!resume));
+        value.serial = self.draft.serial.wrapping_add(u32::from(!resume)).max(1);
         *self = Self {
             open: true,
             picking: false,

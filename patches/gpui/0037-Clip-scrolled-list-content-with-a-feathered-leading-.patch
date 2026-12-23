@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 18:24:41 +0530
+Subject: [PATCH 37/59] Clip scrolled list content with a feathered leading
+ edge
+
+---
+ crates/gpui/src/elements/list.rs              | 39 ++++++++++++++-----
+ crates/gpui/src/fast/rounded_clip.rs          | 26 +++++++++++++
+ .../src/fast/rounded_clip_shader.rs           |  3 +-
+ .../src/fast/rounded_clip_shader_build.rs     |  3 +-
+ .../src/fast/rounded_clip.rs                  |  6 ++-
+ 5 files changed, 64 insertions(+), 13 deletions(-)
+
+diff --git a/crates/gpui/src/elements/list.rs b/crates/gpui/src/elements/list.rs
+index 3f1ecdb7..34b93a24 100644
+--- a/crates/gpui/src/elements/list.rs
++++ b/crates/gpui/src/elements/list.rs
+@@ -30,6 +30,7 @@ pub fn list(
+         render_item: crate::fast::layers::lists::spanned_render_item(render_item),
+         style: StyleRefinement::default(),
+         sizing_behavior: ListSizingBehavior::default(),
++        top_scroll_fade: Pixels::ZERO,
+     }
+ }
+ 
+@@ -39,9 +40,19 @@ pub struct List {
+     render_item: Box<RenderItemFn>,
+     style: StyleRefinement,
+     sizing_behavior: ListSizingBehavior,
++    top_scroll_fade: Pixels,
+ }
+ 
+ impl List {
++    /// Feather the top edge over the distance scrolled, up to this height.
++    ///
++    /// The feather is a paint-only alpha ramp. It uses the viewport's existing
++    /// clip geometry, leaves hit testing unchanged, and adds no fade at scroll zero.
++    pub fn fade_scrolled(mut self, height: Pixels) -> Self {
++        self.top_scroll_fade = height.max(Pixels::ZERO);
++        self
++    }
++
+     /// Set the sizing behavior for the list.
+     pub fn with_sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self {
+         self.sizing_behavior = behavior;
+@@ -1798,17 +1809,25 @@ impl Element for List {
+             }
+         });
+ 
++        let fade = if self.top_scroll_fade > Pixels::ZERO {
++            (-self.state.scroll_px_offset_for_scrollbar().y)
++                .clamp(Pixels::ZERO, self.top_scroll_fade.min(bounds.size.height))
++        } else {
++            Pixels::ZERO
++        };
+         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+-            crate::fast::layers::lists::begin_paint_list(window, cx, &self.state);
+-            for item in &mut prepaint.layout.item_layouts {
+-                crate::fast::layers::lists::paint_row(
+-                    window,
+-                    cx,
+-                    Some(item.index),
+-                    |window, cx| item.element.paint(window, cx),
+-                );
+-            }
+-            crate::fast::layers::lists::end_paint_list(window, cx, &self.state);
++            crate::fast::rounded_clip::feather_top(bounds, fade, window, |window| {
++                crate::fast::layers::lists::begin_paint_list(window, cx, &self.state);
++                for item in &mut prepaint.layout.item_layouts {
++                    crate::fast::layers::lists::paint_row(
++                        window,
++                        cx,
++                        Some(item.index),
++                        |window, cx| item.element.paint(window, cx),
++                    );
++                }
++                crate::fast::layers::lists::end_paint_list(window, cx, &self.state);
++            });
+         });
+     }
+ }
+diff --git a/crates/gpui/src/fast/rounded_clip.rs b/crates/gpui/src/fast/rounded_clip.rs
+index 8af35f35..c48f0505 100644
+--- a/crates/gpui/src/fast/rounded_clip.rs
++++ b/crates/gpui/src/fast/rounded_clip.rs
+@@ -171,6 +171,32 @@ pub(crate) fn blur(
+     record(&mut window.next_frame.scene, ClipOperation::End);
+ }
+ 
++pub(crate) fn feather_top(
++    bounds: Bounds<Pixels>,
++    height: Pixels,
++    window: &mut Window,
++    paint: impl FnOnce(&mut Window),
++) {
++    if height <= Pixels::ZERO || bounds.is_empty() {
++        return paint(window);
++    }
++    let scale = window.scale_factor();
++    let shape = Shape {
++        bounds: bounds.scale(scale),
++        radii: Corners {
++            // A negative vertical extent encodes a feather. Blur uses the
++            // separate horizontal marker; neither changes the packed shape.
++            top_left: size(ScaledPixels(0.0), ScaledPixels(-f32::from(height) * scale)),
++            ..Corners::default()
++        },
++    };
++    record(&mut window.next_frame.scene, ClipOperation::Begin(shape));
++    let subpixel = std::mem::replace(&mut window.can_use_subpixel_rendering, false);
++    paint(window);
++    window.can_use_subpixel_rendering = subpixel;
++    record(&mut window.next_frame.scene, ClipOperation::End);
++}
++
+ /// Hitboxes use rectangular bounds. A native view under a rounded clip only
+ /// receives a pointer where its opening was painted, including ancestor clips.
+ pub(crate) fn hit_native_view(
+diff --git a/crates/gpui_platform_apple/src/fast/rounded_clip_shader.rs b/crates/gpui_platform_apple/src/fast/rounded_clip_shader.rs
+index 7251d4da..d8ac6ee4 100644
+--- a/crates/gpui_platform_apple/src/fast/rounded_clip_shader.rs
++++ b/crates/gpui_platform_apple/src/fast/rounded_clip_shader.rs
+@@ -60,7 +60,8 @@ float fast_rounded_clip_coverage(float2 position, constant FastRoundedClip &shap
+       distance = max(distance, (length_q - 1) / max(gradient, 0.000001f));
+     }
+   }
+-  return clamp(0.5f - distance, 0.0f, 1.0f);
++  float coverage = clamp(0.5f - distance, 0.0f, 1.0f);
++  return shape.vertical.x < 0 ? min(coverage, smoothstep(0.0f, -shape.vertical.x, local.y)) : coverage;
+ }
+ float4 fast_rounded_clip_color(float4 color, float2 position, constant FastRoundedClip *shapes, uint count, bool premultiplied) {
+   float coverage = 1;
+diff --git a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
+index 24572409..6c65239f 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
+@@ -116,7 +116,8 @@ float fast_rounded_clip_coverage(float2 position, FastRoundedClip shape) {{
+       distance = max(distance, (length_q - 1) / max(gradient, 0.000001f));
+     }}
+   }}
+-  return clamp(0.5f - distance, 0.0f, 1.0f);
++  float coverage = clamp(0.5f - distance, 0.0f, 1.0f);
++  return shape.vertical.x < 0 ? min(coverage, smoothstep(0.0f, -shape.vertical.x, local.y)) : coverage;
+ }}
+ Texture2D<float4> fast_clip_shapes : register(t15);
+ cbuffer FastClipParams : register(b2) {{ uint fast_clip_enabled; uint3 fast_clip_pad; }};
+diff --git a/crates/gpui_renderer_wgpu/src/fast/rounded_clip.rs b/crates/gpui_renderer_wgpu/src/fast/rounded_clip.rs
+index d8d9eb5f..95fef962 100644
+--- a/crates/gpui_renderer_wgpu/src/fast/rounded_clip.rs
++++ b/crates/gpui_renderer_wgpu/src/fast/rounded_clip.rs
+@@ -510,7 +510,11 @@ fn fast_clip_shape(position: vec2<f32>, index: u32) -> f32 {
+             distance = max(distance, (length_q - 1.0) / max(gradient, 0.000001));
+         }
+     }
+-    return clamp(0.5 - distance, 0.0, 1.0);
++    let coverage = clamp(0.5 - distance, 0.0, 1.0);
++    if (vertical.x < 0.0) {
++        return min(coverage, smoothstep(0.0, -vertical.x, local.y));
++    }
++    return coverage;
+ }
+ fn fast_clip_coverage(position: vec2<f32>) -> f32 {
+     var coverage = 1.0;

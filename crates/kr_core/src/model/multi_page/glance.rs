@@ -41,6 +41,28 @@ impl GlanceState {
         }
     }
 
+    /// Accepts a browser's active or closing phase without replaying local edits.
+    pub fn from_active_phase(phase: GlancePhase) -> Result<Self, MultiPageError> {
+        let identity = match phase {
+            GlancePhase::Open(identity) => identity,
+            GlancePhase::Closing {
+                identity,
+                departure,
+            } if departure != Some(identity.child) => identity,
+            GlancePhase::Closed | GlancePhase::Closing { .. } => {
+                return Err(MultiPageError::InvalidTransition);
+            }
+        };
+        if identity.generation == 0 || identity.parent == identity.child {
+            return Err(MultiPageError::InvalidTransition);
+        }
+        Ok(Self {
+            phase,
+            generation: identity.generation,
+            ..Self::default()
+        })
+    }
+
     /// Whether the glance is active or waiting for an unload response.
     #[must_use]
     pub const fn phase(self) -> GlancePhase {

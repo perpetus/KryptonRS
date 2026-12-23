@@ -38,6 +38,8 @@ use kr_abi_types::{
     KrResult_KR_ERR_VERSION, KrResult_KR_OK, KrShellUI,
 };
 #[cfg(feature = "embed-shell")]
+use kr_core::model::window::{WindowFlag, WindowState};
+#[cfg(feature = "embed-shell")]
 use kr_core::state::store::Changes;
 use kr_core::{
     model::window::Theme,
@@ -92,7 +94,7 @@ use crate::{
     native_input::{InputState, SurfaceKind, SurfaceRegistration},
 };
 #[cfg(feature = "embed-shell")]
-use kr_shell::{Browser, ShellHost, ShellSession, create_session};
+use kr_shell::{Browser, ShellHost, ShellSession, create_session_with_theme};
 
 #[cfg(not(feature = "embed-shell"))]
 const CHROME_WIDTH: i32 = 224;
@@ -160,7 +162,7 @@ pub(super) struct Shell {
     #[cfg(feature = "embed-shell")]
     observer: RefCell<Option<Subscription>>,
     #[cfg(feature = "embed-shell")]
-    menu_observer: RefCell<Option<Subscription>>,
+    popup_observers: RefCell<Option<[Subscription; 2]>>,
     #[cfg(feature = "embed-shell")]
     alive: Rc<Cell<bool>>,
     #[cfg(feature = "embed-shell")]
@@ -216,17 +218,19 @@ impl Shell {
                 Rc::clone(&snapshot),
                 Rc::clone(&alive),
             ));
-            let (session, surfaces, titlebar, observer, menu_observer) =
+            let (session, surfaces, titlebar, observer, popup_observers) =
                 reentrancy::with_app_update(&app, |cx| -> std::io::Result<_> {
                     crate::popup_backdrop::install(theme.dark, cx);
                     let shell_host = Rc::clone(&embed_host) as Rc<dyn ShellHost>;
-                    let session = create_session(session_browser, shell_host, cx);
+                    let session =
+                        create_session_with_theme(session_browser, shell_host, Some(theme), cx);
+                    embed_host.bind_theme_owner(session.entity_id());
                     let titlebar = NativeTitleBar::open(id, frame, cx);
                     let initial_titlebar = titlebar.metrics();
                     let init_snap = Rc::clone(&snapshot);
                     session.update(cx, |s, cx| {
                         s.update_store(cx, |store| {
-                            let mut changes = store.set_theme(theme);
+                            let mut changes = Changes::EMPTY;
                             if initial_titlebar.enabled {
                                 changes |= store.set_native_titlebar(initial_titlebar);
                             }
@@ -258,17 +262,22 @@ impl Shell {
                         &snapshot,
                         &alive,
                         &stats,
-                        cx,
                     )?;
                     embed_host.attach_surfaces(Rc::clone(&surfaces));
                     let obs_snap = Rc::clone(&snapshot);
                     let obs_surfaces = Rc::clone(&surfaces);
+                    let library_shown = Cell::new(false);
                     let observer = cx.observe(&session, move |session, cx| {
-                        {
+                        let shows_library = {
                             let guard = session.read(cx);
-                            obs_snap.borrow_mut().sync_session(guard);
-                        }
+                            let mut snap = obs_snap.borrow_mut();
+                            snap.sync_session(guard);
+                            snap.library_shown
+                        };
                         with_live(id, |live| {
+                            if library_shown.replace(shows_library) && !shows_library {
+                                live.library_closed(cx);
+                            }
                             live.sync_titlebar(cx);
                             let placement = SurfacePlacement::from_snapshot(&obs_snap.borrow());
                             obs_surfaces.place(placement, Some(cx));
@@ -296,7 +305,19 @@ impl Shell {
                             }
                         });
                     });
-                    Ok((session, surfaces, titlebar, observer, menu_observer))
+                    let inbox_signal = session.read(cx).inbox_signal();
+                    let inbox_open = Cell::new(false);
+                    let inbox_observer = cx.observe(&inbox_signal, move |_, cx| {
+                        with_live(id, |live| {
+                            let open = live.session.read(cx).store().inbox().open().is_some();
+                            // An open panel holds a compact reveal, so check it again after.
+                            if inbox_open.replace(open) != open {
+                                live.input.state().queue_hover_refresh();
+                            }
+                        });
+                    });
+                    let popup_observers = [menu_observer, inbox_observer];
+                    Ok((session, surfaces, titlebar, observer, popup_observers))
                 })
                 .ok_or_else(|| std::io::Error::other("re-entrant shell creation"))??;
             browser.attach_session(session.downgrade());
@@ -314,7 +335,7 @@ impl Shell {
                 reveals: RevealController::default(),
                 embed_host,
                 observer: RefCell::new(Some(observer)),
-                menu_observer: RefCell::new(Some(menu_observer)),
+                popup_observers: RefCell::new(Some(popup_observers)),
                 alive,
                 stats,
                 id,
@@ -469,6 +490,22 @@ impl Shell {
     }
 
     #[cfg(feature = "embed-shell")]
+    pub(super) fn publish_window_state(&self, state: WindowState) {
+        let input = Rc::clone(self.input.state());
+        self.snapshot_mut()
+            .record_window_state(effective_window_state(state, input.window_activation()));
+        self.mutate_session(
+            move |store, _| {
+                apply_window_state(
+                    store,
+                    effective_window_state(state, input.window_activation()),
+                )
+            },
+            dispatch_window_activation,
+        );
+    }
+
+    #[cfg(feature = "embed-shell")]
     pub(super) fn mutate_session<R: 'static>(
         &self,
         mutate: impl FnOnce(&mut Store, &mut ShellSnapshot) -> (Changes, R) + 'static,
@@ -545,13 +582,7 @@ impl Shell {
 
     #[cfg(feature = "embed-shell")]
     pub(super) fn apply_host_theme(&self, theme: Theme) {
-        let dark = theme.dark;
-        self.mutate_session(
-            move |store, _| (store.set_theme(theme), ()),
-            move |_shell, (), cx| {
-                crate::popup_backdrop::sync_host_appearance(dark, cx);
-            },
-        );
+        self.mutate_session_changes(move |store| store.set_theme(theme));
     }
 
     #[cfg(feature = "embed-shell")]
@@ -568,6 +599,49 @@ impl Shell {
         update: impl FnOnce(&mut ShellSession, &mut gpui::Context<ShellSession>) -> R,
     ) -> Option<R> {
         reentrancy::with_app_update(&self.app, |cx| self.session.update(cx, update))
+    }
+
+    /// Load samples and split membership change the chrome views. Neither
+    /// publishes a new outer card or a new native frame layout.
+    #[cfg(feature = "embed-shell")]
+    pub(super) fn publish_chrome_data<R>(
+        &self,
+        mutation: impl FnOnce(&mut Store) -> (Changes, R) + 'static,
+        on_deferred: impl FnOnce(R) + 'static,
+    ) -> Option<R> {
+        let mut pending = Some(mutation);
+        let result = reentrancy::with_app_update(&self.app, |cx| {
+            pending
+                .take()
+                .map(|mutation| self.apply_chrome_data(cx, mutation))
+        })
+        .flatten();
+        if let Some(mutation) = pending {
+            let id = self.id;
+            reentrancy::defer_or_run(&self.app, Some(id), move |cx| {
+                let shell = SHELLS.with_borrow(|shells| shells.get(id));
+                if let Some(shell) = shell {
+                    on_deferred(shell.apply_chrome_data(cx, mutation));
+                }
+            });
+        }
+        result
+    }
+
+    #[cfg(feature = "embed-shell")]
+    fn apply_chrome_data<R>(
+        &self,
+        cx: &mut App,
+        mutation: impl FnOnce(&mut Store) -> (Changes, R),
+    ) -> R {
+        let started = crate::stats::ui_stats_enabled().then(Instant::now);
+        let result = self
+            .session
+            .update(cx, |session, cx| session.update_store(cx, mutation));
+        if let Some(started) = started {
+            self.stats.add_abi_elapsed(started.elapsed());
+        }
+        result
     }
 
     #[cfg(feature = "embed-shell")]
@@ -590,7 +664,7 @@ impl Shell {
         cx: &mut App,
         mutate: impl FnOnce(&mut Store, &mut ShellSnapshot) -> (Changes, R),
     ) -> R {
-        let started = Instant::now();
+        let started = crate::stats::ui_stats_enabled().then(Instant::now);
         let snapshot = Rc::clone(&self.snapshot);
         let prev_menu = self.snapshot.borrow().menu_id;
         let mut applied_changes = Changes::EMPTY;
@@ -631,25 +705,43 @@ impl Shell {
         if affects_reveals {
             self.input.state().queue_hover_refresh();
         }
-        self.stats.add_abi_elapsed(started.elapsed());
+        if let Some(started) = started {
+            self.stats.add_abi_elapsed(started.elapsed());
+        }
         result
+    }
+
+    /// Brings the title bar up to date with controls the chrome has measured
+    /// since, then shows which joined window button the pointer is on.
+    #[cfg(feature = "embed-shell")]
+    fn refresh_caption_input(&self, cx: &mut App) {
+        if self.snapshot.borrow().caption_input_stale() {
+            self.sync_titlebar(cx);
+        }
+        let pointer = crate::window_buttons::pointer(&self.snapshot.borrow(), self.input.state());
+        if self.session.read(cx).window_button_pointer() != pointer {
+            self.session.update(cx, |session, cx| {
+                session.set_window_button_pointer(pointer, cx);
+            });
+        }
     }
 
     #[cfg(feature = "embed-shell")]
     fn sync_titlebar(&self, cx: &mut App) {
+        self.snapshot.borrow_mut().caption_input_synced();
         if !self.titlebar.enabled() {
             return;
         }
         let reveal_settled = self.surfaces.toolbar_reveal_settled(cx);
         let changed = {
             let session = self.session.read(cx);
-            let theme = session.store().window().theme;
+            let theme = session.resolved_theme(cx);
             let snap = self.snapshot.borrow();
             let floor = CaptionFloorSource::read(session, &snap, cx);
             self.titlebar.sync_from_shell(
                 &snap,
-                theme.dark,
-                theme.high_contrast,
+                theme.appearance == kr_ui::Appearance::Dark,
+                theme.system.high_contrast,
                 floor,
                 reveal_settled.unwrap_or(false),
             )
@@ -685,11 +777,27 @@ impl Shell {
             &self.session,
             &self.snapshot,
             self.titlebar.caption_visible(),
-            caption_delay_elapsed,
-            outside_deadline_elapsed,
-            horizontal_elapsed,
+            crate::reveal::Elapsed {
+                caption: caption_delay_elapsed,
+                outside: outside_deadline_elapsed,
+                horizontal: horizontal_elapsed,
+            },
             cx,
         );
+    }
+
+    /// Settles the compact reveals once the Library stops holding them.
+    #[cfg(feature = "embed-shell")]
+    fn library_closed(&self, cx: &mut App) {
+        self.reveals.library_closed(
+            self.input.state().frame(),
+            self.input.state(),
+            &self.session,
+            &self.snapshot,
+            self.titlebar.caption_visible(),
+            cx,
+        );
+        self.input.state().queue_hover_refresh();
     }
 
     #[cfg(feature = "embed-shell")]
@@ -758,7 +866,7 @@ impl Shell {
         cx: &mut App,
         action: impl FnOnce(&mut ShellSession, &mut gpui::Context<ShellSession>, &mut ShellSnapshot),
     ) {
-        let started = Instant::now();
+        let started = crate::stats::ui_stats_enabled().then(Instant::now);
         let prev_menu = self.snapshot.borrow().menu_id;
         let snapshot = Rc::clone(&self.snapshot);
         self.session.update(cx, |s, cx| {
@@ -781,7 +889,9 @@ impl Shell {
                 self.embed_host.release_popup_anchor_if_idle();
             }
         }
-        self.stats.add_abi_elapsed(started.elapsed());
+        if let Some(started) = started {
+            self.stats.add_abi_elapsed(started.elapsed());
+        }
     }
 
     /// Synchronously publishes changed shell metrics and card bounds to the
@@ -889,10 +999,20 @@ impl Shell {
             .address_focus_generation(check_eligibility)
     }
 
+    /// Whether the current press already closed the Library.
     #[cfg(feature = "embed-shell")]
-    pub(super) fn focus_native_surface(&self, surface: Option<kr_shell::ChromeSurface>) {
-        let hwnd = surface.and_then(|kind| self.surfaces.surface_hwnd(kind));
-        self.input.state().enter_keyboard_chrome(hwnd);
+    pub(super) fn take_library_press(&self) -> bool {
+        self.input.state().take_library_press()
+    }
+
+    #[cfg(feature = "embed-shell")]
+    pub(super) fn input_state(&self) -> &Rc<crate::native_input::InputState> {
+        self.input.state()
+    }
+
+    #[cfg(feature = "embed-shell")]
+    pub(super) const fn surfaces(&self) -> &Rc<SteadySurfaces> {
+        &self.surfaces
     }
 
     pub(super) fn defer_address_focus(&self, pending: AutomaticAddressFocus) {
@@ -980,7 +1100,7 @@ impl Shell {
             self.alive.set(false);
             self.reveals.cancel_all();
             self.titlebar.reset();
-            drop(self.menu_observer.borrow_mut().take());
+            drop(self.popup_observers.borrow_mut().take());
             drop(self.observer.borrow_mut().take());
             self.embed_host.close(cx);
             self.surfaces.close(cx);
@@ -1010,7 +1130,7 @@ impl Drop for Shell {
             self.alive.set(false);
             self.reveals.cancel_all();
             self.titlebar.reset();
-            drop(self.menu_observer.borrow_mut().take());
+            drop(self.popup_observers.borrow_mut().take());
             drop(self.observer.borrow_mut().take());
         }
         #[cfg(not(feature = "embed-shell"))]
@@ -1141,9 +1261,18 @@ pub(super) fn dismiss_tool_window_from_host(id: ShellId, kind: kr_shell::ToolWin
                         let _closed = session.update_store(cx, Store::close_settings);
                     }
                 }
-                snap.modal_open = session.store().settings().open;
+                snap.record_modal(session.store());
             });
         });
+    });
+}
+
+#[cfg(feature = "embed-shell")]
+pub(super) fn record_input_elapsed(id: ShellId, elapsed: std::time::Duration, hover: bool) {
+    let _recorded = SHELLS.try_with(|shells| {
+        if let Some(shell) = shells.try_borrow().ok().and_then(|shells| shells.get(id)) {
+            shell.stats.input_elapsed(elapsed, hover);
+        }
     });
 }
 
@@ -1154,15 +1283,24 @@ pub(super) fn trigger_hover_refresh(id: ShellId) {
         return;
     };
     reentrancy::defer_or_run(&app, Some(id), move |cx| {
+        let _timing = crate::stats::ui_stats_enabled().then(|| crate::stats::InputTiming {
+            shell: id,
+            started: Instant::now(),
+            hover: true,
+        });
         let closing_target = SHELLS.with_borrow(|shells| {
             shells.get(id).map(|live| {
-                live.surfaces.restack();
+                live.surfaces.restack_if_needed();
+                if live.input.state().take_keyboard_left() {
+                    live.surfaces.release_keyboard(cx);
+                }
                 live.refresh_reveals(
                     false,
                     false,
                     kr_core::layout::reveal_hover::HorizontalLeave::None,
                     cx,
                 );
+                live.refresh_caption_input(cx);
                 (
                     live.session.clone(),
                     live.input.state().frame(),
@@ -1238,6 +1376,19 @@ pub(super) fn restack_surfaces(id: ShellId) {
         SHELLS.with_borrow(|shells| shells.get(id).map(|shell| Rc::clone(&shell.surfaces)));
     if let Some(surfaces) = surfaces {
         surfaces.restack();
+    }
+}
+
+/// Opens the chrome of a browser window that is about to appear.
+#[cfg(feature = "embed-shell")]
+pub(super) fn open_surfaces_with_frame(id: ShellId) {
+    let shell = SHELLS.with_borrow(|shells| {
+        shells
+            .get(id)
+            .map(|shell| (Rc::clone(&shell.surfaces), Rc::clone(&shell.app)))
+    });
+    if let Some((surfaces, app)) = shell {
+        surfaces.open_with_frame(&app);
     }
 }
 
@@ -1520,7 +1671,12 @@ impl Render for Menu {
 #[unsafe(no_mangle)]
 extern "C" fn kr_ui_is_supported(abi_version: u32) -> bool {
     guard(false, || {
-        abi_version == KR_UI_ABI_VERSION && !runtime::is_terminated()
+        let supported = abi_version == KR_UI_ABI_VERSION && !runtime::is_terminated();
+        #[cfg(feature = "embed-shell")]
+        if supported {
+            runtime::warm_up_graphics();
+        }
+        supported
     })
 }
 
@@ -1640,6 +1796,8 @@ unsafe fn create(params: *const KrCreateParams, out: *mut KrShellUI) -> KrResult
             menu_abi::install(&mut table);
             navigation_abi::install(&mut table);
             workspace_abi::install(&mut table);
+            #[cfg(feature = "embed-shell")]
+            crate::boost_abi::install(&mut table);
             settings_abi::install(&mut table);
             crate::search_engines_abi::install(&mut table);
             crate::import_abi::install(&mut table);
@@ -1649,8 +1807,18 @@ unsafe fn create(params: *const KrCreateParams, out: *mut KrShellUI) -> KrResult
             notification_abi::install(&mut table);
             url_drop_target::install(&mut table);
             crate::downloads_abi::install(&mut table);
+            #[cfg(feature = "embed-shell")]
+            {
+                crate::inbox_abi::install(&mut table);
+                crate::library_abi::install(&mut table);
+                crate::quick_window_abi::install(&mut table);
+                crate::dictation_abi::install(&mut table);
+                crate::onboarding_abi::install(&mut table);
+            }
             crate::media_abi::install(&mut table);
             crate::privacy_abi::install(&mut table);
+            #[cfg(feature = "embed-shell")]
+            crate::multi_page_abi::install(&mut table);
             // SAFETY: The supplied output extent covers exactly this prefix.
             unsafe {
                 std::ptr::copy_nonoverlapping(
@@ -1708,6 +1876,30 @@ pub(super) fn dismiss_menu_from_input(id: ShellId, menu_id: NonZeroU32) {
 }
 
 #[cfg(feature = "embed-shell")]
+pub(super) fn try_glance_prompt_key(id: ShellId, dismiss: bool) -> bool {
+    read_live(id, |shell| {
+        reentrancy::with_app_update(&shell.app, |cx| {
+            let prompt = shell.session.read(cx).glance_prompt();
+            let Some(identity) =
+                prompt.and_then(kr_core::model::multi_page::glance::GlanceState::identity)
+            else {
+                return false;
+            };
+            if dismiss {
+                shell.session.update(cx, |session, cx| {
+                    session.answer_glance_prompt(identity, true, cx);
+                });
+                true
+            } else {
+                ShellSession::focus_glance_prompt(&shell.session, cx)
+            }
+        })
+        .unwrap_or(false)
+    })
+    .unwrap_or(false)
+}
+
+#[cfg(feature = "embed-shell")]
 pub(super) fn try_cancel_inline_rename_key(id: ShellId) -> bool {
     read_live(id, |live| {
         live.app
@@ -1729,8 +1921,26 @@ pub(super) fn cancel_inline_rename_from_input(id: ShellId) {
     reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
         with_live(id, |live| {
             if live.session.read(cx).inline_rename_active() {
-                live.update_session_direct(cx, |s, cx, _| s.cancel_inline_rename_from_host(cx));
+                live.update_session_direct(cx, |s, cx, _| {
+                    s.cancel_inline_rename_from_host(cx);
+                });
             }
+        });
+    });
+}
+
+/// A press outside the sidebar's Space form takes the keyboard from it. The
+/// form stays open.
+#[cfg(feature = "embed-shell")]
+pub(super) fn leave_space_creation_from_input(id: ShellId) {
+    let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
+        return;
+    };
+    reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
+        with_live(id, |live| {
+            live.update_session_direct(cx, |session, cx, _| {
+                session.leave_space_creation_text(cx);
+            });
         });
     });
 }
@@ -1757,6 +1967,87 @@ pub(super) fn dismiss_command_bar_from_input(id: ShellId) {
     reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
         with_live(id, |live| {
             live.update_session_direct(cx, |s, cx, _| s.dismiss_address(cx));
+        });
+    });
+}
+
+/// The Library panel's hosted child window, once it has opened.
+#[cfg(feature = "embed-shell")]
+pub(super) fn library_hwnd(id: ShellId) -> Option<HWND> {
+    // Hit tests ask for this too, and those can arrive at any time.
+    SHELLS
+        .with(|shells| shells.try_borrow().ok()?.get(id))
+        .and_then(|shell| {
+            shell
+                .surfaces
+                .surface_hwnd(kr_shell::ChromeSurface::Library)
+        })
+}
+
+/// Closes the Library for a press outside it, before the press is dispatched.
+#[cfg(feature = "embed-shell")]
+pub(super) fn dismiss_library_from_input(id: ShellId) {
+    let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
+        return;
+    };
+    reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
+        with_live(id, |live| {
+            live.update_session_direct(cx, |s, cx, _| s.dismiss_library(cx));
+        });
+    });
+}
+
+#[cfg(feature = "embed-shell")]
+pub(super) fn cancel_inline_rename_from_chrome(id: ShellId, rename: gpui::EntityId) {
+    let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
+        return;
+    };
+    reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
+        with_live(id, |live| {
+            live.update_session_direct(cx, |session, cx, _| {
+                session.cancel_inline_rename_after_press(rename, cx);
+            });
+        });
+    });
+}
+
+#[cfg(feature = "embed-shell")]
+fn effective_window_state(mut state: WindowState, activation: Option<bool>) -> WindowState {
+    if let Some(active) = activation {
+        state.flags.set(WindowFlag::Active, active);
+    }
+    state
+}
+
+#[cfg(feature = "embed-shell")]
+fn apply_window_state(store: &mut Store, state: WindowState) -> (Changes, bool) {
+    let update = store.set_window_state(state);
+    (update.changes, update.refresh_downloads)
+}
+
+#[cfg(feature = "embed-shell")]
+fn dispatch_window_activation(shell: &Shell, refresh_downloads: bool, cx: &mut App) {
+    if refresh_downloads {
+        let id = shell.id;
+        cx.defer(move |cx| with_live(id, |live| live.host.refresh_downloads(cx)));
+    }
+}
+
+/// A popup can lose activation without the already inactive frame publishing another state.
+#[cfg(feature = "embed-shell")]
+pub(super) fn queue_window_activation(id: ShellId) {
+    reentrancy::defer_native_activation(id, move |cx| {
+        with_live(id, |shell| {
+            let input = shell.input.state();
+            if !input.is_presented() {
+                return;
+            }
+            let previous = shell.session.read(cx).window_state();
+            let updated = effective_window_state(previous, input.window_activation());
+            if previous.flags != updated.flags {
+                let refresh = shell.apply_in_app(cx, |store, _| apply_window_state(store, updated));
+                dispatch_window_activation(shell, refresh, cx);
+            }
         });
     });
 }
@@ -1847,7 +2138,7 @@ pub(super) fn with_result(
     )
 }
 
-fn guard<T>(fallback: T, action: impl FnOnce() -> T) -> T {
+pub(super) fn guard<T>(fallback: T, action: impl FnOnce() -> T) -> T {
     match catch_unwind(AssertUnwindSafe(action)) {
         Ok(result) => result,
         Err(payload) => {
@@ -1893,8 +2184,25 @@ extern "C" fn destroy(handle: *mut c_void) {
             crate::native_input::clear_drain_wake();
             // Invalidate identity before Win32 teardown, and close GPUI windows only outside App/host leases.
             #[cfg(feature = "embed-shell")]
-            shell.alive.set(false);
-            if reentrancy::with_app_update(&shell.app, |cx| shell.close_in_app(cx)).is_none() {
+            {
+                shell.alive.set(false);
+                let cover = shell.snapshot.borrow().onboarding;
+                if let Some(cover) = cover {
+                    shell.host.onboarding_interrupted(cover.unreported);
+                }
+            }
+            let closed = reentrancy::with_app_update(&shell.app, |cx| {
+                #[cfg(feature = "embed-shell")]
+                {
+                    // Tool windows go first: a closing Settings window must not
+                    // hand activation back to a frame that is going away. The
+                    // reports reach the browser before this update returns.
+                    shell.embed_host.close(cx);
+                    shell.session.update(cx, ShellSession::close_for_destroy);
+                }
+                shell.close_in_app(cx);
+            });
+            if closed.is_none() {
                 #[cfg(feature = "embed-shell")]
                 {
                     let surfaces = Rc::clone(&shell.surfaces);

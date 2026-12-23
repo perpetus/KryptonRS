@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 18:56:15 +0530
+Subject: [PATCH 40/59] Allow stretching the finished outline of a path
+
+---
+ crates/gpui/src/path_builder.rs | 25 ++++++++++++++++++++++++-
+ 1 file changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui/src/path_builder.rs b/crates/gpui/src/path_builder.rs
+index 018372c6..e0282f89 100644
+--- a/crates/gpui/src/path_builder.rs
++++ b/crates/gpui/src/path_builder.rs
+@@ -8,7 +8,7 @@ use lyon_path::{ArcFlags, Event, Polygon};
+ pub use lyon_path::math::Transform;
+ pub use lyon_path::{FillRule, LineCap, LineJoin};
+ 
+-use crate::{PathCurve, PathTiles, Pixels, Point, point, px};
++use crate::{PathCurve, PathTiles, Pixels, Point, Size, point, px};
+ use std::sync::Arc;
+ 
+ /// Style of the PathBuilder
+@@ -429,6 +429,29 @@ impl Path {
+         }
+     }
+ 
++    /// Scales both axes of the finished outline, then translates it.
++    ///
++    /// Apply this after building a stroked path to stretch the stroke as
++    /// well as its centerline. The scale must be finite and positive.
++    pub fn scale_and_translate(mut self, scale: Size<f32>, offset: Point<Pixels>) -> Self {
++        if !scale.width.is_finite()
++            || !scale.height.is_finite()
++            || scale.width <= 0.0
++            || scale.height <= 0.0
++        {
++            return self;
++        }
++        let scale_vector = |p: Point<f32>| point(p.x * scale.width, p.y * scale.height);
++        let position = point(offset.x.0, offset.y.0);
++        for curve in Arc::make_mut(&mut self.curves) {
++            curve.p0 = scale_vector(curve.p0) + position;
++            curve.p1 = scale_vector(curve.p1) + position;
++            curve.a = scale_vector(curve.a);
++            curve.b = scale_vector(curve.b);
++        }
++        self
++    }
++
+     pub(crate) fn even_odd(&self) -> bool {
+         self.even_odd
+     }

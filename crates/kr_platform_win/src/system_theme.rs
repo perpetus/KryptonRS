@@ -127,6 +127,15 @@ impl Drop for SystemThemeWatcher {
     }
 }
 
+/// Faults theme data in on the warm-up MTA. The UI thread still reads current
+/// values before installing its own change listeners.
+pub(crate) fn prime_system_data() {
+    if let Ok(settings) = UISettings::new() {
+        let _colors = read_system_colors(&settings);
+        let _animations = settings.AnimationsEnabled();
+    }
+}
+
 pub(crate) fn init(mode: SystemThemeMode, cx: &mut App) {
     let settings = match UISettings::new() {
         Ok(settings) => settings,
@@ -298,6 +307,7 @@ unsafe extern "system" fn window_proc(
             }
             WM_APP_ADVANCED_EFFECTS_CHANGED => {
                 store_advanced_effects(&state.settings);
+                dispatch_color_refresh(state);
             }
             WM_SETTINGCHANGE => {
                 store_advanced_effects(&state.settings);
@@ -396,6 +406,7 @@ fn read_system_colors(settings: &UISettings) -> SystemColors {
 
     SystemColors {
         high_contrast,
+        advanced_effects: advanced_effects_enabled(),
         accent,
         foreground,
         background,

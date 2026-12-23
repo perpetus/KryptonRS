@@ -14,7 +14,7 @@ use gpui::{
 };
 use kr_core::core::geometry::Rect;
 use kr_ui::{
-    ActiveTheme as _, MenuRow,
+    ActiveTheme as _, FocusStop, MenuRow,
     tokens::{
         menus::{MENU, MenuDensity},
         workspace::SPACE_CREATION,
@@ -277,6 +277,37 @@ impl Render for SidebarCreationChoice {
         let enabled = self.enabled;
         let open = self.flyout.is_open();
 
+        let button = div()
+            .id(ElementId::Name(
+                format!("{}-choice-button", self.id_prefix).into(),
+            ))
+            .role(Role::ComboBox)
+            .aria_label(self.label.clone())
+            .relative()
+            .flex_none()
+            .min_h(SPACE_CREATION.row_min_height)
+            .px(SPACE_CREATION.field_padding_inline)
+            .rounded(button_radius)
+            .bg(if open { hover_bg } else { self.button_fill })
+            .when(enabled, |el| el.hover(move |style| style.bg(hover_bg)))
+            .when(!enabled, |el| el.opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(theme.typography.family.clone())
+            .text_size(font_size)
+            .text_color(text_color)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_menu(window, cx);
+            }))
+            .child(probe)
+            .child(selected_label);
+        let button = if enabled {
+            FocusStop::new(button, button_radius).into_any_element()
+        } else {
+            button.into_any_element()
+        };
+
         div()
             .id(ElementId::Name(format!("{}-choice", self.id_prefix).into()))
             .w_full()
@@ -296,32 +327,6 @@ impl Render for SidebarCreationChoice {
                     .text_color(text_color)
                     .child(self.label.clone()),
             )
-            .child(
-                div()
-                    .id(ElementId::Name(
-                        format!("{}-choice-button", self.id_prefix).into(),
-                    ))
-                    .role(Role::ComboBox)
-                    .aria_label(self.label.clone())
-                    .relative()
-                    .flex_none()
-                    .min_h(SPACE_CREATION.row_min_height)
-                    .px(SPACE_CREATION.field_padding_inline)
-                    .rounded(button_radius)
-                    .bg(if open { hover_bg } else { self.button_fill })
-                    .when(enabled, |el| el.hover(move |style| style.bg(hover_bg)))
-                    .when(!enabled, |el| el.opacity(0.45))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .font_family(theme.typography.family.clone())
-                    .text_size(font_size)
-                    .text_color(text_color)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_menu(window, cx);
-                    }))
-                    .child(probe)
-                    .child(selected_label),
-            )
+            .child(button)
     }
 }

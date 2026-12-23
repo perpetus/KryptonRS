@@ -82,7 +82,7 @@ impl SettingsStyle {
     reason = "channel is clamped to 0.0..=1.0 before scaling to u8"
 )]
 #[must_use]
-fn accent_ink_for(accent: Rgba) -> Rgba {
+pub(crate) fn accent_ink_for(accent: Rgba) -> Rgba {
     let to_u8 = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
     let color = Color::from_argb(255, to_u8(accent.r), to_u8(accent.g), to_u8(accent.b));
     if settings_accent_uses_dark_text(color) {

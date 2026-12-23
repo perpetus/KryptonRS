@@ -25,6 +25,7 @@ use kr_core::{
     },
     layout::{
         drag_regions::DragRegions, reveal_hover::native_caption_bands, shell_layout::ShellLayout,
+        window_buttons::WindowButtonTargets,
     },
     model::{
         layout::{TabLayout, ToolbarLayout},
@@ -72,6 +73,13 @@ use crate::{
     snapshot::ShellSnapshot,
 };
 
+/// In the order of [`WindowButtonTargets`].
+const BUTTON_REGIONS: [CaptionRegionKind; 3] = [
+    CaptionRegionKind::Minimize,
+    CaptionRegionKind::Maximize,
+    CaptionRegionKind::Close,
+];
+
 const NON_RUDE_PROP: &windows::core::PCWSTR = &w!("NonRudeHWND");
 const SDK_CAPTION_CLASS: &str = "ReunionWindowingCaptionControls";
 const SDK_INPUT_SINK_CLASS: &str = "InputNonClientPointerSource";
@@ -103,11 +111,14 @@ struct NativeTitleBarInner {
     standard_metrics: NativeTitleBarMetrics,
     caption_regions: Vec<Rect>,
     passthrough_regions: Vec<Rect>,
+    button_regions: WindowButtonTargets,
     passthrough_bounds: Vec<Rect>,
     caption_candidates: Vec<Rect>,
     caption_exclusions: Vec<Rect>,
     applied_caption: Vec<RegionRectPx>,
     applied_passthrough: Vec<RegionRectPx>,
+    applied_buttons: [Vec<RegionRectPx>; 3],
+    input_regions_verified: bool,
     region_pixels: Vec<RegionRectPx>,
     caption_partition: DragRegions,
     passthrough_partition: DragRegions,
@@ -118,6 +129,7 @@ struct NativeTitleBarInner {
     /// The buttons wait for the toolbar reveal to settle before they show.
     awaiting_reveal: bool,
     caption_layout: Option<(TabLayout, ToolbarLayout)>,
+    log_first_presented_sync: bool,
 }
 
 /// Manages the native Win11 caption controls (`AppWindowTitleBar`) and
@@ -200,6 +212,7 @@ impl NativeTitleBar {
             previous_border = Some(border);
         }
 
+        let measure_start = crate::stats::ui_stats_enabled().then(std::time::Instant::now);
         let backend = match NativeTitleBarBackend::open(frame_raw, on_event, cx) {
             Ok(backend) => Some(backend),
             Err(error) => {
@@ -210,6 +223,13 @@ impl NativeTitleBar {
                 None
             }
         };
+        if let Some(started) = measure_start {
+            log::info!(
+                "embed: titlebar open on {frame_raw:#x} took {:.2} ms, available={}",
+                started.elapsed().as_secs_f64() * 1000.0,
+                backend.is_some(),
+            );
+        }
 
         let mut inner = NativeTitleBarInner {
             parent: frame,
@@ -227,11 +247,14 @@ impl NativeTitleBar {
             standard_metrics: NativeTitleBarMetrics::default(),
             caption_regions: Vec::new(),
             passthrough_regions: Vec::new(),
+            button_regions: WindowButtonTargets::default(),
             passthrough_bounds: Vec::new(),
             caption_candidates: Vec::new(),
             caption_exclusions: Vec::new(),
             applied_caption: Vec::new(),
             applied_passthrough: Vec::new(),
+            applied_buttons: Default::default(),
+            input_regions_verified: false,
             region_pixels: Vec::new(),
             caption_partition: DragRegions::default(),
             passthrough_partition: DragRegions::default(),
@@ -239,11 +262,11 @@ impl NativeTitleBar {
             caption_reveal_ready: false,
             awaiting_reveal: false,
             caption_layout: None,
+            log_first_presented_sync: measure_start.is_some(),
         };
         if inner.backend.is_some() {
             inner.allow_host_fullscreen();
             let _ = inner.publish_metrics();
-            inner.pass_input_through();
         }
 
         let inner = Rc::new(RefCell::new(inner));
@@ -310,6 +333,8 @@ impl NativeTitleBar {
             return None;
         };
         inner.backend.as_ref()?;
+        let measure_start =
+            (snap.presented && inner.log_first_presented_sync).then(std::time::Instant::now);
         let scale = if snap.window.scale_factor.is_finite() && snap.window.scale_factor > 0.0 {
             snap.window.scale_factor
         } else {
@@ -333,10 +358,13 @@ impl NativeTitleBar {
             .replace(shape)
             .is_some_and(|previous| previous != shape);
         let mut visibility_changed = false;
-        if !sync_captions {
-            let want_visible = !fullscreen
-                && !layout.quick
-                && (!layout.caption_overlay || (snap.presented && layout.caption_visible));
+        // First-run setup covers the chrome, so its caption buttons stay up
+        // whatever the layout beneath does.
+        let setup = snap.onboarding.is_some();
+        if !sync_captions || setup {
+            let revealed = !layout.caption_overlay || (snap.presented && layout.caption_visible);
+            let want_visible =
+                !fullscreen && !layout.quick && (setup || (revealed && !snap.joined_captions()));
             visibility_changed = inner.set_caption_visible(want_visible);
         } else if !snap.presented || layout_changed || !inner.caption_reveal_ready {
             visibility_changed = inner.set_caption_visible(false);
@@ -358,7 +386,7 @@ impl NativeTitleBar {
         inner.awaiting_reveal = completes && !inner.caption_reveal_ready;
         let floor = caption_floor(
             dark,
-            snap.layout.caption_overlay && !high_contrast && !fullscreen,
+            snap.layout.caption_overlay && !setup && !high_contrast && !fullscreen,
             floor_source,
         );
         inner.apply_theme(dark, high_contrast, floor);
@@ -379,6 +407,15 @@ impl NativeTitleBar {
         };
         set_frame_caption_buttons(inner.parent, caption_bands);
         inner.sync_caption_input(snap, caption_bands);
+        if let Some(started) = measure_start {
+            let frame = inner.parent.0.addr();
+            inner.log_first_presented_sync = false;
+            drop(inner);
+            log::info!(
+                "embed: first presented titlebar sync on {frame:#x} took {:.2} ms",
+                started.elapsed().as_secs_f64() * 1000.0,
+            );
+        }
         metrics_changed
     }
 
@@ -641,19 +678,28 @@ impl NativeTitleBarInner {
         self.caption_candidates.clear();
         self.caption_regions.clear();
         self.passthrough_regions.clear();
+        self.button_regions = WindowButtonTargets::default();
 
-        let chrome_input = snap.presented && !snap.fullscreen() && !snap.layout.quick;
+        let chrome_input =
+            snap.presented && !snap.fullscreen() && !snap.layout.quick && snap.onboarding.is_none();
         if !chrome_input {
-            self.apply_input_regions(false);
+            self.apply_input_regions(!self.input_regions_verified);
             return;
         }
 
         let caption_input = !snap.caption_blocked() && snap.caption_controls().is_some();
-        let inside = frame_inside_resize_border(self.parent, snap.window.client);
+        self.button_regions = snap.window_buttons();
+        let inside =
+            frame_inside_resize_border(self.parent, snap.window.client, snap.joined_captions());
         let sidebar_client = floating_sidebar_client_band(&snap.layout, snap.window.client)
             .map_or_else(Rect::default, |band| intersect(band, inside));
         let top_rows = top_control_rows(&snap.layout);
 
+        self.caption_exclusions.clear();
+        self.caption_exclusions.extend_from_slice(&native_bands);
+        self.caption_exclusions
+            .extend_from_slice(self.button_regions.as_flattened());
+        let owned_bands = self.caption_exclusions.len();
         if caption_input {
             for region in snap.layout.drag_area() {
                 let fit = intersect(*region, inside);
@@ -661,8 +707,6 @@ impl NativeTitleBarInner {
                     self.caption_candidates.push(fit);
                 }
             }
-            self.caption_exclusions.clear();
-            self.caption_exclusions.extend_from_slice(&native_bands);
             if let Some(controls) = snap.caption_controls() {
                 self.caption_exclusions.extend_from_slice(controls);
             }
@@ -695,9 +739,12 @@ impl NativeTitleBarInner {
             },
             sidebar_passthrough,
         ];
-        let pass = self.caption_partition.update(&passthrough, &native_bands);
+        self.caption_exclusions.truncate(owned_bands);
+        let pass = self
+            .caption_partition
+            .update(&passthrough, &self.caption_exclusions);
         self.passthrough_regions.extend_from_slice(pass);
-        self.apply_input_regions(false);
+        self.apply_input_regions(!self.input_regions_verified);
     }
 
     fn pass_input_through(&mut self) {
@@ -708,6 +755,7 @@ impl NativeTitleBarInner {
         let Some(backend) = self.backend.as_ref() else {
             return;
         };
+        self.input_regions_verified = true;
         let scale = if self.scale.is_finite() && self.scale > 0.0 {
             self.scale
         } else {
@@ -744,6 +792,12 @@ impl NativeTitleBarInner {
             &mut self.applied_passthrough,
         );
 
+        let buttons = self.button_regions.iter().zip(&mut self.applied_buttons);
+        for (kind, (targets, applied)) in BUTTON_REGIONS.into_iter().zip(buttons) {
+            to_pixel_rects(targets, scale, &mut self.region_pixels);
+            let _ = backend.sync_region(kind, &self.region_pixels, verify, applied);
+        }
+
         to_pixel_rects(&self.caption_regions, scale, &mut self.region_pixels);
         let _ = backend.sync_region(
             CaptionRegionKind::Caption,
@@ -763,7 +817,9 @@ impl NativeTitleBarInner {
             backend.close(
                 !self.applied_caption.is_empty(),
                 !self.applied_passthrough.is_empty(),
-                [false; 3],
+                self.applied_buttons
+                    .each_ref()
+                    .map(|rects| !rects.is_empty()),
             );
         }
         // SAFETY: `IsWindow` queries whether the host frame HWND is still valid.
@@ -812,6 +868,8 @@ impl NativeTitleBarInner {
         self.passthrough_regions.clear();
         self.applied_caption.clear();
         self.applied_passthrough.clear();
+        self.button_regions = WindowButtonTargets::default();
+        self.applied_buttons = Default::default();
     }
 }
 

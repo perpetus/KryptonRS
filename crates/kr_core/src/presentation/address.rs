@@ -106,12 +106,14 @@ pub struct CommandBar<'a> {
     pub menu_backdrop: bool,
     pub show_glow: bool,
     pub address_only: bool,
+    pub tab_search: bool,
     pub text: &'a str,
     pub select_all: bool,
     pub selection: AddressSelection,
     pub edit_revision: u64,
     pub open_serial: u32,
     pub suggestions: &'a [Suggestion],
+    pub waiting: bool,
     pub suggestion_request: Option<NonZeroU32>,
     pub suggestion_generation: u64,
     pub selected: Option<usize>,
@@ -138,7 +140,9 @@ pub fn present_command_bar<'a>(
                     SearchBarBehavior::FloatingOnType => bar.typed,
                     SearchBarBehavior::Normal => false,
                 });
-    let microphone = if bar.open && navigation.address_focused() && !bar.selection.composing {
+    let dictates =
+        bar.open && !bar.tab_search && navigation.address_focused() && !bar.selection.composing;
+    let microphone = if dictates {
         present_dictation_action(actions)
     } else {
         None
@@ -155,12 +159,14 @@ pub fn present_command_bar<'a>(
         menu_backdrop: prefs.flags.has(AppearanceFlag::SearchBarMenuBackdrop),
         show_glow: !prefs.flags.has(AppearanceFlag::HideAddressGlow),
         address_only: layout.address_only,
+        tab_search: bar.tab_search,
         text: &bar.text,
         select_all: bar.select_all,
         selection: bar.selection,
         edit_revision: bar.edit_revision,
         open_serial: bar.open_serial,
-        suggestions: bar.suggestions(),
+        suggestions: bar.display_suggestions(),
+        waiting: bar.waiting_for_suggestions(),
         suggestion_request: bar.request_id(),
         suggestion_generation: bar.generation,
         selected: bar.selected(),

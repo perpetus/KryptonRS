@@ -6,11 +6,28 @@ use crate::{
     model::{
         containers::{Container, ContainerCatalog, ContainerEdit},
         settings::SettingsSection,
+        space::SpaceProfileStatus,
     },
     state::store::{Changes, Dirty, Store, change},
 };
 
 impl Store {
+    /// The profile whose containers `space` uses. A Space without its own
+    /// profile uses the window's.
+    #[must_use]
+    pub fn container_profile(&self, space: Option<SpaceId>) -> Option<ProfileId> {
+        if let Some(profile) = space.and_then(|space| self.workspaces.find_profile(space)) {
+            return profile
+                .profile
+                .filter(|_| profile.status == SpaceProfileStatus::Ready);
+        }
+        self.workspaces
+            .profile_choices()
+            .iter()
+            .find(|choice| choice.current)
+            .map_or(self.containers.primary_profile, |choice| Some(choice.id))
+    }
+
     /// Replaces a profile's container catalog (`containers_controller.cpp:61-86`).
     pub fn set_container_catalog(
         &mut self,

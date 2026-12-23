@@ -8,7 +8,7 @@ use gpui::{
 };
 use kr_ui::{
     ActiveTheme as _,
-    composition_layer::{CompositionLayer, system_composition_probe_enabled},
+    composition_layer::{CompositionLayer, system_composition_enabled},
 };
 
 #[derive(Default)]
@@ -20,7 +20,7 @@ pub(crate) struct ContentFade {
 
 impl ContentFade {
     pub(crate) fn new(window: &Window) -> Self {
-        let surface = if system_composition_probe_enabled() {
+        let surface = if system_composition_enabled() {
             window
                 .enable_system_composition()
                 .and_then(|composition| composition.create_gpui_surface(None))

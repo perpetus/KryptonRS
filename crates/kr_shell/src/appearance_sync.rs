@@ -3,23 +3,21 @@
 //! every native surface: corners, row height, menu density, motion, shadows,
 //! icon pack, two-tone icons, font size, and the interface font family.
 
-use gpui::App;
-use kr_core::{
-    model::{
-        appearance::{
-            AppearanceFlag, AppearancePrefs, IconPack as CoreIconPack,
-            MenuDensity as CoreMenuDensity, menu_density_of,
-        },
-        appearance_controls::{
-            AnimationSpeed, CornerStyle as CoreCornerStyle, ReduceMotion as CoreReduceMotion,
-            RowHeight as CoreRowHeight,
-        },
+use gpui::{App, Rgba};
+use kr_core::model::{
+    appearance::{
+        AppearanceFlag, AppearancePrefs, IconPack as CoreIconPack, MenuDensity as CoreMenuDensity,
+        menu_density_of,
     },
-    state::store::Store,
+    appearance_controls::{
+        AnimationSpeed, CornerStyle as CoreCornerStyle, ReduceMotion as CoreReduceMotion,
+        RowHeight as CoreRowHeight,
+    },
 };
 use kr_ui::{
-    ActiveTheme as _, AppearanceSettings, BUNDLED_FONTS, BundledFontLoader, BundledFontState,
-    CornerStyle, IconPack, MenuDensity, MotionSpeed, ReduceMotion, RowHeight, Theme, Typography,
+    Appearance, AppearanceSettings, BUNDLED_FONTS, BundledFontLoader, BundledFontState,
+    CornerStyle, IconPack, MenuDensity, MotionSpeed, ReduceMotion, RowHeight, SystemColors, Theme,
+    Typography,
 };
 
 /// The theme customization the browser's appearance preferences select.
@@ -91,18 +89,77 @@ pub(crate) fn interface_typography(font: Option<&str>, cx: &mut App) -> Typograp
     }
 }
 
-/// Rebuilds the theme global when the store's appearance or interface font
-/// selects different customization or typography. Returns whether it changed.
-pub(crate) fn sync_theme_appearance(store: &Store, cx: &mut App) -> bool {
-    let settings = store.settings();
-    let customization = customization_of(settings.appearance());
-    let typography = interface_typography(settings.interface_font(), cx);
-    let theme = cx.theme();
-    if theme.customization == customization && theme.typography == typography {
-        return false;
+#[derive(PartialEq)]
+pub(crate) struct ThemeSurfaceKey {
+    appearance: Appearance,
+    system: SystemColors,
+    customization: AppearanceSettings,
+    typography: Typography,
+    workspace: Option<(Rgba, f32)>,
+    native: bool,
+    control_accent: Option<Rgba>,
+}
+
+impl ThemeSurfaceKey {
+    pub(crate) fn resolve(session: &crate::ShellSession, host_theme: bool, cx: &mut App) -> Self {
+        let store = session.store();
+        let settings = store.settings();
+        let prefs = settings.appearance();
+        let mut system = cx.global::<Theme>().system;
+        system.high_contrast |= store.window().theme.high_contrast;
+        let presented = kr_core::presentation::theme::present_theme(
+            store.window(),
+            prefs,
+            store.workspaces(),
+            session.active_workspace_theme(),
+        );
+        let appearance = if host_theme {
+            if presented.dark {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            }
+        } else {
+            cx.global::<Theme>().appearance
+        };
+        let workspace = if system.high_contrast {
+            None
+        } else {
+            presented.workspace.and_then(|theme| {
+                theme
+                    .points
+                    .first()
+                    .filter(|_| theme.point_count > 0)
+                    .map(|point| {
+                        (
+                            crate::chrome::backdrop::core_color_to_rgba(point.color),
+                            theme.opacity,
+                        )
+                    })
+            })
+        };
+        let control_accent = (presented.control_accent.a() != 0)
+            .then(|| crate::chrome::backdrop::core_color_to_rgba(presented.control_accent));
+        Self {
+            appearance,
+            system,
+            customization: customization_of(prefs),
+            typography: interface_typography(settings.interface_font(), cx),
+            workspace,
+            native: !system.high_contrast && presented.material.kind.is_native(),
+            control_accent,
+        }
     }
-    let mut next = theme.clone();
-    next.typography = typography;
-    cx.set_global::<Theme>(next.with_customization(customization));
-    true
+
+    pub(crate) fn theme(&self) -> Theme {
+        Theme::build(
+            self.appearance,
+            self.system,
+            self.customization,
+            self.typography.clone(),
+            self.workspace,
+            self.native,
+            self.control_accent,
+        )
+    }
 }

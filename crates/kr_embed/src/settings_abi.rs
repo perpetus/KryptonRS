@@ -422,6 +422,15 @@ unsafe extern "C" fn set_settings_snapshot(
             }
             .unwrap_or(0)
             .min(4),
+            // SAFETY: Optional tail field guarded by `reported_len`.
+            inbox_previews: unsafe {
+                read_u32_field::<bool>(
+                    base,
+                    reported_len,
+                    offset_of!(KrSettingsSnapshot, inbox_previews),
+                )
+            }
+            .unwrap_or(false),
         };
         #[cfg(feature = "embed-shell")]
         {

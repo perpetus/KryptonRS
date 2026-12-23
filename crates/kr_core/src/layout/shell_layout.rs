@@ -356,6 +356,18 @@ impl Default for ShellLayoutInput {
     }
 }
 
+/// Whether this window may show or hide its sidebar apart from the saved
+/// layout: only an ordinary, laid-out window with vertical tabs has one.
+#[must_use]
+pub fn can_override_sidebar(window: &WindowState, prefs: &LayoutPrefs) -> bool {
+    let blocked = Flags::from(WindowFlag::Quick)
+        | WindowFlag::Fullscreen.into()
+        | WindowFlag::TabFullscreen.into();
+    tab_layout_of(prefs.flags) == TabLayout::Vertical
+        && !window.flags.has_any(blocked)
+        && !window.client.is_empty()
+}
+
 /// Compute the shell geometry for Quick Window, horizontal or vertical chrome.
 #[must_use]
 pub fn compute_layout(

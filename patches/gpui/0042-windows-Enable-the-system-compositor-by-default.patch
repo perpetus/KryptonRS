@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 07:12:42 +0530
+Subject: [PATCH 42/59] windows: Enable the system compositor by default
+
+---
+ crates/gpui/src/fast/composition.rs           | 11 +++++
+ crates/gpui/src/gpui.rs                       |  1 +
+ .../src/fast/composition.rs                   | 47 ++++++++++---------
+ crates/gpui_platform_windows/src/window.rs    |  6 +--
+ 4 files changed, 40 insertions(+), 25 deletions(-)
+
+diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
+index 161808b8..ee2b9946 100644
+--- a/crates/gpui/src/fast/composition.rs
++++ b/crates/gpui/src/fast/composition.rs
+@@ -1300,6 +1300,17 @@ fn surface_handle(
+     }))
+ }
+ 
++/// Whether Windows system composition is allowed for this process.
++/// Set `GPUI_SYSTEM_COMPOSITION_PROBE=0` before startup to use legacy presentation.
++pub fn system_composition_enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    cfg!(target_os = "windows")
++        && *ENABLED.get_or_init(|| {
++            std::env::var_os("GPUI_SYSTEM_COMPOSITION_PROBE").as_deref()
++                != Some(std::ffi::OsStr::new("0"))
++        })
++}
++
+ impl Window {
+     /// Requests retained system compositor layers before the window's first draw.
+     ///
+diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
+index b0c58d50..d6e3319b 100644
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -130,6 +130,7 @@ pub use fast::composition::{
+     ComposedScene, ComposedSceneLayer, CompositionSurfaceId, CompositionSurfaceKind,
+     CompositorFrameCounters, PlatformCompositionSurface, PlatformCompositionSurfaceContent,
+     PlatformSurfaceAttachment, WindowComposition, WindowCompositionSurface,
++    system_composition_enabled,
+ };
+ pub use fast::dynamic_textures::{
+     DynamicTexture, DynamicTextureId, DynamicTexturePlatform, set_dynamic_texture_platform,
+diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
+index 49614eff..4601a3f1 100644
+--- a/crates/gpui_platform_windows/src/fast/composition.rs
++++ b/crates/gpui_platform_windows/src/fast/composition.rs
+@@ -1,7 +1,7 @@
+ //! The window side of window composition: forwards `WindowsWindow`'s composition calls to
+ //! `gpui_renderer_d3d11::fast::composition`, which owns the swap chains and visuals.
+ 
+-use std::{ffi::OsStr, rc::Rc, sync::OnceLock};
++use std::{rc::Rc, sync::Once};
+ 
+ use anyhow::Result;
+ use gpui::{ComposedScene, PlatformCompositionSurface, PlatformSurfaceAttachment};
+@@ -13,25 +13,28 @@ use windows::{
+ use crate::WindowsWindow;
+ use crate::graphics::GraphicsRenderer;
+ 
+-/// Before a topmost owned popup draws, optionally verify its system compositor
+-/// target above the application's backdrop. The ordinary path stays enabled
+-/// if the system queue or the target is unavailable.
+-pub(crate) fn probe_system_composition(renderer: &mut GraphicsRenderer) {
+-    static ENABLED: OnceLock<bool> = OnceLock::new();
+-    if !*ENABLED.get_or_init(|| {
+-        std::env::var_os("GPUI_SYSTEM_COMPOSITION_PROBE").as_deref() == Some(OsStr::new("1"))
+-    }) {
+-        return;
++/// Set up a topmost popup before its backdrop or first draw.
++pub(crate) fn prepare_popup_compositor(renderer: &mut GraphicsRenderer) {
++    if gpui::system_composition_enabled() {
++        drop(request_system_composition(renderer));
+     }
++}
++
++fn request_system_composition(renderer: &mut GraphicsRenderer) -> Result<()> {
+     let result = gpui_renderer_d3d11::fast::composition::enable_system_composition(renderer);
+-    let message = match result {
+-        Ok(()) => HSTRING::from("gpui: topmost popup compositor probe: system target active\n"),
+-        Err(error) => HSTRING::from(format!(
+-            "gpui: topmost popup compositor probe: legacy fallback ({error:#})\n"
+-        )),
+-    };
+-    // The explicit probe also reports to an attached debugger in host
+-    // processes that have no Rust log subscriber.
++    static ACTIVE: Once = Once::new();
++    static FALLBACK: Once = Once::new();
++    match &result {
++        Ok(()) => ACTIVE.call_once(|| debug_output("gpui: compositor: system target active\n")),
++        Err(error) => FALLBACK.call_once(|| {
++            debug_output(&format!("gpui: compositor: legacy fallback ({error:#})\n"));
++        }),
++    }
++    result
++}
++
++fn debug_output(message: &str) {
++    let message = HSTRING::from(message);
+     unsafe { OutputDebugStringW(PCWSTR(message.as_ptr())) };
+ }
+ 
+@@ -58,10 +61,12 @@ pub(crate) fn enable_window_composition(window: &WindowsWindow) -> Result<()> {
+ }
+ 
+ pub(crate) fn enable_system_composition(window: &WindowsWindow) -> Result<()> {
++    anyhow::ensure!(
++        gpui::system_composition_enabled(),
++        "system composition is disabled"
++    );
+     anyhow::ensure!(!window.state.fast_teardown.destroyed(), "window has closed");
+-    gpui_renderer_d3d11::fast::composition::enable_system_composition(
+-        &mut window.state.renderer.borrow_mut(),
+-    )
++    request_system_composition(&mut window.state.renderer.borrow_mut())
+ }
+ 
+ pub(crate) fn update_system_visual(
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 1707e037..57b6dd02 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -326,7 +326,7 @@ impl WindowsWindowInner {
+         )?;
+ 
+         if context.topmost_direct_composition && context.anchored_popup.is_some() {
+-            crate::fast::composition::probe_system_composition(&mut state.renderer.borrow_mut());
++            crate::fast::composition::prepare_popup_compositor(&mut state.renderer.borrow_mut());
+         }
+ 
+         Ok(Rc::new(Self {
+@@ -1518,9 +1518,7 @@ impl PlatformWindow for WindowsWindow {
+         self.inner.return_popup_focus_once();
+         // A later focus generation can forbid the hand-back. In that case
+         // hide immediately instead of leaving a keyboard-active visual.
+-        !unsafe {
+-            GetActiveWindow() == self.inner.hwnd || GetForegroundWindow() == self.inner.hwnd
+-        }
++        !unsafe { GetActiveWindow() == self.inner.hwnd || GetForegroundWindow() == self.inner.hwnd }
+     }
+ 
+     fn play_anchored_popup_exit(

@@ -152,16 +152,7 @@ impl RevealHoverTracker {
     /// Evaluates one hover refresh pass (`RefreshReveals`, `shell_view.cpp:3418-3566`).
     #[must_use]
     pub fn evaluate(&mut self, input: &RevealHoverInput) -> RevealHoverDecision {
-        let mut point = input.point;
-        if input.owns_pointer && !input.client.is_empty() && input.zoomed {
-            // The maximized native frame can extend beyond the client rectangle
-            // (`shell_view.cpp:3418-3424`).
-            let max_x = input.client.right().next_down().max(input.client.x);
-            let max_y = input.client.bottom().next_down().max(input.client.y);
-            point.x = point.x.clamp(input.client.x, max_x);
-            point.y = point.y.clamp(input.client.y, max_y);
-        }
-
+        let point = pointer_in_client(input);
         if input.horizontal_compact {
             return self.evaluate_horizontal(input, point);
         }
@@ -197,21 +188,10 @@ impl RevealHoverTracker {
             self.outside_hover_expired = false;
         }
 
-        let on_native_caption = input.owns_pointer
-            && input.caption_visible
-            && input.native_caption_visible
-            && (input.caption_bands[0].contains(point) || input.caption_bands[1].contains(point));
-        let caption_edge = widen_top(input.caption_reveal, input.client, input.caption_visible);
+        let on_native_caption = on_native_caption(input, point);
         let toolbar_hover = widen_top(input.toolbar_hover, input.client, input.toolbar_visible);
-        let sidebar_hover = widen_sidebar(input.sidebar_hover, input);
-
-        let on_caption_edge = input.owns_pointer && caption_edge.contains(point);
-        // In Only Sidebar the top edge wins, even over an open floating sidebar
-        // (`shell_view.cpp:3515-3519`).
-        let on_sidebar = input.owns_pointer
-            && !on_native_caption
-            && sidebar_hover.contains(point)
-            && (!input.single || !on_caption_edge);
+        let on_caption_edge = on_caption_edge(input, point);
+        let on_sidebar = on_sidebar(input, point);
         let sidebar = sidebar_revealable
             && (on_sidebar
                 || ((input.keep_open || input.space_creation_owns_input) && input.sidebar_visible));
@@ -259,6 +239,25 @@ impl RevealHoverTracker {
             decision.toolbar_reveal = Some(toolbar);
         }
         decision
+    }
+
+    /// Whether the revealed sidebar leaves with the Library that covers it.
+    ///
+    /// It stays only when the pointer is on it or something else holds it.
+    /// `keep_open` must leave out the press that closed the Library: waiting
+    /// for that press to end would slide the sidebar in just to hide it again.
+    #[must_use]
+    pub fn library_closed(&mut self, input: &RevealHoverInput) -> bool {
+        let leaves = input.sidebar_visible
+            && input.sidebar_overlays
+            && !input.sidebar_visibility_overridden
+            && !input.space_creation_owns_input
+            && !input.keep_open
+            && !on_sidebar(input, pointer_in_client(input));
+        if leaves {
+            self.sidebar_hovered = false;
+        }
+        leaves
     }
 
     fn evaluate_horizontal(
@@ -492,6 +491,40 @@ impl RevealRetractState {
         self.sidebar_serial = self.sidebar_serial.wrapping_add(1);
         self.toolbar_serial = self.toolbar_serial.wrapping_add(1);
     }
+}
+
+fn pointer_in_client(input: &RevealHoverInput) -> Point {
+    let mut point = input.point;
+    if input.owns_pointer && !input.client.is_empty() && input.zoomed {
+        // The maximized native frame can extend beyond the client rectangle
+        // (`shell_view.cpp:3418-3424`).
+        let max_x = input.client.right().next_down().max(input.client.x);
+        let max_y = input.client.bottom().next_down().max(input.client.y);
+        point.x = point.x.clamp(input.client.x, max_x);
+        point.y = point.y.clamp(input.client.y, max_y);
+    }
+    point
+}
+
+fn on_native_caption(input: &RevealHoverInput, point: Point) -> bool {
+    input.owns_pointer
+        && input.caption_visible
+        && input.native_caption_visible
+        && input.caption_bands.iter().any(|band| band.contains(point))
+}
+
+fn on_caption_edge(input: &RevealHoverInput, point: Point) -> bool {
+    input.owns_pointer
+        && widen_top(input.caption_reveal, input.client, input.caption_visible).contains(point)
+}
+
+/// In Only Sidebar the top edge wins, even over an open floating sidebar
+/// (`shell_view.cpp:3515-3519`).
+fn on_sidebar(input: &RevealHoverInput, point: Point) -> bool {
+    input.owns_pointer
+        && !on_native_caption(input, point)
+        && widen_sidebar(input.sidebar_hover, input).contains(point)
+        && (!input.single || !on_caption_edge(input, point))
 }
 
 fn widen_top(hover: Rect, client: Rect, visible: bool) -> Rect {

@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:26:00 +0530
+Subject: [PATCH 35/59] Track the owner context of window updates and anchored
+ popups
+
+---
+ crates/gpui/src/app.rs    | 61 +++++++++++++++++++++++++++++++++++----
+ crates/gpui/src/window.rs | 13 +++++++++
+ 2 files changed, 69 insertions(+), 5 deletions(-)
+
+diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
+index 9b27c291..706f139e 100644
+--- a/crates/gpui/src/app.rs
++++ b/crates/gpui/src/app.rs
+@@ -1112,6 +1112,7 @@ pub struct App {
+ pub(crate) struct WindowUpdateEntry {
+     window_id: WindowId,
+     display_id: Option<DisplayId>,
++    context_entity: Option<EntityId>,
+     pending_image_drops: Vec<Arc<RenderImage>>,
+ }
+ 
+@@ -1786,6 +1787,47 @@ impl App {
+         self.find_display(display_id?)
+     }
+ 
++    /// Entity identifying the owner of the window in the current update or draw.
++    /// An anchored popup inherits this value from its parent.
++    pub fn window_context_entity(&self) -> Option<EntityId> {
++        self.window_update_stack.last()?.context_entity
++    }
++
++    pub(crate) fn set_window_context_entity(&mut self, window: WindowId, owner: EntityId) {
++        if let Some(entry) = self
++            .window_update_stack
++            .iter_mut()
++            .rev()
++            .find(|entry| entry.window_id == window)
++        {
++            entry.context_entity = Some(owner);
++        }
++    }
++
++    fn window_context_for(&self, window_id: WindowId) -> Option<EntityId> {
++        if let Some(entry) = self
++            .window_update_stack
++            .iter()
++            .rev()
++            .find(|entry| entry.window_id == window_id)
++        {
++            entry.context_entity
++        } else {
++            self.windows.get(window_id)?.as_ref()?.context_entity
++        }
++    }
++
++    /// Refreshes the windows belonging to this context after the current update.
++    pub fn refresh_window_context(&mut self, owner: EntityId) {
++        self.defer(move |cx| {
++            for window in cx.windows.values_mut().filter_map(Option::as_mut) {
++                if window.context_entity == Some(owner) {
++                    window.refresh();
++                }
++            }
++        });
++    }
++
+     pub(crate) fn sync_window_update_display(&mut self, window: &Window) {
+         if let Some(state) = self
+             .window_update_stack
+@@ -1830,19 +1872,22 @@ impl App {
+         let result = self.update(|cx| {
+             let id = cx.windows.insert(None);
+             let handle = WindowHandle::new(id);
++            let context_entity = match &options.kind {
++                crate::WindowKind::AnchoredPopup(popup) => {
++                    cx.window_context_for(popup.parent.window_id())
++                }
++                _ => None,
++            };
+             match Window::new(handle.into(), options, cx) {
+                 Ok(mut window) => {
++                    window.context_entity = context_entity;
+                     cx.window_update_stack.push(WindowUpdateEntry {
+                         window_id: id,
+                         display_id: window.display_id(),
++                        context_entity: window.context_entity,
+                         pending_image_drops: Vec::new(),
+                     });
+                     let root_view = build_root_view(&mut window, cx);
+-                    if let Some(entry) = cx.window_update_stack.pop() {
+-                        for image in entry.pending_image_drops {
+-                            window.drop_image(image).log_err();
+-                        }
+-                    }
+                     window.root.replace(root_view.into());
+                     window.defer(cx, |window: &mut Window, cx| window.appearance_changed(cx));
+ 
+@@ -1857,6 +1902,11 @@ impl App {
+                         .then(Instant::now);
+                     let clear = window.draw(cx);
+                     clear.clear(cx);
++                    if let Some(entry) = cx.window_update_stack.pop() {
++                        for image in entry.pending_image_drops {
++                            window.drop_image(image).log_err();
++                        }
++                    }
+                     if let Some(started) = initial_draw_started {
+                         initial_draw =
+                             Some((window.frame_presented_callback.clone(), started.elapsed()));
+@@ -3614,6 +3664,7 @@ impl App {
+             cx.window_update_stack.push(WindowUpdateEntry {
+                 window_id: window.handle.id,
+                 display_id: window.display_id(),
++                context_entity: window.context_entity,
+                 pending_image_drops: Vec::new(),
+             });
+             update(Some((root_view, &mut window, cx)));
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index ffdc2035..a214fc28 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1559,6 +1559,7 @@ type FramePresentedCallback = Box<dyn FnMut(Duration)>;
+ /// Holds the state for a specific window.
+ pub struct Window {
+     pub(crate) handle: AnyWindowHandle,
++    pub(crate) context_entity: Option<EntityId>,
+     pub(crate) invalidator: WindowInvalidator,
+     pub(crate) removed: bool,
+     pub(crate) platform_window: Box<dyn PlatformWindow>,
+@@ -2811,6 +2812,7 @@ impl Window {
+ 
+         Ok(Window {
+             handle,
++            context_entity: None,
+             invalidator,
+             removed: false,
+             platform_window,
+@@ -3147,6 +3149,17 @@ impl Window {
+         self.handle
+     }
+ 
++    /// Assigns an owner context for this window and anchored popups it opens.
++    pub fn set_context_entity(&mut self, owner: EntityId, cx: &mut App) {
++        self.context_entity = Some(owner);
++        cx.set_window_context_entity(self.handle.id, owner);
++    }
++
++    /// Owner context assigned when the window or its popup parent was mounted.
++    pub fn context_entity(&self) -> Option<EntityId> {
++        self.context_entity
++    }
++
+     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
+     pub fn refresh(&mut self) {
+         if self.invalidator.not_drawing() {

@@ -1,0 +1,1014 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 10:30:18 +0530
+Subject: [PATCH 34/59] windows: retire anchored popups into a passive
+ compositor target
+
+---
+ crates/gpui/src/fast/keyframe_motion.rs       |  15 +
+ crates/gpui/src/gpui.rs                       |   4 +-
+ crates/gpui/src/platform.rs                   |   9 +
+ crates/gpui/src/window.rs                     |  34 +-
+ crates/gpui_platform_windows/src/events.rs    |   3 +
+ crates/gpui_platform_windows/src/fast/mod.rs  |   1 +
+ .../src/fast/popup_exit.rs                    | 271 +++++++++++++++
+ .../src/fast/popup_host/mod.rs                |   1 +
+ .../src/fast/popup_host/panel.rs              |  27 +-
+ crates/gpui_platform_windows/src/platform.rs  |   2 +
+ crates/gpui_platform_windows/src/window.rs    |  37 ++-
+ .../src/fast/composition.rs                   |  25 +-
+ crates/gpui_renderer_d3d11/src/fast/mod.rs    |   1 +
+ .../src/fast/popup_exit.rs                    | 310 ++++++++++++++++++
+ .../src/fast/system_composition.rs            |   4 +
+ 15 files changed, 719 insertions(+), 25 deletions(-)
+ create mode 100644 crates/gpui_platform_windows/src/fast/popup_exit.rs
+ create mode 100644 crates/gpui_renderer_d3d11/src/fast/popup_exit.rs
+
+diff --git a/crates/gpui/src/fast/keyframe_motion.rs b/crates/gpui/src/fast/keyframe_motion.rs
+index 60bf7d25..72138c69 100644
+--- a/crates/gpui/src/fast/keyframe_motion.rs
++++ b/crates/gpui/src/fast/keyframe_motion.rs
+@@ -29,6 +29,21 @@ pub struct CompositorMotion<'a> {
+     pub duration: Duration,
+ }
+ 
++/// Owns a system compositor target with the popup's material attached.
++///
++/// # Safety
++///
++/// The handle must point to a Windows.UI.Composition ContainerVisual on the
++/// calling UI thread and remain valid until the lease is dropped.
++pub unsafe trait PopupExitBackdrop {
++    /// Borrows the container as an opaque COM interface pointer.
++    fn composition_container(&self) -> *mut std::ffi::c_void;
++}
++
++/// Attaches optional native material to a visual-only Windows exit target.
++pub type PopupExitMaterial<'a> =
++    dyn FnMut(isize) -> anyhow::Result<Option<Box<dyn PopupExitBackdrop>>> + 'a;
++
+ /// Starts or clears a retained keyframe motion.
+ #[doc(hidden)]
+ pub enum PlatformMotion<'a> {
+diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
+index 27c905d9..b0c58d50 100644
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -136,7 +136,9 @@ pub use fast::dynamic_textures::{
+ };
+ pub use fast::edge_shimmer::{CompositorEdgeLight, CompositorEdgeShimmer, PlatformEdgeShimmer};
+ pub use fast::file_drag::{ExternalFileDrag, ExternalFileDragCancel, ExternalFileDragResult};
+-pub use fast::keyframe_motion::{CompositorMotion, CompositorMotionKey, PlatformMotion};
++pub use fast::keyframe_motion::{
++    CompositorMotion, CompositorMotionKey, PlatformMotion, PopupExitBackdrop, PopupExitMaterial,
++};
+ pub use fast::layers::scene::{
+     LAYER_TILE_TEXTURE_BASE, LayerContent, LayerFrame, LayerKey, SceneLayers, TileCoord,
+     decode_layer_tile, layer_tile_id, layer_tile_texture_id, painted_path_key,
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index de8cae66..e125f6fc 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1431,6 +1431,15 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         None
+     }
+     fn hide_anchored_popup(&self) {}
++
++    /// Presents a hidden anchored popup's last frame in a non-interactive target.
++    fn play_anchored_popup_exit(
++        &self,
++        _motion: crate::CompositorMotion<'_>,
++        _material: &mut crate::PopupExitMaterial<'_>,
++    ) -> anyhow::Result<()> {
++        Ok(())
++    }
+     fn set_anchored_popup_hit_bounds(&self, _bounds: Option<Bounds<Pixels>>) {}
+     /// Anchor expressed in the placed popup's logical client coordinates.
+     fn anchored_popup_anchor_bounds(&self) -> Option<Bounds<Pixels>> {
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index be5588d5..ffdc2035 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -3709,6 +3709,17 @@ impl Window {
+         self.platform_window.hide_anchored_popup();
+     }
+ 
++    /// Animates the last frame of an already hidden anchored popup. Focus and
++    /// pointer routing stay with the live windows throughout the exit.
++    pub fn play_anchored_popup_exit(
++        &self,
++        motion: crate::CompositorMotion<'_>,
++        material: &mut crate::PopupExitMaterial<'_>,
++    ) -> anyhow::Result<()> {
++        self.platform_window
++            .play_anchored_popup_exit(motion, material)
++    }
++
+     /// Sets the input rectangle for a Windows anchored popup, in logical
+     /// client coordinates. Points outside it can reach windows on the same
+     /// UI thread below the popup. `None` makes the entire client area interactive.
+@@ -5943,7 +5954,10 @@ impl Window {
+         let scale_factor = self.scale_factor;
+         let glyph_origin = origin.scale(scale_factor);
+         let (integer_origin, subpixel_variant) = if is_emoji {
+-            (crate::fast::glyphs::quantize_emoji_origin(glyph_origin), Point::default())
++            (
++                crate::fast::glyphs::quantize_emoji_origin(glyph_origin),
++                Point::default(),
++            )
+         } else {
+             crate::fast::glyphs::quantize_origin(glyph_origin)
+         };
+@@ -5963,9 +5977,16 @@ impl Window {
+         if bounds.size.width.0 == 0 || bounds.size.height.0 == 0 {
+             return Ok((bounds, Vec::new()));
+         }
+-        let (_, bytes) = self.text_system.rasterize_glyph_with_bounds(&params, raster_bounds)?;
++        let (_, bytes) = self
++            .text_system
++            .rasterize_glyph_with_bounds(&params, raster_bounds)?;
+         let bytes = if is_emoji {
+-            bytes.as_chunks::<4>().0.iter().map(|[_, _, _, alpha]| *alpha).collect()
++            bytes
++                .as_chunks::<4>()
++                .0
++                .iter()
++                .map(|[_, _, _, alpha]| *alpha)
++                .collect()
+         } else {
+             bytes
+         };
+@@ -6675,7 +6696,8 @@ impl Window {
+     /// The returned rectangle is in window coordinates and keeps its full
+     /// extent even when the viewport clips it.
+     pub fn visual_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+-        self.visual_scale.map_or(bounds, |state| state.bounds(bounds))
++        self.visual_scale
++            .map_or(bounds, |state| state.bounds(bounds))
+     }
+ 
+     pub(crate) fn with_visual_transform(
+@@ -6691,7 +6713,9 @@ impl Window {
+         } else {
+             1.0
+         };
+-        if factor == 1.0 && style.offset == Point::default() && style.opacity == 1.0
++        if factor == 1.0
++            && style.offset == Point::default()
++            && style.opacity == 1.0
+             && style.clip_insets.is_none()
+         {
+             f(self);
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index b563b993..381d2c7b 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -351,6 +351,9 @@ impl WindowsWindowInner {
+     }
+ 
+     fn handle_destroy_msg(&self) -> Option<isize> {
++        if let Some(platform) = self.platform.upgrade() {
++            platform.popup_exits.cancel_source(self.hwnd);
++        }
+         self.cancel_explicit_file_drag();
+         crate::fast::teardown::on_destroy(&self.state.fast_teardown, self.hwnd);
+         self.destroyed.set(true);
+diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
+index 96513c1a..231cc180 100644
+--- a/crates/gpui_platform_windows/src/fast/mod.rs
++++ b/crates/gpui_platform_windows/src/fast/mod.rs
+@@ -27,6 +27,7 @@ pub(crate) mod minimize_restore;
+ pub(crate) mod native_tests;
+ pub(crate) mod page_wheel;
+ pub(crate) mod pointer_exit;
++pub(crate) mod popup_exit;
+ pub(crate) mod popup_host;
+ pub(crate) mod synthetic_italic;
+ pub(crate) mod teardown;
+diff --git a/crates/gpui_platform_windows/src/fast/popup_exit.rs b/crates/gpui_platform_windows/src/fast/popup_exit.rs
+new file mode 100644
+index 00000000..96203579
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/popup_exit.rs
+@@ -0,0 +1,271 @@
++//! A presentation-only window that never enters GPUI's window registry.
++
++use std::{
++    cell::{Cell, RefCell},
++    rc::{Rc, Weak},
++};
++
++use anyhow::{Context as _, Result};
++use gpui::{CompositorMotion, PopupExitMaterial, Task};
++use gpui_renderer_d3d11::fast::popup_exit::PopupExit;
++use windows::Win32::{
++    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
++    UI::{
++        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
++        WindowsAndMessaging::{
++            DestroyWindow, GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowRect, HWND_TOP,
++            IsWindowVisible, SW_HIDE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW,
++            SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP, WM_DISPLAYCHANGE,
++            WM_DPICHANGED, WM_MOVE, WM_NCDESTROY, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE,
++            WM_THEMECHANGED,
++        },
++    },
++};
++
++use crate::{WindowsWindow, platform::WindowsPlatformInner};
++
++#[derive(Default)]
++pub(crate) struct PopupExits {
++    active: RefCell<Option<Rc<Proxy>>>,
++}
++
++struct Proxy {
++    hwnd: HWND,
++    owner: HWND,
++    source: HWND,
++    platform: Weak<WindowsPlatformInner>,
++    closed: Cell<bool>,
++    hooked: Cell<bool>,
++    visuals: RefCell<Option<(PopupExit, Option<Box<dyn gpui::PopupExitBackdrop>>)>>,
++    deadline: RefCell<Option<Task<()>>>,
++}
++
++impl PopupExits {
++    pub(crate) fn cancel(&self) {
++        let active = self.active.take();
++        if let Some(active) = active {
++            active.close();
++        }
++    }
++
++    pub(crate) fn cancel_source(&self, source: HWND) {
++        if self.has_source(source) {
++            self.cancel();
++        }
++    }
++
++    pub(crate) fn has_source(&self, source: HWND) -> bool {
++        self.active
++            .borrow()
++            .as_ref()
++            .is_some_and(|proxy| proxy.source == source && !proxy.closed.get())
++    }
++}
++
++impl Drop for PopupExits {
++    fn drop(&mut self) {
++        self.cancel();
++    }
++}
++
++pub(crate) fn play(
++    window: &WindowsWindow,
++    motion: CompositorMotion<'_>,
++    material: &mut PopupExitMaterial<'_>,
++) -> Result<()> {
++    let inner = &window.inner;
++    let platform = inner
++        .platform
++        .upgrade()
++        .context("popup platform has closed")?;
++    let popup = inner
++        .anchored_popup
++        .as_ref()
++        .context("window is not an anchored popup")?;
++    platform.popup_exits.cancel();
++    let owner = unsafe { GetAncestor(popup.owner_hwnd.get(), GA_ROOTOWNER) };
++    if inner.destroyed.get()
++        || unsafe { IsWindowVisible(inner.hwnd) }.as_bool()
++        || owner.is_invalid()
++        || !unsafe { IsWindowVisible(owner) }.as_bool()
++        || !owner_is_foreground(owner)
++    {
++        return Ok(());
++    }
++    let mut rect = RECT::default();
++    unsafe { GetWindowRect(inner.hwnd, &mut rect) }?;
++    let dpi = window.state.scale_factor.get();
++    let (left, top, right, bottom) = travel_margin(&motion, dpi);
++    rect.left -= left;
++    rect.top -= top;
++    rect.right += right;
++    rect.bottom += bottom;
++    let keys: Vec<_> = motion
++        .keys
++        .iter()
++        .map(|key| gpui::CompositorMotionKey {
++            offset: key.offset
++                + gpui::point(gpui::px(left as f32 / dpi), gpui::px(top as f32 / dpi)),
++            ..*key
++        })
++        .collect();
++    let motion = CompositorMotion {
++        keys: &keys,
++        ..motion
++    };
++    let hwnd = super::popup_host::create_visual(HWND::default(), owner)
++        .context("creating a popup exit window")?;
++    let proxy = Rc::new(Proxy {
++        hwnd,
++        owner,
++        source: inner.hwnd,
++        platform: Rc::downgrade(&platform),
++        closed: Cell::new(false),
++        hooked: Cell::new(false),
++        visuals: RefCell::new(None),
++        deadline: RefCell::new(None),
++    });
++    let key = Rc::as_ptr(&proxy) as usize;
++    anyhow::ensure!(
++        unsafe { SetWindowSubclass(owner, Some(owner_proc), key, key) }.as_bool(),
++        "installing a popup exit owner hook"
++    );
++    proxy.hooked.set(true);
++    let material = material(hwnd.0 as isize)?;
++    let foreground = {
++        let renderer = window.state.renderer.try_borrow()?;
++        PopupExit::start(
++            &renderer,
++            hwnd,
++            window.state.scale_factor.get(),
++            &motion,
++            material.as_deref(),
++        )?
++    };
++    anyhow::ensure!(!proxy.closed.get(), "popup exit owner has changed");
++    proxy.visuals.replace(Some((foreground, material)));
++    platform.popup_exits.active.replace(Some(proxy.clone()));
++    unsafe {
++        SetWindowPos(
++            hwnd,
++            Some(HWND_TOP),
++            rect.left,
++            rect.top,
++            rect.right - rect.left,
++            rect.bottom - rect.top,
++            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
++        )
++    }
++    .inspect_err(|_| platform.popup_exits.cancel())?;
++    if !proxy.closed.get() {
++        proxy.schedule_expiry(&platform, window, motion.duration);
++    }
++    Ok(())
++}
++
++fn travel_margin(motion: &CompositorMotion<'_>, dpi: f32) -> (i32, i32, i32, i32) {
++    let mut left = 0.0_f32;
++    let mut top = 0.0_f32;
++    let mut right = 0.0_f32;
++    let mut bottom = 0.0_f32;
++    for key in motion.keys {
++        let x = f32::from(key.offset.x);
++        let y = f32::from(key.offset.y);
++        left = left.max(-x);
++        right = right.max(x);
++        top = top.max(-y);
++        bottom = bottom.max(y);
++    }
++    let extent = |dips: f32| (dips * dpi).ceil() as i32;
++    (extent(left), extent(top), extent(right), extent(bottom))
++}
++
++fn owner_is_foreground(owner: HWND) -> bool {
++    let foreground = unsafe { GetForegroundWindow() };
++    unsafe { GetAncestor(foreground, GA_ROOTOWNER) == owner }
++}
++
++impl Proxy {
++    fn schedule_expiry(
++        self: &Rc<Self>,
++        platform: &Rc<WindowsPlatformInner>,
++        window: &WindowsWindow,
++        duration: std::time::Duration,
++    ) {
++        let proxy = Rc::downgrade(self);
++        let platform = Rc::downgrade(platform);
++        let timer = window.inner.executor.background_executor().timer(duration);
++        self.deadline
++            .replace(Some(window.inner.executor.spawn(async move {
++                timer.await;
++                if let (Some(proxy), Some(platform)) = (proxy.upgrade(), platform.upgrade())
++                    && !proxy.closed.get()
++                {
++                    if let Some(task) = proxy.deadline.take() {
++                        task.detach();
++                    }
++                    platform.popup_exits.cancel_source(proxy.source);
++                }
++            })));
++    }
++
++    fn close(&self) {
++        if self.closed.replace(true) {
++            return;
++        }
++        drop(self.deadline.take());
++        unsafe {
++            if self.hooked.replace(false) {
++                let _ = RemoveWindowSubclass(
++                    self.owner,
++                    Some(owner_proc),
++                    self as *const Self as usize,
++                );
++            }
++            let _ = ShowWindow(self.hwnd, SW_HIDE);
++        }
++        drop(self.visuals.take());
++        unsafe { DestroyWindow(self.hwnd) }.ok();
++    }
++}
++
++impl Drop for Proxy {
++    fn drop(&mut self) {
++        self.close();
++    }
++}
++
++unsafe extern "system" fn owner_proc(
++    hwnd: HWND,
++    msg: u32,
++    wparam: WPARAM,
++    lparam: LPARAM,
++    _id: usize,
++    data: usize,
++) -> LRESULT {
++    if matches!(
++        msg,
++        WM_NCDESTROY
++            | WM_DPICHANGED
++            | WM_DISPLAYCHANGE
++            | WM_MOVE
++            | WM_SIZE
++            | WM_SETTINGCHANGE
++            | WM_THEMECHANGED
++    ) || (matches!(msg, WM_SHOWWINDOW | WM_ACTIVATEAPP) && wparam.0 == 0)
++        || (msg == WM_ACTIVATE && wparam.0 as u16 as u32 == WA_INACTIVE)
++    {
++        let pointer = data as *const Proxy;
++        // The installed subclass is removed before the owning Rc can drop.
++        // Retain it across destruction messages that can reenter the platform.
++        let proxy = unsafe {
++            Rc::increment_strong_count(pointer);
++            Rc::from_raw(pointer)
++        };
++        if let Some(platform) = proxy.platform.upgrade() {
++            platform.popup_exits.cancel_source(proxy.source);
++        }
++        proxy.close();
++    }
++    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
++}
+diff --git a/crates/gpui_platform_windows/src/fast/popup_host/mod.rs b/crates/gpui_platform_windows/src/fast/popup_host/mod.rs
+index 31dd3189..d7df8c94 100644
+--- a/crates/gpui_platform_windows/src/fast/popup_host/mod.rs
++++ b/crates/gpui_platform_windows/src/fast/popup_host/mod.rs
+@@ -40,6 +40,7 @@
+ //! popup's windows are left out of the control and content views ([`uia`]).
+ 
+ mod panel;
++pub(super) use panel::create_visual;
+ mod room;
+ mod uia;
+ 
+diff --git a/crates/gpui_platform_windows/src/fast/popup_host/panel.rs b/crates/gpui_platform_windows/src/fast/popup_host/panel.rs
+index ad3a7a8b..c221ff0f 100644
+--- a/crates/gpui_platform_windows/src/fast/popup_host/panel.rs
++++ b/crates/gpui_platform_windows/src/fast/popup_host/panel.rs
+@@ -102,6 +102,21 @@ thread_local! {
+ /// by the first and taking nothing until it is shaped. Input goes to GPUI
+ /// window `window`.
+ pub(super) fn create(window: HWND, owner: HWND) -> Option<(HWND, HWND)> {
++    let visual = create_visual(window, owner)?;
++    let Some(input) = make(
++        INPUT_CLASS,
++        WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
++        window,
++        visual,
++    ) else {
++        let _ = unsafe { DestroyWindow(visual) };
++        return None;
++    };
++    set_shape(input, &[]);
++    Some((visual, input))
++}
++
++pub(in crate::fast) fn create_visual(window: HWND, owner: HWND) -> Option<HWND> {
+     register();
+     let visual = make(
+         VISUAL_CLASS,
+@@ -115,17 +130,7 @@ pub(super) fn create(window: HWND, owner: HWND) -> Option<(HWND, HWND)> {
+     )?;
+     // A layered window shows nothing until it is given an opacity.
+     unsafe { SetLayeredWindowAttributes(visual, COLORREF(0), 255, LWA_ALPHA) }.log_err();
+-    let Some(input) = make(
+-        INPUT_CLASS,
+-        WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+-        window,
+-        visual,
+-    ) else {
+-        let _ = unsafe { DestroyWindow(visual) };
+-        return None;
+-    };
+-    set_shape(input, &[]);
+-    Some((visual, input))
++    Some(visual)
+ }
+ 
+ fn make(class: PCWSTR, style: WINDOW_EX_STYLE, window: HWND, owner: HWND) -> Option<HWND> {
+diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
+index 0e24a626..8adbfd92 100644
+--- a/crates/gpui_platform_windows/src/platform.rs
++++ b/crates/gpui_platform_windows/src/platform.rs
+@@ -83,6 +83,7 @@ pub struct WindowsPlatform {
+ pub(crate) struct WindowsPlatformInner {
+     pub(crate) fast_attached: bool,
+     pub(crate) popup_focus: crate::window::anchored_popup::PopupFocusTracker,
++    pub(crate) popup_exits: crate::fast::popup_exit::PopupExits,
+     state: WindowsPlatformState,
+     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+     // The below members will never change throughout the entire lifecycle of the app.
+@@ -1262,6 +1263,7 @@ impl WindowsPlatformInner {
+             state,
+             fast_attached: context.fast_attached,
+             popup_focus: Default::default(),
++            popup_exits: Default::default(),
+             raw_window_handles: context.raw_window_handles.clone(),
+             foreground_executor: ForegroundExecutor::new(dispatcher.clone()),
+             dispatcher,
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index f56adc6e..0abdbf2f 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -23,13 +23,8 @@ use windows::{
+         Graphics::Dwm::*,
+         Graphics::Gdi::*,
+         System::{
+-            Com::*,
+-            DataExchange::RegisterClipboardFormatW,
+-            Diagnostics::Debug::MessageBeep,
+-            LibraryLoader::*,
+-            Memory::*,
+-            Ole::*,
+-            SystemServices::*,
++            Com::*, DataExchange::RegisterClipboardFormatW, Diagnostics::Debug::MessageBeep,
++            LibraryLoader::*, Memory::*, Ole::*, SystemServices::*,
+         },
+         UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+     },
+@@ -362,6 +357,14 @@ impl WindowsWindowInner {
+         self.anchored_popup.is_some()
+     }
+ 
++    fn is_presenting_popup_exit(&self) -> bool {
++        self.is_anchored_popup()
++            && self
++                .platform
++                .upgrade()
++                .is_some_and(|platform| platform.popup_exits.has_source(self.hwnd))
++    }
++
+     pub(crate) fn is_grabbing_popup(&self) -> bool {
+         self.anchored_popup
+             .as_ref()
+@@ -633,6 +636,9 @@ impl WindowsWindow {
+             graphics,
+             draw_coordinator,
+         } = creation_info;
++        if is_anchored_popup && let Some(platform) = platform.upgrade() {
++            platform.popup_exits.cancel();
++        }
+         let hosted_child = params
+             .native_child_parent
+             .map(|parent| {
+@@ -1384,10 +1390,16 @@ impl PlatformWindow for WindowsWindow {
+     }
+ 
+     fn draw(&self, scene: &Scene) {
++        if self.inner.is_presenting_popup_exit() {
++            return;
++        }
+         crate::fast::teardown::draw(self, scene);
+     }
+ 
+     fn draw_composed(&self, scene: ComposedScene<'_>) {
++        if self.inner.is_presenting_popup_exit() {
++            return;
++        }
+         crate::fast::composition::draw_composed(self, scene);
+         crate::fast::frame_schedule::schedule_frame(self);
+     }
+@@ -1493,6 +1505,14 @@ impl PlatformWindow for WindowsWindow {
+         }
+     }
+ 
++    fn play_anchored_popup_exit(
++        &self,
++        motion: gpui::CompositorMotion<'_>,
++        material: &mut gpui::PopupExitMaterial<'_>,
++    ) -> anyhow::Result<()> {
++        crate::fast::popup_exit::play(self, motion, material)
++    }
++
+     fn show_anchored_popup(&self, options: &popup::PopupOptions, size: Size<Pixels>, focus: bool) {
+         let Some(popup) = self.inner.anchored_popup.as_ref() else {
+             return;
+@@ -1500,6 +1520,9 @@ impl PlatformWindow for WindowsWindow {
+         if self.inner.destroyed.get() {
+             return;
+         }
++        if let Some(platform) = self.inner.platform.upgrade() {
++            platform.popup_exits.cancel();
++        }
+         let Some(placement) =
+             resolve_anchored_popup_placement(&self.inner.platform, options, size).log_err()
+         else {
+diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+index 374a83a6..cf08ffc9 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+@@ -53,7 +53,12 @@ use super::composition_scene::whole_scene_layer;
+ 
+ /// Returns an owned COM reference for the window's current graphics device.
+ pub fn system_device(renderer: &DirectXRenderer) -> Result<IUnknown> {
+-    Ok(renderer.devices.as_ref().context("renderer graphics device")?.device.cast()?)
++    Ok(renderer
++        .devices
++        .as_ref()
++        .context("renderer graphics device")?
++        .device
++        .cast()?)
+ }
+ 
+ /// The renderer's window composition state.
+@@ -504,6 +509,24 @@ fn set_system_order(
+ }
+ 
+ impl DirectXComposition {
++    pub(super) fn exit_root(&self) -> Option<&IDCompositionVisual> {
++        self.tree.as_ref().map(|tree| &tree.root)
++    }
++
++    pub(super) fn exit_layers(
++        &self,
++    ) -> impl Iterator<Item = Result<(&IDXGISwapChain1, Point<DevicePixels>)>> {
++        self.surfaces
++            .iter()
++            .filter(|surface| self.base != Some(surface.id))
++            .map(|surface| {
++                let render = self
++                    .overlays
++                    .get(&surface.id)
++                    .context("popup exit cannot mirror an external composition surface")?;
++                Ok((&render.swap_chain, surface.window_origin))
++            })
++    }
+     pub(crate) fn can_change_backend(&self) -> bool {
+         self.base.is_none() && self.native_surfaces.is_empty()
+     }
+diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+index b2b58820..4a472b0c 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+@@ -20,6 +20,7 @@ pub(crate) mod layers;
+ pub(crate) mod occlusion;
+ pub(crate) mod opaque_tiles;
+ pub(crate) mod partial;
++pub mod popup_exit;
+ pub mod popup_surface;
+ pub(crate) mod rounded_clip;
+ pub(crate) mod system_composition;
+diff --git a/crates/gpui_renderer_d3d11/src/fast/popup_exit.rs b/crates/gpui_renderer_d3d11/src/fast/popup_exit.rs
+new file mode 100644
+index 00000000..0c7457a9
+--- /dev/null
++++ b/crates/gpui_renderer_d3d11/src/fast/popup_exit.rs
+@@ -0,0 +1,310 @@
++//! Temporarily presents a hidden window's existing visual tree in a passive
++//! HWND. The tree returns to its original target before the next show.
++
++use anyhow::{Context as _, Result};
++use gpui::{CompositorMotion, PopupExitBackdrop};
++use windows::{
++    UI::Composition::{Compositor, ContainerVisual, Desktop::DesktopWindowTarget},
++    Win32::{
++        Foundation::HWND,
++        Graphics::DirectComposition::{
++            IDCompositionAnimation, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
++        },
++        System::WinRT::Composition::{ICompositorDesktopInterop, ICompositorInterop},
++    },
++    core::Interface as _,
++};
++use windows_numerics::{Vector2, Vector3};
++
++use crate::D3D11Renderer;
++
++use super::keyframe_motion::KeyframeMotion;
++
++/// Owns a temporary target for an already presented frame.
++pub struct PopupExit {
++    _system: Option<SystemExit>,
++    _legacy: Option<LegacyExit>,
++    _with_material: Option<MaterialExit>,
++}
++
++impl PopupExit {
++    /// Moves the last presented visual tree without rebuilding or presenting a scene.
++    pub fn start(
++        renderer: &D3D11Renderer,
++        hwnd: HWND,
++        dpi: f32,
++        motion: &CompositorMotion<'_>,
++        material: Option<&dyn PopupExitBackdrop>,
++    ) -> Result<Self> {
++        anyhow::ensure!(renderer.swap_chain_presents > 0, "window has not presented");
++        if let Some(material) = material {
++            return Ok(Self {
++                _system: None,
++                _legacy: None,
++                _with_material: Some(MaterialExit::start(renderer, material, dpi, motion)?),
++            });
++        }
++        if let Some(system) = &renderer.system_composition {
++            let (compositor, source, content) = system.exit_target();
++            return Ok(Self {
++                _system: Some(SystemExit::start(
++                    compositor, source, content, hwnd, dpi, motion,
++                )?),
++                _legacy: None,
++                _with_material: None,
++            });
++        }
++        let direct = renderer
++            .direct_composition
++            .as_ref()
++            .context("missing composition target")?;
++        let content = renderer
++            .fast_composition
++            .exit_root()
++            .unwrap_or(&direct.comp_visual);
++        Ok(Self {
++            _system: None,
++            _with_material: None,
++            _legacy: Some(LegacyExit::start(
++                &direct.comp_device,
++                &direct.comp_target,
++                content,
++                hwnd,
++                dpi,
++                motion,
++            )?),
++        })
++    }
++}
++
++struct MaterialExit {
++    parent: ContainerVisual,
++    foreground: ContainerVisual,
++    _motion: KeyframeMotion,
++}
++
++impl MaterialExit {
++    fn start(
++        renderer: &D3D11Renderer,
++        material: &dyn PopupExitBackdrop,
++        dpi: f32,
++        motion: &CompositorMotion<'_>,
++    ) -> Result<Self> {
++        let raw = material.composition_container();
++        // PopupExitBackdrop guarantees a live ContainerVisual while borrowed.
++        let parent = unsafe { ContainerVisual::from_raw_borrowed(&raw) }
++            .context("missing popup material container")?;
++        let compositor = parent.Compositor()?;
++        let interop = compositor.cast::<ICompositorInterop>()?;
++        let foreground = compositor.CreateContainerVisual()?;
++        let bounds = Vector2::new(renderer.width as f32, renderer.height as f32);
++        parent.SetSize(bounds)?;
++        foreground.SetSize(bounds)?;
++        let base = renderer
++            .resources
++            .as_ref()
++            .and_then(|resources| resources.swap_chain.as_ref())
++            .context("missing popup swap chain")?;
++        let add =
++            |swap_chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain1, origin| -> Result<()> {
++                let sprite = compositor.CreateSpriteVisual()?;
++                let surface = unsafe { interop.CreateCompositionSurfaceForSwapChain(swap_chain) }?;
++                sprite.SetSize(bounds)?;
++                sprite.SetOffset(origin)?;
++                sprite.SetBrush(&compositor.CreateSurfaceBrushWithSurface(&surface)?)?;
++                foreground.Children()?.InsertAtTop(&sprite)?;
++                Ok(())
++            };
++        add(base, Vector3::new(0.0, 0.0, 0.0))?;
++        for layer in renderer.fast_composition.exit_layers() {
++            let (swap_chain, origin) = layer?;
++            add(
++                swap_chain,
++                Vector3::new(origin.x.0 as f32, origin.y.0 as f32, 0.0),
++            )?;
++        }
++        // Fade the foreground and material together after composing them.
++        let motion = KeyframeMotion::start(
++            &compositor,
++            parent,
++            dpi,
++            CompositorMotion {
++                keys: motion.keys,
++                center: motion.center,
++                duration: motion.duration,
++            },
++            Box::new(|| {}),
++        )?;
++        parent.Children()?.InsertAtTop(&foreground)?;
++        Ok(Self {
++            parent: parent.clone(),
++            foreground,
++            _motion: motion,
++        })
++    }
++}
++
++impl Drop for MaterialExit {
++    fn drop(&mut self) {
++        if let Ok(children) = self.parent.Children() {
++            children.Remove(&self.foreground).ok();
++        }
++    }
++}
++
++struct SystemExit {
++    source: DesktopWindowTarget,
++    target: DesktopWindowTarget,
++    content: ContainerVisual,
++    wrapper: ContainerVisual,
++    detached: bool,
++    motion: Option<KeyframeMotion>,
++}
++
++impl SystemExit {
++    fn start(
++        compositor: &Compositor,
++        source: &DesktopWindowTarget,
++        content: &ContainerVisual,
++        hwnd: HWND,
++        dpi: f32,
++        motion: &CompositorMotion<'_>,
++    ) -> Result<Self> {
++        let interop = compositor.cast::<ICompositorDesktopInterop>()?;
++        let mut exit = Self {
++            source: source.clone(),
++            target: unsafe { interop.CreateDesktopWindowTarget(hwnd, true) }?,
++            content: content.clone(),
++            wrapper: compositor.CreateLayerVisual()?.cast()?,
++            detached: false,
++            motion: None,
++        };
++        exit.wrapper.SetSize(content.Size()?)?;
++        exit.motion = Some(KeyframeMotion::start(
++            compositor,
++            &exit.wrapper,
++            dpi,
++            CompositorMotion {
++                keys: motion.keys,
++                center: motion.center,
++                duration: motion.duration,
++            },
++            Box::new(|| {}),
++        )?);
++        exit.source.SetRoot(None)?;
++        exit.detached = true;
++        exit.wrapper.Children()?.InsertAtTop(content)?;
++        exit.target.SetRoot(&exit.wrapper)?;
++        Ok(exit)
++    }
++}
++
++impl Drop for SystemExit {
++    fn drop(&mut self) {
++        self.motion.take();
++        self.target.SetRoot(None).ok();
++        if self.detached {
++            if let Ok(children) = self.wrapper.Children() {
++                children.Remove(&self.content).ok();
++            }
++            self.source.SetRoot(&self.content).ok();
++        }
++        self.target.Close().ok();
++    }
++}
++
++struct LegacyExit {
++    device: IDCompositionDevice,
++    source: IDCompositionTarget,
++    target: IDCompositionTarget,
++    content: IDCompositionVisual,
++    wrapper: IDCompositionVisual,
++    detached: bool,
++}
++
++impl LegacyExit {
++    fn start(
++        device: &IDCompositionDevice,
++        source: &IDCompositionTarget,
++        content: &IDCompositionVisual,
++        hwnd: HWND,
++        dpi: f32,
++        motion: &CompositorMotion<'_>,
++    ) -> Result<Self> {
++        // The popup API uses translation, uniform scale and opacity. A
++        // DirectComposition effect group supplies opacity on legacy visuals.
++        anyhow::ensure!(
++            motion.keys.iter().all(|key| key.rotation_degrees == 0.0),
++            "legacy popup exit does not support rotation"
++        );
++        let mut exit = Self {
++            device: device.clone(),
++            source: source.clone(),
++            target: unsafe { device.CreateTargetForHwnd(hwnd, true) }?,
++            content: content.clone(),
++            wrapper: unsafe { device.CreateVisual() }?,
++            detached: false,
++        };
++        let zoom = animation(device, motion, |key| key.scale)?;
++        let opacity = animation(device, motion, |key| key.opacity)?;
++        let x = animation(device, motion, |key| f32::from(key.offset.x) * dpi)?;
++        let y = animation(device, motion, |key| f32::from(key.offset.y) * dpi)?;
++        unsafe {
++            let transform = device.CreateScaleTransform()?;
++            transform.SetCenterX2(f32::from(motion.center.x) * dpi)?;
++            transform.SetCenterY2(f32::from(motion.center.y) * dpi)?;
++            transform.SetScaleX(&zoom)?;
++            transform.SetScaleY(&zoom)?;
++            let effect = device.CreateEffectGroup()?;
++            effect.SetOpacity(&opacity)?;
++            exit.wrapper.SetTransform(&transform)?;
++            exit.wrapper.SetEffect(&effect)?;
++            exit.wrapper.SetOffsetX(&x)?;
++            exit.wrapper.SetOffsetY(&y)?;
++            source.SetRoot(None)?;
++            exit.detached = true;
++            exit.wrapper.AddVisual(content, false, None)?;
++            exit.target.SetRoot(&exit.wrapper)?;
++            device.Commit()?;
++        }
++        Ok(exit)
++    }
++}
++
++impl Drop for LegacyExit {
++    fn drop(&mut self) {
++        unsafe {
++            self.target.SetRoot(None).ok();
++            if self.detached {
++                self.wrapper.RemoveVisual(&self.content).ok();
++                self.source.SetRoot(&self.content).ok();
++            }
++            self.device.Commit().ok();
++        }
++    }
++}
++
++fn animation(
++    device: &IDCompositionDevice,
++    motion: &CompositorMotion<'_>,
++    value: impl Fn(&gpui::CompositorMotionKey) -> f32,
++) -> Result<IDCompositionAnimation> {
++    let animation = unsafe { device.CreateAnimation() }?;
++    let seconds = motion.duration.as_secs_f64();
++    for (from, to) in motion.keys.iter().zip(motion.keys.iter().skip(1)) {
++        let delta_seconds = motion.duration.as_secs_f32() * (to.time - from.time);
++        anyhow::ensure!(delta_seconds > 0.0, "popup exit keyframes must be ordered");
++        unsafe {
++            animation.AddCubic(
++                seconds * f64::from(from.time),
++                value(from),
++                (value(to) - value(from)) / delta_seconds,
++                0.0,
++                0.0,
++            )?;
++        }
++    }
++    let last = motion.keys.last().context("popup exit needs keyframes")?;
++    unsafe { animation.End(seconds, value(last)) }?;
++    Ok(animation)
++}
+diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+index 560b0be4..d49eb749 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+@@ -52,6 +52,10 @@ struct Layer {
+ }
+ 
+ impl SystemComposition {
++    pub(super) fn exit_target(&self) -> (&Compositor, &DesktopWindowTarget, &ContainerVisual) {
++        (&self.compositor, &self.target, &self.root)
++    }
++
+     pub(crate) fn prepare() -> Result<Compositor> {
+         // An attached application owns the thread and queue. Creating a
+         // second controller would give GPUI the wrong shutdown authority.

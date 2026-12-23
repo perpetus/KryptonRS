@@ -23,6 +23,7 @@ pub(super) fn install(table: &mut KrShellUI) {
     table.upsert_folder = Some(upsert);
     table.remove_folder = Some(remove);
     table.request_folder_rename = Some(request_folder_rename);
+    table.request_feed_folder = Some(request_feed_folder);
     table.show_tab_rename_editor = Some(show_tab_rename);
 }
 
@@ -159,6 +160,24 @@ unsafe extern "C" fn request_folder_rename(
         }
         #[cfg(not(feature = "embed-shell"))]
         let _ = (shell, space, folder);
+        KrResult_KR_OK
+    })
+}
+
+unsafe extern "C" fn request_feed_folder(handle: *mut c_void, space: u64) -> KrResult {
+    with_result(handle, |shell| {
+        let Some(space) = SpaceId::from_raw(space) else {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
+        };
+        #[cfg(feature = "embed-shell")]
+        {
+            let eligible = interaction_guard(shell);
+            shell.defer_session(move |session, cx| {
+                session.request_feed_folder(space, eligible, cx);
+            });
+        }
+        #[cfg(not(feature = "embed-shell"))]
+        let _ = (shell, space);
         KrResult_KR_OK
     })
 }

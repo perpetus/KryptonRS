@@ -6,6 +6,38 @@ use gpui::{Pixels, Rgba, px};
 
 use crate::color::{argb, rgb};
 
+/// Workspace dialog geometry from the platform ContentDialog template.
+pub mod dialog {
+    use gpui::{Pixels, px};
+
+    /// `ContentDialogMinWidth`.
+    pub const MIN_WIDTH: Pixels = px(320.0);
+    /// `ContentDialogMaxWidth`.
+    pub const MAX_WIDTH: Pixels = px(548.0);
+}
+
+/// Swipe-to-create edge badge geometry.
+pub mod swipe_add {
+    use gpui::{Pixels, px};
+
+    /// Width of the sliding badge container.
+    pub const CONTAINER: f32 = 100.0;
+    /// Radial glow width.
+    pub const GRADIENT: Pixels = px(200.0);
+    /// Badge diameter.
+    pub const BADGE: Pixels = px(30.0);
+    /// Inset from the edge.
+    pub const INSET: Pixels = px(10.0);
+    /// Badge progress stroke.
+    pub const STROKE: Pixels = px(2.4);
+    /// Full circle after the commit threshold is reached.
+    pub const READY_STROKE: Pixels = px(15.0);
+    /// Fraction of the badge occupied by its glyph.
+    pub const ICON_FRACTION: f32 = 0.55;
+    /// White tint mixed into the edge badge.
+    pub const MIX_WHITE: u32 = 0xFF_FF_FF;
+}
+
 /// Default workspace theme accent and opacity range (`theme`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThemeTokens {
@@ -117,6 +149,8 @@ pub struct WorkspaceFooterTokens {
     pub gap: Pixels,
     pub icon_size: Pixels,
     pub inactive_opacity: f32,
+    /// Opacity of the other icons while one is being moved.
+    pub reorder_opacity: f32,
 }
 
 /// Default `workspaceFooter` tokens.
@@ -125,6 +159,7 @@ pub const WORKSPACE_FOOTER: WorkspaceFooterTokens = WorkspaceFooterTokens {
     gap: px(3.0),
     icon_size: px(12.0),
     inactive_opacity: 0.4,
+    reorder_opacity: 0.2,
 };
 
 /// Inline Space creation drawer tokens (`design/tokens/space-creation.json`).

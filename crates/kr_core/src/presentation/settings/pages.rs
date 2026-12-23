@@ -116,7 +116,8 @@ fn entry_visible(
                     | SettingsControl::DownloadLocation
                     | SettingsControl::Version
                     | SettingsControl::ReleaseNotes
-                    | SettingsControl::ArchiveInactiveTabs => true,
+                    | SettingsControl::ArchiveInactiveTabs
+                    | SettingsControl::InboxPreviews => true,
                 }
         }
         SettingsEntryKind::Action(action) => source.browser.supports_action(action),

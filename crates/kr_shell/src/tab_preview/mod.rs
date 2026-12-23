@@ -318,6 +318,7 @@ impl TabPreviewHost {
         let updated = popup.update(cx, |view, window, cx| {
             view.clear(cx);
             window.hide_anchored_popup();
+            view.play_exit(window, cx);
         });
         if updated.is_err() {
             self.popup = None;

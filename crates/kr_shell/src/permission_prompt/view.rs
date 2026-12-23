@@ -58,6 +58,7 @@ pub(super) struct PermissionPromptView {
     entry_generation: u64,
     popup_entrance: AnchoredEntrance,
     anchor: Option<Bounds<Pixels>>,
+    rtl: bool,
 }
 
 impl PermissionPromptView {
@@ -91,6 +92,7 @@ impl PermissionPromptView {
             entry_generation: 0,
             popup_entrance: AnchoredEntrance::default(),
             anchor: None,
+            rtl: false,
         };
         this.sync_from_session(frame, window, cx);
         // Initial focus lands on "Don't allow", matching `permission_prompt.cpp:126`.
@@ -127,6 +129,25 @@ impl PermissionPromptView {
         cx.notify();
     }
 
+    pub(super) fn play_exit(&self, window: &Window, cx: &gpui::App) {
+        if !self
+            .session
+            .upgrade()
+            .is_some_and(|session| session.read(cx).presented())
+        {
+            return;
+        }
+        let card = Bounds::new(point(px(0.0), px(0.0)), window.viewport_size());
+        crate::chrome::anchored_exit::play(
+            window,
+            card,
+            self.rtl,
+            backdrop_spec(Rect::default(), window.scale_factor(), cx).material,
+            self.backdrop.as_deref(),
+            cx,
+        );
+    }
+
     pub(super) fn sync_from_session(
         &mut self,
         frame: Rect,
@@ -142,6 +163,7 @@ impl PermissionPromptView {
             return;
         };
         let guard = session_entity.read(cx);
+        self.rtl = guard.store().window().right_to_left;
         let Some(prompt) = guard.store().permissions().prompt() else {
             self.snapshot = None;
             cx.notify();

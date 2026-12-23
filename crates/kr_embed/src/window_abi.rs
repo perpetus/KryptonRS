@@ -8,6 +8,8 @@
 use std::ffi::c_void;
 
 use kr_abi_types::{KrImage, KrLayoutPrefs, KrShellUI, KrTheme, KrWindowState};
+#[cfg(feature = "embed-shell")]
+use kr_abi_types::{KrResult, KrResult_KR_ERR_UNSUPPORTED, KrResult_KR_OK};
 use kr_core::{
     core::{color::Color, flags::Flags, ids::ImageId},
     model::{
@@ -16,12 +18,14 @@ use kr_core::{
     },
 };
 
-#[cfg(not(feature = "embed-shell"))]
-use crate::reentrancy;
+#[cfg(feature = "embed-shell")]
+use crate::spike::with_result;
 use crate::{
     abi_input::{Record, bytes, field, rect},
-    spike::{with_live, with_shell},
+    spike::with_shell,
 };
+#[cfg(not(feature = "embed-shell"))]
+use crate::{reentrancy, spike::with_live};
 
 pub(super) fn install(table: &mut KrShellUI) {
     table.set_window_state = Some(set_window);
@@ -30,6 +34,25 @@ pub(super) fn install(table: &mut KrShellUI) {
     table.set_text_direction = Some(set_text_direction);
     table.put_image = Some(put_image);
     table.drop_image = Some(drop_image);
+    #[cfg(feature = "embed-shell")]
+    {
+        table.toggle_sidebar = Some(toggle_sidebar);
+    }
+}
+
+/// The browser's show/hide sidebar shortcut (`shell.cpp:877-900`).
+#[cfg(feature = "embed-shell")]
+extern "C" fn toggle_sidebar(handle: *mut c_void) -> KrResult {
+    with_result(handle, |shell| {
+        if !shell.snapshot().can_toggle_sidebar() {
+            return KrResult_KR_ERR_UNSUPPORTED;
+        }
+        shell.mutate_session(
+            |store, snapshot| (store.toggle_sidebar_visibility(&snapshot.layout), ()),
+            |_, (), _| {},
+        );
+        KrResult_KR_OK
+    })
 }
 
 unsafe extern "C" fn set_window(handle: *mut c_void, data: *const KrWindowState) {
@@ -55,21 +78,7 @@ unsafe extern "C" fn set_window(handle: *mut c_void, data: *const KrWindowState)
             client,
         };
         #[cfg(feature = "embed-shell")]
-        {
-            shell.snapshot_mut().record_window_state(state);
-            shell.mutate_session(
-                move |store, _| {
-                    let update = store.set_window_state(state);
-                    (update.changes, update.refresh_downloads)
-                },
-                |shell, refresh_downloads, cx| {
-                    if refresh_downloads {
-                        let id = shell.id;
-                        cx.defer(move |cx| with_live(id, |live| live.host.refresh_downloads(cx)));
-                    }
-                },
-            );
-        }
+        shell.publish_window_state(state);
         #[cfg(not(feature = "embed-shell"))]
         {
             let (previous, update) = {

@@ -5,9 +5,23 @@
 //! (`Flags<Dirty>`) to narrow entity notifications in the same turn, and
 //! executes host effects and drag intents outside the `Store` borrow.
 
+mod appearance_editors;
+mod chrome_text;
+mod closing;
+mod containers;
+mod dictation;
+mod feed_folder;
+pub(crate) mod inbox;
+pub(crate) mod library;
 pub(crate) mod live_folder;
+mod multi_page;
+mod onboarding;
 pub(crate) mod rename;
 pub(crate) mod rename_flyout;
+mod spaces;
+mod tab_commands;
+mod window_buttons;
+pub use window_buttons::WindowButtonPointer;
 
 use std::{
     cell::{Cell, RefCell},
@@ -24,18 +38,21 @@ use gpui::{
 use kr_core::{
     core::{
         color::Color,
-        flags::Flags,
         geometry::{Point, Rect},
         ids::{FolderId, ImageId, ProfileId, SpaceId, SplitGroupId, TabId, TaskId},
         result::Result as CoreResult,
     },
-    layout::shell_layout::{ShellLayout, ShellLayoutInput, compute_layout},
+    layout::{
+        page_frame::frame_page,
+        shell_layout::{ShellLayout, ShellLayoutInput, compute_layout},
+        window_buttons::WindowButtonTargets,
+    },
     model::{
         browser_tools::{PermissionPrompt, TaskColumn, TaskFilter},
         containers::{Container, ContainerCatalog, ContainerEdit},
         folder::Folder,
         glass::glass_transparent_chrome,
-        layout::{CompactMode, LayoutPrefs, TabLayout, ToolbarLayout, tab_layout_of},
+        layout::{CompactMode, LayoutFlag, LayoutPrefs, TabLayout, ToolbarLayout, tab_layout_of},
         loading_progress::LoadProgressUpdate,
         menu::{MenuKind, MenuTree},
         multi_page::split::SplitGroup,
@@ -53,18 +70,17 @@ use kr_core::{
     },
     presentation::{
         multi_page::SplitDrop,
-        theme::present_theme,
         theme_gradient::{ThemeGradient, sample_theme_gradient},
     },
     state::{
-        onboarding_state::OnboardingState,
+        container_follow_up::PendingContainerDefault,
         store::{
             Changes, Dirty, MenuUpdate, OpenMenu, Store, WindowUpdate,
             drag::{SplitDropCommand, TabDrop},
         },
     },
 };
-use kr_ui::{ActiveTheme as _, Appearance, BundledFontLoader, ChromeInk, Theme, color::mix};
+use kr_ui::{Appearance, BundledFontLoader, ChromeInk, Theme, color::mix};
 
 use crate::{
     Browser, ChromeRoot, ChromeRootEvent, ChromeSurface, EdgeHoverState, MultiPageCommand,
@@ -73,12 +89,10 @@ use crate::{
         effects::{dispatch_address_effects, run_focus_address, run_open_launcher},
         progress::AddressProgressState,
     },
-    appearance_sync::sync_theme_appearance,
+    appearance_sync::ThemeSurfaceKey,
     browser_tools::BrowserToolsHost,
     chrome::{
-        backdrop::{
-            core_color_to_rgba, resolve_gradient, retain_backdrop_surface, sync_backdrop_surface,
-        },
+        backdrop::{resolve_gradient, retain_backdrop_surface, sync_backdrop_surface},
         caption_controls::{
             AssembleOutcome, CaptionControlsCollector, MenuAnchors, RevealMeasureState,
         },
@@ -89,6 +103,7 @@ use crate::{
     },
     command_bar::CommandBarHost,
     header::tab_strip::HorizontalTabStrip,
+    inbox::InboxHost,
     menu::{LocalFolderMenuRequest, MenuHost},
     notification::NotificationHost,
     permission_prompt::PermissionPromptHost,
@@ -130,17 +145,6 @@ pub fn drag_threshold_px(cx: &App) -> (f32, f32) {
 #[derive(Default)]
 pub struct DirtySignal;
 
-/// Cached workspace surface key so `Theme::with_workspace_surface` updates
-/// only when workspace primary colour, opacity, appearance, high contrast, or
-/// the native window material changes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ThemeSurfaceKey {
-    workspace_primary: Option<([u8; 4], u32)>,
-    appearance: Appearance,
-    high_contrast: bool,
-    native_material: bool,
-}
-
 /// Shared per-shell session driving all [`crate::ChromeRoot`] surfaces.
 ///
 /// Owns one [`Store`] per ABI shell / preview window and routes [`Changes`]
@@ -154,7 +158,6 @@ pub struct ShellSession {
     presented: bool,
     /// Last published window activation; the media deck's playback notes follow it.
     window_active: bool,
-    empty_onboarding: OnboardingState,
     edge_hover: EdgeHoverState,
     surface_hover: EdgeHoverState,
     layout: ShellLayout,
@@ -169,21 +172,28 @@ pub struct ShellSession {
     onboarding_signal: Entity<DirtySignal>,
     menu_signal: Entity<DirtySignal>,
     tab_preview_signal: Entity<DirtySignal>,
+    inbox_signal: Entity<DirtySignal>,
     tab_switcher_signal: Entity<DirtySignal>,
+    multi_page_signal: Entity<DirtySignal>,
+    multi_page_host: Entity<crate::multi_page::MultiPageHost>,
+    answered_glance: Option<kr_core::model::multi_page::glance::GlanceIdentity>,
     command_bar_signal: Entity<DirtySignal>,
     library_signal: Entity<DirtySignal>,
     download_shelf: Entity<crate::downloads::DownloadShelf>,
     media_deck: Entity<crate::media::MediaDeck>,
     library_refresh_pending: bool,
     editors_signal: Entity<DirtySignal>,
+    appearance_host: Option<Entity<appearance_editors::AppearanceHost>>,
     settings_signal: Entity<DirtySignal>,
     browser_tools_signal: Entity<DirtySignal>,
     notification_signal: Entity<DirtySignal>,
     loading_signal: Entity<DirtySignal>,
+    quick_window_signal: Entity<DirtySignal>,
     address_progress: Entity<AddressProgressState>,
     command_bar: Entity<CommandBarHost>,
     menu_host: Entity<MenuHost>,
     tab_preview_host: Entity<TabPreviewHost>,
+    inbox_host: Entity<InboxHost>,
     tab_switcher_host: Entity<TabSwitcherHost>,
     permission_prompt_host: Entity<PermissionPromptHost>,
     #[expect(
@@ -206,6 +216,9 @@ pub struct ShellSession {
     next_tab_preview_request: u32,
     local_folder_menu: Option<LocalFolderMenuRequest>,
     folder_menu_serial: u32,
+    /// Tabs behind the open-tab rows of the New Tab menu.
+    new_tab_menu_tabs: Vec<TabId>,
+    container_default: Option<PendingContainerDefault>,
     sidebar_menu_keep_open: bool,
     toolbar_menu_keep_open: bool,
     next_space_draft_request: u64,
@@ -218,9 +231,19 @@ pub struct ShellSession {
     toolbar_backdrop: Entity<GradientSurface>,
     sidebar_reveal_backdrop: Entity<GradientSurface>,
     toolbar_reveal_backdrop: Entity<GradientSurface>,
+    library_backdrop: Entity<GradientSurface>,
+    onboarding_backdrop: Entity<GradientSurface>,
+    /// Where first-run setup's card is going, in window client DIPs.
+    onboarding_card: Rect,
+    library_placement: library::LibraryPlacement,
+    library_motion: Entity<crate::library::motion::LibraryMotion>,
+    library_origin: Rc<Cell<GpuiPoint<Pixels>>>,
+    library_pulse_surfaces: crate::library::PulseSurfaces,
     /// Neighbouring workspace backdrop faded in while a swipe drags the strip.
     workspace_swipe_backdrop: WorkspaceBackdropSwipe,
     last_theme_surface: Option<ThemeSurfaceKey>,
+    theme_owner: gpui::EntityId,
+    host_theme: bool,
     last_gradient_space: Option<SpaceId>,
     workspace_ink: Option<ChromeInk>,
     workspace_ink_blend: Option<ChromeInkBlend>,
@@ -233,6 +256,7 @@ pub struct ShellSession {
     /// Docked chrome leaves its backdrop unpainted over the host's native
     /// window material or transparent chrome (`shell_view.cpp` `native || clear`).
     docked_chrome_clear: bool,
+    window_button_pointer: Option<WindowButtonPointer>,
     /// Re-applies the interface font once a bundled font finishes loading.
     _font_observer: Subscription,
 }
@@ -243,11 +267,30 @@ pub fn create_session(
     host: Rc<dyn ShellHost>,
     cx: &mut App,
 ) -> Entity<ShellSession> {
-    cx.new(|cx| ShellSession::new(browser, host, cx))
+    create_session_with_theme(browser, host, None, cx)
+}
+
+/// Creates a session with the host's initial appearance before mounting chrome.
+pub fn create_session_with_theme(
+    browser: Rc<dyn Browser>,
+    host: Rc<dyn ShellHost>,
+    theme: Option<CoreTheme>,
+    cx: &mut App,
+) -> Entity<ShellSession> {
+    cx.new(|cx| ShellSession::new(browser, host, theme, cx))
 }
 
 impl ShellSession {
-    fn new(browser: Rc<dyn Browser>, host: Rc<dyn ShellHost>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        browser: Rc<dyn Browser>,
+        host: Rc<dyn ShellHost>,
+        theme: Option<CoreTheme>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut store = Store::default();
+        if let Some(theme) = theme {
+            let _initial_theme = store.set_theme(theme);
+        }
         let weak_self = cx.entity().downgrade();
         let sidebar_signal = cx.new(|_| DirtySignal);
         let editors_signal = cx.new(|_| DirtySignal);
@@ -288,14 +331,42 @@ impl ShellSession {
         let onboarding_signal = cx.new(|_| DirtySignal);
         let menu_signal = cx.new(|_| DirtySignal);
         let tab_preview_signal = cx.new(|_| DirtySignal);
+        let inbox_signal = cx.new(|_| DirtySignal);
         let tab_switcher_signal = cx.new(|_| DirtySignal);
+        let multi_page_signal = cx.new(|_| DirtySignal);
         let command_bar_signal = cx.new(|_| DirtySignal);
         let library_signal = cx.new(|_| DirtySignal);
         let settings_signal = cx.new(|_| DirtySignal);
         let browser_tools_signal = cx.new(|_| DirtySignal);
         let notification_signal = cx.new(|_| DirtySignal);
         let loading_signal = cx.new(|_| DirtySignal);
+        let quick_window_signal = cx.new(|_| DirtySignal);
         let weak_session = cx.weak_entity();
+        let multi_page_host = cx.new(|cx| {
+            crate::multi_page::MultiPageHost::new(
+                weak_session.clone(),
+                Rc::clone(&host),
+                &multi_page_signal,
+                cx,
+            )
+        });
+        let multi_page_release = multi_page_host.clone();
+        cx.on_release(move |_, cx| {
+            multi_page_release.update(cx, |host, cx| host.destroy(cx));
+        })
+        .detach();
+        let quick_window_cards = cx.new(|cx| {
+            crate::quick_window::QuickWindowCards::new(
+                weak_session.clone(),
+                Rc::clone(&host),
+                &quick_window_signal,
+                cx,
+            )
+        });
+        cx.on_release(move |_, cx| {
+            quick_window_cards.update(cx, |cards, cx| cards.destroy(cx));
+        })
+        .detach();
         let download_shelf = cx.new(|cx| {
             crate::downloads::DownloadShelf::new(weak_session.clone(), &library_signal, cx)
         });
@@ -353,6 +424,21 @@ impl ShellSession {
         let tab_preview_release = tab_preview_host.clone();
         cx.on_release(move |_, cx| {
             tab_preview_release.update(cx, |host, cx| host.destroy(cx));
+        })
+        .detach();
+        let inbox_host = cx.new(|cx| {
+            InboxHost::new(
+                weak_session.clone(),
+                Rc::clone(&browser),
+                Rc::clone(&host),
+                &inbox_signal,
+                &menu_signal,
+                cx,
+            )
+        });
+        let inbox_release = inbox_host.clone();
+        cx.on_release(move |_, cx| {
+            inbox_release.update(cx, |host, cx| host.destroy(cx));
         })
         .detach();
         let tab_switcher_host = cx.new(|cx| {
@@ -430,6 +516,8 @@ impl ShellSession {
         let toolbar_backdrop = cx.new(|_| GradientSurface::new());
         let sidebar_reveal_backdrop = cx.new(|_| GradientSurface::new());
         let toolbar_reveal_backdrop = cx.new(|_| GradientSurface::new());
+        let library_backdrop = cx.new(|_| GradientSurface::new());
+        let onboarding_backdrop = cx.new(|_| GradientSurface::following());
         let swipe_slots: [Entity<GradientSurface>; SLOT_COUNT] =
             std::array::from_fn(|_| cx.new(|_| GradientSurface::new()));
         for slot in &swipe_slots {
@@ -442,19 +530,21 @@ impl ShellSession {
         }
 
         let font_observer = cx.observe_global::<BundledFontLoader>(|this, cx| {
-            if sync_theme_appearance(&this.store, cx) {
-                cx.refresh_windows();
-            }
+            this.sync_window_theme(cx);
         });
+        let theme_owner = cx.entity_id();
+        cx.on_release(move |_: &mut Self, cx| kr_ui::remove_window_theme(theme_owner, cx))
+            .detach();
+        cx.observe_global::<Theme>(ShellSession::refresh_theme)
+            .detach();
         let mut session = Self {
             browser,
             host,
-            store: Store::default(),
+            store,
             toolbar_actions: crate::toolbar::ToolbarActions::default(),
             image_cache: RefCell::new(StoreImageCache::default()),
             presented: false,
             window_active: false,
-            empty_onboarding: OnboardingState::default(),
             edge_hover: EdgeHoverState::default(),
             surface_hover: EdgeHoverState::default(),
             layout: ShellLayout::default(),
@@ -469,21 +559,28 @@ impl ShellSession {
             onboarding_signal,
             menu_signal,
             tab_preview_signal,
+            inbox_signal,
             tab_switcher_signal,
+            multi_page_signal,
+            multi_page_host,
+            answered_glance: None,
             command_bar_signal,
             library_signal,
             download_shelf,
             media_deck,
             library_refresh_pending: false,
             editors_signal,
+            appearance_host: None,
             settings_signal,
             browser_tools_signal,
             notification_signal,
             loading_signal,
+            quick_window_signal,
             address_progress,
             command_bar: command_bar_host,
             menu_host,
             tab_preview_host,
+            inbox_host,
             tab_switcher_host,
             permission_prompt_host,
             notification_host,
@@ -494,6 +591,8 @@ impl ShellSession {
             next_tab_preview_request: 0,
             local_folder_menu: None,
             folder_menu_serial: 0,
+            new_tab_menu_tabs: Vec::new(),
+            container_default: None,
             sidebar_menu_keep_open: false,
             toolbar_menu_keep_open: false,
             next_space_draft_request: 0,
@@ -506,8 +605,17 @@ impl ShellSession {
             toolbar_backdrop,
             sidebar_reveal_backdrop,
             toolbar_reveal_backdrop,
+            library_backdrop,
+            onboarding_backdrop,
+            onboarding_card: Rect::default(),
+            library_placement: library::LibraryPlacement::default(),
+            library_origin: Rc::default(),
+            library_pulse_surfaces: Rc::default(),
+            library_motion: cx.new(|_| crate::library::motion::LibraryMotion::default()),
             workspace_swipe_backdrop: WorkspaceBackdropSwipe::new(swipe_slots),
             last_theme_surface: None,
+            theme_owner,
+            host_theme: theme.is_some(),
             last_gradient_space: None,
             workspace_ink: None,
             workspace_ink_blend: None,
@@ -518,11 +626,10 @@ impl ShellSession {
             pending_reveal_roots: Vec::with_capacity(2),
             caption_defer_scheduled: false,
             docked_chrome_clear: false,
+            window_button_pointer: None,
             _font_observer: font_observer,
         };
-        if sync_theme_appearance(&session.store, cx) {
-            cx.refresh_windows();
-        }
+        session.sync_window_theme(cx);
         session.recompute_layout(cx);
         session
     }
@@ -613,11 +720,11 @@ impl ShellSession {
     pub fn active_workspace_theme(&self) -> Option<&WorkspaceTheme> {
         self.store
             .themes()
-            .theme_for(self.store.workspaces().active(), &self.empty_onboarding)
+            .theme_for(self.store.workspaces().active(), self.store.onboarding())
     }
 
     pub(crate) fn control_ink(&self, cx: &App) -> (ChromeInk, bool) {
-        let theme = cx.theme();
+        let theme = self.resolved_theme(cx);
         if let Some(blend) = self
             .workspace_ink_blend
             .as_ref()
@@ -654,6 +761,11 @@ impl ShellSession {
     #[must_use]
     pub const fn host(&self) -> &Rc<dyn ShellHost> {
         &self.host
+    }
+
+    /// Narrow notification channel for page load progress.
+    pub(crate) fn loading_signal(&self) -> Entity<DirtySignal> {
+        self.loading_signal.clone()
     }
 
     /// Narrow notification channel for toolbar/header and active-tab consumers.
@@ -769,8 +881,10 @@ impl ShellSession {
     #[must_use]
     pub fn has_owning_transient_surface(&self) -> bool {
         self.store.menu().is_some()
+            || self.store.multi_page().chooser().is_some()
             || self.local_folder_menu.is_some()
             || self.store.command_bar_open()
+            || self.library_open()
             || self.rename.editor.is_some()
             || self.rename.flyout_open()
             || self.store.tab_switcher().open
@@ -795,7 +909,8 @@ impl ShellSession {
         self.apply_changes(changes, cx);
     }
 
-    /// Schedules a passive tab hover card for `tab` at `anchor` (client DIPs).
+    /// Schedules a tab's hover panel at `anchor` (client DIPs): its inbox for a
+    /// mail tab, else the passive card.
     pub fn schedule_tab_preview(
         &self,
         tab: TabId,
@@ -803,17 +918,27 @@ impl ShellSession {
         pointer: bool,
         cx: &mut Context<Self>,
     ) {
-        let host = self.tab_preview_host.clone();
+        let card = self.tab_preview_host.clone();
+        let inbox = self.inbox_host.clone();
+        let shows_inbox = pointer && self.shows_inbox(tab);
         cx.defer(move |cx| {
-            host.update(cx, |host, cx| host.schedule(tab, anchor, pointer, cx));
+            if shows_inbox {
+                card.update(cx, |card, cx| card.dismiss(false, cx));
+                inbox.update(cx, |inbox, cx| inbox.enter_tab(tab, anchor, cx));
+            } else {
+                inbox.update(cx, |inbox, cx| inbox.leave_tab(None, cx));
+                card.update(cx, |card, cx| card.schedule(tab, anchor, pointer, cx));
+            }
         });
     }
 
     /// Records a real pointer exit from `tab` for hover preview suppression.
     pub fn note_tab_preview_exit(&self, tab: TabId, cx: &mut Context<Self>) {
-        let host = self.tab_preview_host.clone();
+        let card = self.tab_preview_host.clone();
+        let inbox = self.inbox_host.clone();
         cx.defer(move |cx| {
-            host.update(cx, |host, cx| host.note_exit(tab, cx));
+            card.update(cx, |card, cx| card.note_exit(tab, cx));
+            inbox.update(cx, |inbox, cx| inbox.leave_tab(Some(tab), cx));
         });
     }
 
@@ -825,6 +950,12 @@ impl ShellSession {
         owns_pointer: bool,
         cx: &mut App,
     ) {
+        let inbox = session.read(cx).inbox_host.clone();
+        if inbox.read(cx).has_pointer_target() {
+            cx.defer(move |cx| {
+                inbox.update(cx, |inbox, cx| inbox.refresh_pointer(point, cx));
+            });
+        }
         let host = session.read(cx).tab_preview_host.clone();
         if !host.read(cx).has_pointer_target() {
             return;
@@ -836,9 +967,11 @@ impl ShellSession {
 
     /// Dismisses any open/pending tab hover preview.
     pub fn dismiss_tab_preview(&self, suppress_reopen: bool, cx: &mut Context<Self>) {
-        let host = self.tab_preview_host.clone();
+        let card = self.tab_preview_host.clone();
+        let inbox = self.inbox_host.clone();
         cx.defer(move |cx| {
-            host.update(cx, |host, cx| host.dismiss(suppress_reopen, cx));
+            card.update(cx, |card, cx| card.dismiss(suppress_reopen, cx));
+            inbox.update(cx, InboxHost::dismiss);
         });
     }
 
@@ -1047,14 +1180,23 @@ impl ShellSession {
                 && self.layout.sidebar_visible)
     }
 
-    /// Whether the compact toolbar reveal should currently be open.
+    /// Whether the compact toolbar reveal should currently be open. A
+    /// horizontal bar shows only in the active window, and stays while its
+    /// address field is in use (`Shell::CurrentLayout`).
     #[must_use]
     pub fn toolbar_revealed(&self) -> bool {
-        self.store.window().toolbar_revealed
+        let revealed = self.store.window().toolbar_revealed
             || self.edge_hover.toolbar_edge
             || self.surface_hover.toolbar_edge
             || self.toolbar_menu_keep_open
-            || self.rename.keeps_toolbar_open()
+            || self.rename.keeps_toolbar_open();
+        let window = self.store.window();
+        if tab_layout_of(window.prefs().flags) == TabLayout::Vertical {
+            return revealed;
+        }
+        let address = self.store.command_bar();
+        window.window.flags.has(WindowFlag::Active)
+            && (revealed || (address.open && address.automatic_focus.is_none()))
     }
 
     // ---------------------------------------------------------------------
@@ -1226,19 +1368,29 @@ impl ShellSession {
         changes
     }
 
+    /// Returns this shell's cached theme, including outside window callbacks.
+    #[must_use]
+    pub fn resolved_theme<'a>(&self, cx: &'a App) -> &'a Theme {
+        kr_ui::theme_for_window(Some(self.theme_owner), cx)
+    }
+
+    fn sync_window_theme(&mut self, cx: &mut Context<Self>) {
+        let next = ThemeSurfaceKey::resolve(self, self.host_theme, cx);
+        if self.last_theme_surface.as_ref() != Some(&next) {
+            let theme = next.theme();
+            self.last_theme_surface = Some(next);
+            kr_ui::set_window_theme(self.theme_owner, theme, cx);
+            let host = Rc::clone(&self.host);
+            let owner = self.theme_owner;
+            cx.defer(move |cx| host.sync_theme_backdrops(owner, cx));
+        }
+    }
+
     /// Updates the host theme snapshot (appearance, incognito, high contrast, accent).
     pub fn set_theme(&mut self, theme: CoreTheme, cx: &mut Context<Self>) -> Changes {
+        self.host_theme = true;
         let changes = self.store.set_theme(theme);
-        if changes.has(Dirty::Theme) {
-            let appearance = if theme.dark {
-                Appearance::Dark
-            } else {
-                Appearance::Light
-            };
-            if cx.theme().appearance != appearance {
-                kr_ui::update_appearance(appearance, cx);
-            }
-        }
+        self.sync_window_theme(cx);
         self.apply_changes(changes, cx);
         changes
     }
@@ -1377,9 +1529,23 @@ impl ShellSession {
     /// Opens the workspace editor dialog or inline sidebar space creation drawer
     /// (`workspace_controller.cpp:133-175`).
     pub fn show_workspace_editor(&mut self, space: Option<SpaceId>, cx: &mut Context<Self>) {
+        if !self.presented || self.store.onboarding().open || !self.browser.can_edit_workspaces() {
+            return;
+        }
+        if space.is_none()
+            && (self.store.workspace_editor().sidebar_creation.is_some()
+                || self.store.workspace_editor().pending_space_draft.is_some())
+        {
+            return;
+        }
         let Some(value) = space
             .and_then(|id| self.store.workspaces().find(id).cloned())
-            .or_else(|| (space.is_none()).then(Space::default))
+            .or_else(|| {
+                (space.is_none()).then(|| Space {
+                    color: self.store.window().theme.accent,
+                    ..Space::default()
+                })
+            })
         else {
             return;
         };
@@ -1387,20 +1553,20 @@ impl ShellSession {
             && self.browser.can_edit_workspaces()
             && self.store.workspaces().spaces().len() > 1
             && self.store.workspaces().spaces().first().and_then(|s| s.id) != space;
-        let window_state = self.store.window().window;
-        let blocked = Flags::from(WindowFlag::Quick)
-            | WindowFlag::Fullscreen.into()
-            | WindowFlag::TabFullscreen.into();
-        let use_sidebar = space.is_none()
-            && tab_layout_of(self.store.window().prefs().flags) == TabLayout::Vertical
-            && !window_state.client.is_empty()
-            && !window_state.flags.has_any(blocked);
+        let use_sidebar = self.store.use_sidebar_space_creation(space);
 
+        if self.store.workspace_editor().sidebar_creation.is_some() {
+            self.dismiss_workspace_editor_from_view(false, cx);
+        }
+        self.finish_theme_editor(cx);
+        self.dismiss_boost_editor(cx);
+        if self.store.settings().open {
+            self.close_settings(cx);
+        }
+        self.container_default = None;
         let interaction = self.bump_input_generation();
+        let native_interaction = self.host.interaction_generation();
         if use_sidebar && self.browser.can_draft_space() {
-            if self.store.workspace_editor().pending_space_draft.is_some() {
-                return;
-            }
             self.next_space_draft_request = self.next_space_draft_request.wrapping_add(1);
             if self.next_space_draft_request == 0 {
                 self.next_space_draft_request = 1;
@@ -1411,6 +1577,7 @@ impl ShellSession {
             self.store.set_pending_space_draft(Some(PendingSpaceDraft {
                 request,
                 interaction: Some(interaction),
+                native_interaction,
             }));
             let mut seed = value;
             seed.name = kr_i18n::t!("space-creation-seed").to_string();
@@ -1428,11 +1595,32 @@ impl ShellSession {
             return;
         }
 
-        let sidebar_creation = use_sidebar.then_some(SpaceCreationState { interaction });
+        let sidebar_creation = use_sidebar.then_some(SpaceCreationState {
+            interaction,
+            native_interaction,
+        });
         let update = self
             .store
             .open_workspace_editor(value, can_remove, None, sidebar_creation);
+        if !use_sidebar {
+            self.ensure_appearance_host(cx);
+        }
         self.apply_menu_update(update, cx);
+        if let Some(space) = space {
+            let profile = self
+                .store
+                .workspaces()
+                .find_profile(space)
+                .and_then(|profile| profile.profile)
+                .or_else(|| self.store.containers().primary_profile);
+            let browser = Rc::clone(&self.browser);
+            cx.defer(move |cx| {
+                browser.request_default_container(space, cx);
+                if let Some(profile) = profile {
+                    browser.request_container_catalog(profile, cx);
+                }
+            });
+        }
     }
 
     /// Completes a host-backed draft space created by [`Self::show_workspace_editor`]
@@ -1440,14 +1628,19 @@ impl ShellSession {
     pub fn space_draft_ready(
         &mut self,
         request: std::num::NonZeroU64,
-        space: SpaceId,
+        space: Option<SpaceId>,
         succeeded: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(pending) = self.store.take_pending_space_draft(request) else {
+        let pending = self.store.take_pending_space_draft(request);
+        let native_interaction = self.host.interaction_generation();
+        let current = pending.is_some_and(|pending| {
+            pending.interaction == Some(self.input_generation)
+                && pending.native_interaction == native_interaction
+        });
+        let Some(space) = space else {
             return;
         };
-        let current = pending.interaction == Some(self.input_generation);
         let draft = self.store.workspaces().find(space).cloned();
         if !succeeded
             || !current
@@ -1466,13 +1659,17 @@ impl ShellSession {
         let Some(draft) = draft else {
             return;
         };
-        let interaction = pending.interaction.unwrap_or(self.input_generation);
+        let interaction = self.input_generation;
         let update = self.store.open_workspace_editor(
             draft,
             false,
             None,
-            Some(SpaceCreationState { interaction }),
+            Some(SpaceCreationState {
+                interaction,
+                native_interaction,
+            }),
         );
+        self.ensure_appearance_host(cx);
         self.apply_menu_update(update, cx);
         let profile = self.store.containers().primary_profile.or_else(|| {
             self.store
@@ -1488,10 +1685,25 @@ impl ShellSession {
 
     /// Opens the tab-icon editor modal for `tab` (`workspace_controller.cpp:38-55`).
     pub fn show_tab_icon_editor(&mut self, tab: TabId, glyph: &str, cx: &mut Context<Self>) {
-        if !self.browser.can_set_tab_icon() || self.store.tabs().find(tab).is_none() {
+        if !self.presented
+            || self.store.onboarding().open
+            || !self.browser.can_set_tab_icon()
+            || self.store.tabs().find(tab).is_none()
+        {
             return;
         }
+        if self.store.workspace_editor().sidebar_creation.is_some()
+            || self.store.workspace_editor().pending_space_draft.is_some()
+        {
+            self.dismiss_workspace_editor_from_view(false, cx);
+        }
+        self.finish_theme_editor(cx);
+        self.dismiss_boost_editor(cx);
+        if self.store.settings().open {
+            self.close_settings(cx);
+        }
         let _ = self.bump_input_generation();
+        self.container_default = None;
         let update = self.store.open_workspace_editor(
             Space {
                 name: "Icon".to_owned(),
@@ -1502,6 +1714,7 @@ impl ShellSession {
             Some(tab),
             None,
         );
+        self.ensure_appearance_host(cx);
         self.apply_menu_update(update, cx);
     }
 
@@ -1524,20 +1737,57 @@ impl ShellSession {
             .sidebar_creation
             .and_then(|_| self.store.workspace_editor().value.id);
         let committed = draft.is_some() && self.committed_space_draft.take() == draft;
+        if draft.is_some()
+            && self
+                .store
+                .theme_editor()
+                .is_some_and(|editor| editor.space == draft)
+        {
+            self.finish_theme_editor(cx);
+        }
         let changes = self.store.close_workspace_editor();
         self.apply_changes(changes, cx);
         let browser = Rc::clone(&self.browser);
-        let return_focus = eligible_focus_return && self.presented;
+        let generation = self.input_generation;
+        let session = cx.weak_entity();
         cx.defer(move |cx| {
             if let Some(id) = draft
                 && !committed
             {
                 let _ = browser.finish_space_draft(id, false, cx);
             }
-            if return_focus {
+            if eligible_focus_return
+                && session.upgrade().is_some_and(|session| {
+                    let session = session.read(cx);
+                    session.presented
+                        && session.input_generation == generation
+                        && session.host.interaction_generation().is_none()
+                })
+            {
                 browser.focus_page(cx);
             }
         });
+    }
+
+    pub(crate) fn finish_sidebar_draft(
+        &mut self,
+        serial: u32,
+        committed: SpaceId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.store.workspace_editor().serial == serial {
+            self.committed_space_draft = Some(committed);
+            self.dismiss_workspace_editor_from_view(true, cx);
+        }
+    }
+
+    /// Cancels an inline creation draft on an outside native press.
+    pub fn cancel_space_creation_from_host(&mut self, cx: &mut Context<Self>) {
+        if self.store.workspace_editor().sidebar_creation.is_some() {
+            self.dismiss_workspace_editor_from_view(false, cx);
+        } else {
+            self.store.cancel_pending_space_draft();
+        }
     }
 
     /// Publishes one profile's container catalog in [`Store`].
@@ -1672,7 +1922,13 @@ impl ShellSession {
         let changed = self.presented != presented;
         self.presented = presented;
         if !presented {
+            self.end_browser_requests(cx);
+            self.stop_dictation(cx);
             self.cancel_inline_rename(cx);
+            self.container_default = None;
+        }
+        if changed && !presented {
+            self.stop_workspace_swipe(cx);
         }
         let folder_cleared = !presented && self.local_folder_menu.take().is_some();
         let update = self.store.set_presented(presented);
@@ -1683,6 +1939,8 @@ impl ShellSession {
         }
         if changed {
             self.command_bar_signal.update(cx, |_, cx| cx.notify());
+            self.multi_page_signal.update(cx, |_, cx| cx.notify());
+            self.quick_window_signal.update(cx, |_, cx| cx.notify());
             // Playback notes follow presentation (`MediaStack::SetPresented`).
             self.library_signal.update(cx, |_, cx| cx.notify());
         }
@@ -1698,6 +1956,11 @@ impl ShellSession {
         full_context: bool,
         cx: &mut Context<Self>,
     ) -> MenuUpdate {
+        if kind == MenuKind::NewTabContainers
+            && let Some(update) = self.show_container_menu(anchor, cx)
+        {
+            return update;
+        }
         let update = self.store.request_menu(kind, target, anchor, full_context);
         let folder_cleared = self.local_folder_menu.take().is_some();
         self.apply_menu_update(update, cx);
@@ -1779,6 +2042,11 @@ impl ShellSession {
         tree: MenuTree,
         cx: &mut Context<Self>,
     ) -> MenuUpdate {
+        let tree = if self.is_new_tab_menu(id) {
+            self.build_new_tab_menu(tree)
+        } else {
+            tree
+        };
         let update = self.store.show_menu(id, tree);
         self.apply_menu_update(update, cx);
         update
@@ -1793,6 +2061,20 @@ impl ShellSession {
 
     /// Dispatches a menu command for the currently open menu interaction.
     pub fn invoke_menu_command(&self, id: NonZeroU32, command_id: i32, cx: &mut Context<Self>) {
+        if self.is_new_tab_menu(id) && self.invoke_new_tab_menu(command_id, cx) {
+            return;
+        }
+        match self.store.menu().filter(|open| open.request.id == id) {
+            Some(open) if open.request.kind == MenuKind::Inbox => {
+                self.invoke_inbox_menu(command_id, cx);
+                return;
+            }
+            Some(open) if open.request.kind == MenuKind::NewTabContainers => {
+                self.open_container_tab(command_id, cx);
+                return;
+            }
+            _ => {}
+        }
         if self.store.menu().is_some_and(|open| open.request.id == id) {
             let browser = Rc::clone(&self.browser);
             cx.defer(move |cx| browser.menu_command(id, command_id, cx));
@@ -1936,16 +2218,55 @@ impl ShellSession {
         });
     }
 
+    /// Whether the sidebar is on screen to be swiped. One that is already
+    /// sliding away starts nothing.
+    pub(crate) fn can_swipe_spaces(&self) -> bool {
+        self.presented
+            && self.layout.sidebar_visible
+            && self.layout_prefs().flags.has(LayoutFlag::WorkspaceSwipe)
+    }
+
+    /// Lets go of a swipe as its sidebar leaves the screen. The rest of the
+    /// gesture goes to a window that no longer draws, so its end never arrives.
+    fn stop_workspace_swipe(&mut self, cx: &mut Context<Self>) {
+        let cancel = WorkspaceSwipeInput {
+            phase: WorkspaceSwipePhase::Cancel,
+            ..WorkspaceSwipeInput::default()
+        };
+        let _library = self.swipe_library(cancel, 0.0, cx);
+        let _swipe = self.store.workspace_swipe(cancel, false, None);
+        self.release_swipe_backdrop(cx);
+        let sidebar = self.sidebar.downgrade();
+        cx.defer(move |cx| drop(sidebar.update(cx, SidebarChrome::stop_swipe)));
+    }
+
     /// Routes a workspace swipe update through [`Store::workspace_swipe`].
     ///
     /// Returns whether the gesture consumed the input event.
     pub fn handle_workspace_swipe(
         &mut self,
         input: WorkspaceSwipeInput,
+        strip_width: f32,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> kr_core::state::store::WorkspaceSwipe {
+        if self.swipe_library(input, strip_width, cx) {
+            // The gesture belongs to the Library, so it switches no Space.
+            let cancel = WorkspaceSwipeInput {
+                phase: WorkspaceSwipePhase::Cancel,
+                ..input
+            };
+            let swipe = self.store.workspace_swipe(cancel, false, None);
+            self.apply_changes(swipe.changes, cx);
+            self.release_swipe_backdrop(cx);
+            return kr_core::state::store::WorkspaceSwipe {
+                consume: true,
+                ..Default::default()
+            };
+        }
         let can_switch = self.browser.can_switch_space();
-        let swipe = self.store.workspace_swipe(input, can_switch);
+        let add_width =
+            (self.browser.can_edit_workspaces() && self.presented).then_some(strip_width);
+        let swipe = self.store.workspace_swipe(input, can_switch, add_width);
         self.apply_changes(swipe.changes, cx);
         if let Some(space) = swipe.switch_to {
             if self.workspace_swipe_backdrop.is_active() {
@@ -1961,7 +2282,10 @@ impl ShellSession {
         ) {
             self.release_swipe_backdrop(cx);
         }
-        swipe.consume
+        if swipe.create {
+            self.show_workspace_editor(None, cx);
+        }
+        swipe
     }
 
     /// Fades the neighbouring workspace backdrop in with the sidebar strip's
@@ -1981,7 +2305,7 @@ impl ShellSession {
         if self.workspace_swipe_backdrop.is_committed() {
             return;
         }
-        let theme = cx.theme();
+        let theme = self.resolved_theme(cx);
         let allowed = consumed
             && theme.animations_enabled(cx)
             && !theme.system.high_contrast
@@ -2015,7 +2339,7 @@ impl ShellSession {
         let texture = self
             .store
             .themes()
-            .theme_for(Some(target), &self.empty_onboarding)
+            .theme_for(Some(target), self.store.onboarding())
             .map_or(0.0, |theme| theme.texture);
         let fraction = (offset.abs() / strip_width).clamp(0.0, 1.0);
         if self
@@ -2031,8 +2355,8 @@ impl ShellSession {
         if !self.workspace_swipe_backdrop.is_active() {
             return;
         }
-        let duration = cx
-            .theme()
+        let duration = self
+            .resolved_theme(cx)
             .duration(crate::sidebar::workspace_swipe::SNAP_BACK_MS);
         self.workspace_swipe_backdrop.release(duration, cx);
         self.notify_backdrop_surfaces(cx);
@@ -2050,7 +2374,7 @@ impl ShellSession {
             ChromeSurface::Toolbar => 1,
             ChromeSurface::SidebarReveal => 2,
             ChromeSurface::ToolbarReveal => 3,
-            ChromeSurface::Onboarding => return None,
+            ChromeSurface::Library | ChromeSurface::Onboarding => return None,
         };
         self.workspace_swipe_backdrop
             .layer(index, Instant::now(), cx)
@@ -2061,7 +2385,7 @@ impl ShellSession {
             return;
         }
         let window_state = self.window_state();
-        let high_contrast = cx.theme().system.high_contrast;
+        let high_contrast = self.resolved_theme(cx).system.high_contrast;
         self.workspace_swipe_backdrop.sync(
             window_state.client,
             self.backdrop_regions(),
@@ -2180,6 +2504,7 @@ impl ShellSession {
             | ChromeSurface::Toolbar
             | ChromeSurface::SidebarReveal
             | ChromeSurface::ToolbarReveal
+            | ChromeSurface::Library
             | ChromeSurface::Onboarding => false,
         };
         if changed {
@@ -2244,35 +2569,6 @@ impl ShellSession {
 
     pub(crate) fn address_anchor(&self) -> Option<Rect> {
         self.caption_controls.borrow().address_anchor()
-    }
-
-    pub(crate) const fn text_input_focused(&self) -> bool {
-        self.active_text_input.is_some()
-    }
-
-    /// Publishes chrome text-input surface ownership through [`ShellHost`] on
-    /// `cx.defer` (never from render or prepaint).
-    pub fn publish_text_input(
-        &mut self,
-        surface: Option<TextInputSurface>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.active_text_input == surface {
-            return;
-        }
-        self.active_text_input = surface;
-        let host = Rc::clone(&self.host);
-        cx.defer(move |_| {
-            host.set_text_input(surface);
-        });
-    }
-
-    /// Releases text-input focus only if `expected` still owns it, preventing
-    /// a closing surface from clobbering another active editor.
-    pub fn release_text_input(&mut self, expected: TextInputSurface, cx: &mut Context<Self>) {
-        if self.active_text_input == Some(expected) {
-            self.publish_text_input(None, cx);
-        }
     }
 
     pub(crate) fn parent_offset_in_frame(
@@ -2438,7 +2734,10 @@ impl ShellSession {
                     self.schedule_deferred_caption_publish(cx);
                 }
             }
-            ChromeSurface::Sidebar | ChromeSurface::Toolbar | ChromeSurface::Onboarding => {}
+            ChromeSurface::Sidebar
+            | ChromeSurface::Toolbar
+            | ChromeSurface::Library
+            | ChromeSurface::Onboarding => {}
         }
     }
 
@@ -2479,7 +2778,7 @@ impl ShellSession {
 
         let window = self.window_state();
         let outcome = {
-            let theme = cx.theme();
+            let theme = self.resolved_theme(cx);
             self.caption_controls.borrow_mut().assemble(
                 &self.layout,
                 window.client,
@@ -2491,11 +2790,30 @@ impl ShellSession {
         };
         match outcome {
             AssembleOutcome::Unchanged => {}
-            AssembleOutcome::NotMeasured => self.host.set_caption_controls(None),
+            AssembleOutcome::NotMeasured => {
+                self.host.set_window_buttons(WindowButtonTargets::default());
+                self.host.set_caption_controls(None);
+            }
             AssembleOutcome::Changed => {
                 let collector = self.caption_controls.borrow();
+                self.host.set_window_buttons(collector.window_buttons());
                 self.host.set_caption_controls(Some(collector.assembled()));
             }
+        }
+
+        let anchors = self
+            .caption_controls
+            .borrow_mut()
+            .take_host_anchor_changes();
+        if !anchors.is_empty() {
+            let mut landings = Changes::EMPTY;
+            for anchor in &anchors {
+                landings |= self.store.set_onboarding_landing(*anchor);
+            }
+            if !landings.is_empty() {
+                self.onboarding_signal.update(cx, |_, cx| cx.notify());
+            }
+            self.browser.set_anchors(anchors, cx);
         }
 
         let next_menu_anchors = self.caption_controls.borrow().menu_anchors();
@@ -2524,10 +2842,12 @@ impl ShellSession {
 
     pub(crate) fn backdrop_entity(&self, surface: ChromeSurface) -> Entity<GradientSurface> {
         match surface {
-            ChromeSurface::Sidebar | ChromeSurface::Onboarding => self.sidebar_backdrop.clone(),
+            ChromeSurface::Sidebar => self.sidebar_backdrop.clone(),
             ChromeSurface::Toolbar => self.toolbar_backdrop.clone(),
             ChromeSurface::SidebarReveal => self.sidebar_reveal_backdrop.clone(),
             ChromeSurface::ToolbarReveal => self.toolbar_reveal_backdrop.clone(),
+            ChromeSurface::Library => self.library_backdrop.clone(),
+            ChromeSurface::Onboarding => self.onboarding_backdrop.clone(),
         }
     }
 
@@ -2543,28 +2863,34 @@ impl ShellSession {
 
     /// The backdrop gradient of `space` under the current appearance.
     pub(crate) fn space_gradient(&self, space: Option<SpaceId>, cx: &App) -> ThemeGradient {
-        let theme = cx.theme();
+        let theme = self.resolved_theme(cx);
         let dark = matches!(theme.appearance, Appearance::Dark);
+        let neutral = theme.system.high_contrast || self.store.window().theme.incognito;
         let ws = self
             .store
             .themes()
-            .theme_for(space, &self.empty_onboarding)
-            .filter(|t| t.point_count > 0);
-        let fallback_start = mix(
-            theme.palette.gradient_base,
-            theme.accent,
-            theme.palette.gradient_mix_top,
-        );
-        let fallback_end = mix(
-            theme.palette.gradient_base,
-            theme.accent,
-            theme.palette.gradient_mix_bottom,
-        );
+            .theme_for(space, self.store.onboarding())
+            .filter(|t| !neutral && t.customized && t.point_count > 0);
+        let accent = space
+            .and_then(|space| self.store.workspaces().find(space))
+            .map_or_else(|| self.store.window().theme.accent, |space| space.color);
+        let base = theme.palette.gradient_base;
+        let weighted = |weight| {
+            if neutral || !dark || accent.a() == 0 {
+                base
+            } else {
+                mix(
+                    base,
+                    crate::chrome::backdrop::core_color_to_rgba(accent),
+                    weight,
+                )
+            }
+        };
         resolve_gradient(
             ws,
             dark,
-            fallback_start,
-            fallback_end,
+            weighted(theme.palette.gradient_mix_top),
+            weighted(theme.palette.gradient_mix_bottom),
             self.window_state().client,
         )
     }
@@ -2582,6 +2908,7 @@ impl ShellSession {
                     self.layout.toolbar
                 }
             }
+            ChromeSurface::Library => self.library_region(),
             ChromeSurface::Onboarding => self.window_state().client,
         }
     }
@@ -2628,9 +2955,41 @@ impl ShellSession {
 
     /// Routes the 25-bit [`Dirty`] mask from [`Store`] into narrow entity
     /// notifications in the same turn (`docs/port-ledger.md#scoped-redraw-routing-production-mounts`).
-    fn apply_changes(&mut self, changes: Changes, cx: &mut Context<Self>) {
+    fn apply_changes(&mut self, mut changes: Changes, cx: &mut Context<Self>) {
+        let closed = self.store.take_appearance_dismissals();
+        if let Some((source, value)) = &closed.boost {
+            log::info!(target: "krypton_ui::popup_lifecycle", "boost: Store retired serial {} via {source:?} with {changes:?}",
+                value.serial
+            );
+        }
+        if closed.theme.is_some() || closed.boost.is_some() || closed.space_draft.is_some() {
+            let browser = Rc::clone(&self.browser);
+            let session = cx.weak_entity();
+            cx.defer(move |cx| {
+                if session.upgrade().is_none() {
+                    return;
+                }
+                if let Some((space, value)) = closed.theme {
+                    browser.edit_workspace_theme(space, &value, true, cx);
+                }
+                if let Some((_, value)) = closed.boost {
+                    appearance_editors::commit_dismissed_boost(&*browser, &value, cx);
+                }
+                if let Some(space) = closed.space_draft {
+                    let _cancelled = browser.finish_space_draft(space, false, cx);
+                }
+            });
+        }
         if changes.is_empty() {
             return;
+        }
+
+        if changes.has(Dirty::Tabs) {
+            changes |= self.store.refresh_tab_search();
+        }
+
+        if has_any_dirty(changes, &[Dirty::Spaces, Dirty::Containers]) {
+            self.reconcile_container_default(cx);
         }
 
         if changes.has(Dirty::Images) {
@@ -2638,10 +2997,11 @@ impl ShellSession {
         }
 
         // Appearance edits mark Theme; an interface-font edit marks only Settings.
-        if has_any_dirty(changes, &[Dirty::Theme, Dirty::Settings])
-            && sync_theme_appearance(&self.store, cx)
-        {
-            cx.refresh_windows();
+        if has_any_dirty(
+            changes,
+            &[Dirty::Theme, Dirty::Settings, Dirty::Window, Dirty::Spaces],
+        ) {
+            self.sync_window_theme(cx);
         }
 
         // Playback notes run only while the window is active
@@ -2670,7 +3030,18 @@ impl ShellSession {
                 Dirty::Theme,
                 Dirty::Onboarding,
             ],
-        ) || (horizontal_before && changes.has(Dirty::Tabs));
+        ) || (horizontal_before
+            && has_any_dirty(changes, &[Dirty::Tabs, Dirty::Spaces]))
+            || (changes.has(Dirty::CommandBar)
+                && self.layout.horizontal_compact()
+                && self.layout.toolbar_visible != self.toolbar_revealed())
+            || (self
+                .store
+                .window()
+                .prefs()
+                .flags
+                .has(LayoutFlag::SeamlessToolbar)
+                && has_any_dirty(changes, &[Dirty::ActiveTab, Dirty::MultiPage]));
 
         let needs_backdrop = has_any_dirty(
             changes,
@@ -2716,8 +3087,7 @@ impl ShellSession {
                 Dirty::WorkspaceEditor,
             ],
         ) || (!layout_changed && changes.has(Dirty::Layout))
-            || (single_sidebar
-                && has_any_dirty(changes, &[Dirty::Nav, Dirty::Loading, Dirty::Actions]))
+            || (single_sidebar && has_any_dirty(changes, &[Dirty::Nav, Dirty::Actions]))
         {
             self.sidebar_signal.update(cx, |_, cx| cx.notify());
         }
@@ -2731,7 +3101,6 @@ impl ShellSession {
                 Dirty::Window,
                 Dirty::Images,
                 Dirty::Text,
-                Dirty::Loading,
                 Dirty::PageColor,
                 Dirty::ActiveTab,
                 Dirty::MultiPage,
@@ -2767,6 +3136,26 @@ impl ShellSession {
             &[Dirty::TabPreview, Dirty::Images, Dirty::Theme, Dirty::Text],
         ) {
             self.tab_preview_signal.update(cx, |_, cx| cx.notify());
+        }
+        // Any change can move or invalidate an open inbox panel.
+        if changes.has(Dirty::Inbox) || self.store.inbox().open().is_some() {
+            self.inbox_signal.update(cx, |_, cx| cx.notify());
+        }
+        if has_any_dirty(
+            changes,
+            &[
+                Dirty::MultiPage,
+                Dirty::Tabs,
+                Dirty::ActiveTab,
+                Dirty::Spaces,
+                Dirty::Images,
+                Dirty::Theme,
+                Dirty::Text,
+                Dirty::Window,
+                Dirty::Layout,
+            ],
+        ) {
+            self.multi_page_signal.update(cx, |_, cx| cx.notify());
         }
 
         if has_any_dirty(
@@ -2826,7 +3215,11 @@ impl ShellSession {
                 Dirty::Text,
                 Dirty::Images,
             ],
-        ) {
+        )
+            // The Space editor covers the whole window, so it follows its size.
+            || (self.store.workspace_editor().open
+                && has_any_dirty(changes, &[Dirty::Window, Dirty::Layout]))
+        {
             self.editors_signal.update(cx, |_, cx| cx.notify());
         }
 
@@ -2872,6 +3265,22 @@ impl ShellSession {
         {
             self.loading_signal.update(cx, |_, cx| cx.notify());
         }
+        if (self.layout.quick || layout_changed)
+            && has_any_dirty(
+                changes,
+                &[
+                    Dirty::Library,
+                    Dirty::Theme,
+                    Dirty::Layout,
+                    Dirty::Window,
+                    Dirty::Spaces,
+                    Dirty::Text,
+                ],
+            )
+        {
+            self.quick_window_signal.update(cx, |_, cx| cx.notify());
+        }
+        self.reconcile_library(cx);
     }
 
     fn queue_library_refresh(&mut self, cx: &Context<Self>) {
@@ -2884,6 +3293,7 @@ impl ShellSession {
             let _published = session.update(cx, |session, cx| {
                 session.library_refresh_pending = false;
                 session.library_signal.update(cx, |_, cx| cx.notify());
+                session.reconcile_library(cx);
             });
         })
         .detach();
@@ -2913,8 +3323,8 @@ impl ShellSession {
 
     fn recompute_layout(&mut self, cx: &mut Context<Self>) -> bool {
         let prev = self.layout;
-        let tab_count = self.store.tabs().tabs().len();
-        let show_shadows = cx.theme().customization.show_shadows;
+        let tab_count = self.store.visible_tab_count();
+        let show_shadows = self.resolved_theme(cx).customization.show_shadows;
         let window_chrome = self.store.window();
         let quick_address_only = window_chrome
             .quick_window()
@@ -2930,7 +3340,13 @@ impl ShellSession {
             sidebar_visibility: window_chrome.sidebar_visibility,
             sidebar_creating_space,
         };
-        let next = compute_layout(&window_chrome.window, window_chrome.prefs(), input);
+        let mut next = compute_layout(&window_chrome.window, window_chrome.prefs(), input);
+        frame_page(
+            &mut next,
+            &window_chrome.window,
+            window_chrome.prefs(),
+            self.page_frame(),
+        );
         let changed = prev != next;
         let horizontal_changed =
             (prev.tabs != TabLayout::Vertical) != (next.tabs != TabLayout::Vertical);
@@ -2972,8 +3388,8 @@ impl ShellSession {
         let next_sidebar_reveal = next.sidebar_visible && next.sidebar_overlays;
         let prev_toolbar_reveal = prev.toolbar_visible && prev.toolbar_overlays;
         let next_toolbar_reveal = next.toolbar_visible && next.toolbar_overlays;
-        let animate_reveal = cx.theme().animations_enabled(cx)
-            && cx.theme().customization.motion_speed.scale() > 0.0;
+        let animate_reveal = self.resolved_theme(cx).animations_enabled(cx)
+            && self.resolved_theme(cx).customization.motion_speed.scale() > 0.0;
 
         if !next_sidebar_reveal {
             self.sidebar_reveal_state = RevealMeasureState::Inactive;
@@ -2998,6 +3414,10 @@ impl ShellSession {
         }
 
         self.sync_theme_ink_and_backdrops(cx);
+
+        if prev.sidebar_visible && !next.sidebar_visible {
+            self.stop_workspace_swipe(cx);
+        }
 
         if changed {
             if sidebar_changed {
@@ -3032,59 +3452,24 @@ impl ShellSession {
     }
 
     fn sync_theme_ink_and_backdrops(&mut self, cx: &mut Context<Self>) {
-        let current = cx.theme().clone();
-        let ws_override = self
-            .active_workspace_theme()
-            .filter(|t| t.point_count > 0)
-            .map(|ws| {
-                let primary = ws.points[0].color;
-                let rgba = core_color_to_rgba(primary);
-                (
-                    [primary.r(), primary.g(), primary.b(), primary.a()],
-                    ws.opacity.to_bits(),
-                    ws.opacity,
-                    rgba,
-                )
-            });
-        // Steady chrome is unpainted over the host's native material or
-        // transparent chrome; its ink follows the material (`native_theme.cpp`).
         let (native, clear) = {
             let prefs = self.store.settings().appearance();
-            let presented = present_theme(
-                self.store.window(),
-                prefs,
-                self.store.workspaces(),
-                self.active_workspace_theme(),
-            );
+            let theme = self.resolved_theme(cx);
             (
-                presented.material.kind.is_native(),
-                glass_transparent_chrome(prefs.glass_mode) && !presented.high_contrast,
+                theme.native_window_material,
+                glass_transparent_chrome(prefs.glass_mode) && !theme.system.high_contrast,
             )
         };
-        let key = ThemeSurfaceKey {
-            workspace_primary: ws_override.map(|(rgba_u8, op_bits, _, _)| (rgba_u8, op_bits)),
-            appearance: current.appearance,
-            high_contrast: current.system.high_contrast,
-            native_material: native,
-        };
-        if self.last_theme_surface != Some(key) {
-            self.last_theme_surface = Some(key);
-            let next_theme = current.with_workspace_surface(
-                ws_override.map(|(_, _, opacity, rgba)| (rgba, opacity)),
-                native,
-            );
-            cx.set_global::<Theme>(next_theme);
-        }
         let docked_clear = native || clear;
         if std::mem::replace(&mut self.docked_chrome_clear, docked_clear) != docked_clear {
-            cx.refresh_windows();
+            cx.refresh_window_context(self.theme_owner);
         }
 
         let gradient = self.active_gradient(cx);
         let window_state = self.window_state();
         let client = window_state.client;
         let scale = window_state.scale_factor.max(1.0);
-        let high_contrast = cx.theme().system.high_contrast;
+        let high_contrast = self.resolved_theme(cx).system.high_contrast;
 
         let sync = |entity: &Entity<GradientSurface>, visible: bool, region: Rect, cx: &mut App| {
             let target = if visible { region } else { Rect::default() };
@@ -3116,7 +3501,7 @@ impl ShellSession {
                         && !layout.quick,
             ),
         ];
-        let theme = cx.theme();
+        let theme = self.resolved_theme(cx);
         let new_ink = theme.chrome_ink;
         let prior_ink = self.workspace_ink.replace(new_ink);
         // A committed swipe hands its fraction and rasters to this blend; any
@@ -3126,7 +3511,7 @@ impl ShellSession {
         } else {
             None
         };
-        let theme = cx.theme();
+        let theme = self.resolved_theme(cx);
         if !theme.animations_enabled(cx) || !self.presented() {
             self.workspace_ink_blend = None;
             for (entity, _) in regions {
@@ -3236,6 +3621,16 @@ impl ShellSession {
         } else {
             sync(&self.toolbar_reveal_backdrop, false, Rect::default(), cx);
         }
+        // A closing panel keeps its last frame while it slides out.
+        if self.library_shown() {
+            sync(&self.library_backdrop, true, self.library_region(), cx);
+        }
+        sync(
+            &self.onboarding_backdrop,
+            self.store.onboarding().open,
+            client,
+            cx,
+        );
         self.sync_swipe_backdrop(cx);
     }
 }
@@ -3478,12 +3873,10 @@ impl ShellSession {
             let browser = Rc::clone(&self.browser);
             let weak = cx.entity().downgrade();
             cx.defer(move |cx| {
-                if browser.set_privacy_feature(id, enabled, cx).is_err() {
-                    drop(weak.update(cx, |session, cx| {
-                        let changes = session.store.reject_privacy_feature(id);
-                        session.apply_changes(changes, cx);
-                    }));
-                }
+                let accepted = browser.set_privacy_feature(id, enabled, cx).is_ok();
+                drop(weak.update(cx, |session, cx| {
+                    session.settle_privacy_feature(id, enabled, accepted, cx);
+                }));
             });
         }
     }
@@ -3510,13 +3903,26 @@ impl ShellSession {
             let browser = Rc::clone(&self.browser);
             let weak = cx.entity().downgrade();
             cx.defer(move |cx| {
-                if browser.set_privacy_feature(id, true, cx).is_err() {
-                    drop(weak.update(cx, |session, cx| {
-                        let changes = session.store.reject_privacy_feature(id);
-                        session.apply_changes(changes, cx);
-                    }));
-                }
+                let accepted = browser.set_privacy_feature(id, true, cx).is_ok();
+                drop(weak.update(cx, |session, cx| {
+                    session.settle_privacy_feature(id, true, accepted, cx);
+                }));
             });
+        }
+    }
+
+    fn settle_privacy_feature(
+        &mut self,
+        id: kr_core::core::ids::PrivacyFeatureId,
+        enabled: bool,
+        accepted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !accepted {
+            let changes = self.store.reject_privacy_feature(id);
+            self.apply_changes(changes, cx);
+        } else if enabled {
+            self.land_onboarding_privacy(cx);
         }
     }
 

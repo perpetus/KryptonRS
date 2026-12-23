@@ -142,6 +142,7 @@ pub struct Theme {
     pub workspace_surface: Option<(Rgba, f32)>,
     /// Whether the window shows a native material (`IsNativeWindowMaterial`).
     pub native_window_material: bool,
+    control_accent: Option<Rgba>,
 }
 
 impl Global for Theme {}
@@ -157,6 +158,7 @@ impl Theme {
             Typography::krypton(),
             None,
             false,
+            None,
         )
     }
 
@@ -172,6 +174,7 @@ impl Theme {
             self.typography,
             self.workspace_surface,
             self.native_window_material,
+            self.control_accent,
         )
     }
 
@@ -187,6 +190,7 @@ impl Theme {
             self.typography,
             self.workspace_surface,
             self.native_window_material,
+            self.control_accent,
         )
     }
 
@@ -205,6 +209,7 @@ impl Theme {
             self.typography,
             workspace_theme,
             native_window_material,
+            self.control_accent,
         )
     }
 
@@ -218,19 +223,23 @@ impl Theme {
             self.typography,
             self.workspace_surface,
             self.native_window_material,
+            self.control_accent,
         )
     }
 
-    fn build(
+    /// Resolves a window theme from its host, workspace and platform inputs.
+    #[must_use]
+    pub fn build(
         appearance: Appearance,
         system: SystemColors,
         customization: AppearanceSettings,
         typography: Typography,
         workspace_theme: Option<(Rgba, f32)>,
         native_window_material: bool,
+        control_accent: Option<Rgba>,
     ) -> Self {
-        let accent = workspace_theme
-            .map(|(color, _)| color)
+        let accent = control_accent
+            .or_else(|| workspace_theme.map(|(color, _)| color))
             .or(system.accent)
             .unwrap_or(THEME.default_accent);
 
@@ -369,6 +378,7 @@ impl Theme {
             customization,
             workspace_surface: workspace_theme,
             native_window_material,
+            control_accent,
         }
     }
 
@@ -418,7 +428,7 @@ pub trait ActiveTheme {
 
 impl ActiveTheme for App {
     fn theme(&self) -> &Theme {
-        self.global::<Theme>()
+        crate::theme_for_window(self.window_context_entity(), self)
     }
 }
 

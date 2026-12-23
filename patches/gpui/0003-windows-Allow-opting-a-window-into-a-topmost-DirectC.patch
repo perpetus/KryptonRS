@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 13:42:58 +0530
-Subject: [PATCH 03/33] windows: Allow opting a window into a topmost
+Subject: [PATCH 03/59] windows: Allow opting a window into a topmost
  DirectComposition target
 
 DirectComposition::new previously hardcoded topmost = false when calling CreateTargetForHwnd, placing GPUI's swap chain behind any child HWND hosted inside the same window.

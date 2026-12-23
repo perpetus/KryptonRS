@@ -239,10 +239,12 @@ pub(super) fn render_command(
     };
 
     let is_app = ctx.flags.app;
-    let shortcut_text = if opts.show_shortcut && !item.accelerator.is_empty() {
-        Some(ctx.format_shortcut(&item.accelerator))
-    } else {
+    let shortcut_text = if !opts.show_shortcut {
         None
+    } else if let Some(text) = item.minor_text() {
+        Some(SharedString::from(text.to_owned()))
+    } else {
+        (!item.accelerator.is_empty()).then(|| ctx.format_shortcut(&item.accelerator))
     };
 
     let make_label = |semibold: bool| {

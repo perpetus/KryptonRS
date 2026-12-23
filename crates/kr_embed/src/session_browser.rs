@@ -25,7 +25,7 @@ use kr_core::{
     core::{
         flags::Flags,
         geometry::Rect,
-        ids::{ActionId, DownloadId, MediaId, PermissionId, SpaceId, TabId, TaskId},
+        ids::{ActionId, DownloadId, LibraryItemId, MediaId, PermissionId, SpaceId, TabId, TaskId},
         result::{Error, ErrorCode, Result as CoreResult},
     },
     model::{
@@ -34,14 +34,18 @@ use kr_core::{
         browser_tools::{PermissionDecision, PermissionSetting},
         downloads::DownloadCommand,
         folder::FolderCommand,
+        inbox::InboxCommand,
         layout::SidebarToggle,
+        library::{LibraryCommand, LibrarySection},
+        library_history::LibraryCapabilities,
         media::MediaCommand,
         multi_page::split::{MAX_SPLIT_MEMBERS, SplitEdit},
         navigation::{Disposition, NavCommand},
+        routing::RoutingDraft,
         tabs::TabFlag,
-        window::WindowCommand,
+        window::{Anchor, WindowCommand},
     },
-    state::store::{Changes, MenuRequest, SidebarToggleOutcome},
+    state::store::{Changes, LibraryHistoryQuery, MenuRequest, SidebarToggleOutcome},
 };
 use kr_shell::{Browser, MultiPageCapabilities, MultiPageCommand, ShellSession};
 
@@ -137,6 +141,108 @@ impl EmbedBrowser {
 }
 
 impl Browser for EmbedBrowser {
+    fn can_edit_workspace_theme(&self) -> bool {
+        self.host.can_edit_workspace_theme()
+    }
+
+    fn can_edit_workspaces(&self) -> bool {
+        self.host.can_edit_workspaces()
+    }
+
+    fn edit_workspace(
+        &self,
+        kind: kr_core::model::workspace_editor::WorkspaceEditKind,
+        space: &kr_core::model::space::Space,
+        cx: &mut App,
+    ) {
+        self.host.edit_workspace(kind, space, cx);
+    }
+
+    fn can_draft_space(&self) -> bool {
+        self.host.can_draft_space()
+    }
+
+    fn begin_space_draft(
+        &self,
+        request: std::num::NonZeroU64,
+        seed: &kr_core::model::space::Space,
+        cx: &mut App,
+    ) -> bool {
+        self.host.begin_space_draft(request, seed, cx)
+    }
+
+    fn finish_space_draft(&self, space: SpaceId, commit: bool, cx: &mut App) -> bool {
+        self.host.finish_space_draft(space, commit, cx)
+    }
+
+    fn can_set_space_profiles(&self) -> bool {
+        self.host.can_set_space_profiles()
+    }
+
+    fn create_space(
+        &self,
+        space: &kr_core::model::space::Space,
+        profile: Option<kr_core::core::ids::ProfileId>,
+        name: &str,
+        cx: &mut App,
+    ) {
+        self.host.create_space(space, profile, name, cx);
+    }
+
+    fn set_space_profile(
+        &self,
+        space: SpaceId,
+        profile: Option<kr_core::core::ids::ProfileId>,
+        name: &str,
+        cx: &mut App,
+    ) {
+        self.host.set_space_profile(space, profile, name, cx);
+    }
+
+    fn can_set_tab_icon(&self) -> bool {
+        self.host.can_set_tab_icon()
+    }
+
+    fn set_tab_icon(&self, tab: TabId, glyph: &str, cx: &mut App) {
+        self.host.set_tab_icon(tab, glyph, cx);
+    }
+
+    fn request_default_container(&self, space: SpaceId, cx: &mut App) {
+        self.host.request_default_container(space, cx);
+    }
+
+    fn set_space_default_container(
+        &self,
+        space: SpaceId,
+        profile: kr_core::core::ids::ProfileId,
+        id: &str,
+        cx: &mut App,
+    ) -> CoreResult {
+        self.host.set_default_container(space, profile, id, cx)
+    }
+
+    fn edit_workspace_theme(
+        &self,
+        space: Option<SpaceId>,
+        theme: &kr_core::model::workspace_theme::WorkspaceTheme,
+        commit: bool,
+        cx: &mut App,
+    ) {
+        self.host.edit_workspace_theme(space, theme, commit, cx);
+    }
+
+    fn can_edit_boost(&self) -> bool {
+        self.host.can_edit_boost()
+    }
+
+    fn edit_boost(
+        &self,
+        kind: kr_core::model::boost::BoostEdit,
+        draft: &kr_core::model::boost::BoostDraft,
+        cx: &mut App,
+    ) -> bool {
+        self.host.edit_boost(kind, draft, cx)
+    }
     fn activate_tab(&self, tab: TabId, cx: &mut App) {
         self.defer_host(cx, move |host, cx| host.activate_tab(cx, tab));
     }
@@ -147,6 +253,43 @@ impl Browser for EmbedBrowser {
 
     fn new_tab(&self, cx: &mut App) {
         self.defer_host(cx, BrowserCallbacks::new_tab);
+    }
+
+    fn set_anchors(&self, anchors: Vec<Anchor>, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.set_anchors(cx, &anchors));
+    }
+
+    fn can_sleep_tabs(&self) -> bool {
+        self.host.can_sleep_tabs()
+    }
+
+    fn sleep_tab(&self, tab: TabId, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.sleep_tab(cx, tab));
+    }
+
+    fn can_reset_pinned_tabs(&self) -> bool {
+        self.host.can_reset_pinned_tabs()
+    }
+
+    fn reset_pinned_tab(&self, tab: TabId, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.reset_pinned_tab(cx, tab));
+    }
+
+    fn can_open_container_tab(&self) -> bool {
+        self.host.can_open_container_tab()
+    }
+
+    fn new_tab_in_container(
+        &self,
+        space: SpaceId,
+        profile: kr_core::core::ids::ProfileId,
+        container: &str,
+        cx: &mut App,
+    ) {
+        let container = container.to_owned();
+        self.defer_host(cx, move |host, cx| {
+            host.new_tab_in_container(cx, space, profile, &container);
+        });
     }
 
     fn move_tab(&self, tab: TabId, space: Option<SpaceId>, to_index: usize, cx: &mut App) {
@@ -203,6 +346,10 @@ impl Browser for EmbedBrowser {
 
     fn request_security_menu(&self, _cx: &mut App) {
         log::debug!("embed: request_security_menu not in this build (Phase 6 menus)");
+    }
+
+    fn supports_content_radii(&self) -> bool {
+        self.host.supports_content_radii()
     }
 
     fn supports_suggestion_snapshots(&self) -> bool {
@@ -409,12 +556,72 @@ impl Browser for EmbedBrowser {
         }
     }
 
+    fn can_answer_glance_prompt(&self) -> bool {
+        self.host.can_answer_glance_prompt()
+    }
+
+    fn answer_glance_prompt(&self, keep: bool, cx: &mut App) {
+        self.host.answer_glance_prompt(keep, cx);
+    }
+
     fn multi_page_command(&self, command: &MultiPageCommand, cx: &mut App) -> CoreResult {
         dispatch_multi_page(&self.host, cx, command)
     }
 
-    fn toggle_library(&self, _cx: &mut App) {
-        log::debug!("embed: toggle_library awaits Task 2b/2d Library surface wiring");
+    fn toggle_library(&self, cx: &mut App) {
+        // The press that closed the panel must not open it again on release.
+        if read_live(self.id, crate::spike::Shell::take_library_press).unwrap_or(false) {
+            return;
+        }
+        let Some(session) = self.session.borrow().clone() else {
+            return;
+        };
+        cx.defer(move |cx| {
+            if let Err(error) = session.update(cx, ShellSession::toggle_library) {
+                log::debug!("library: the session closed before its toggle ran: {error}");
+            }
+        });
+    }
+
+    fn library_capabilities(&self) -> LibraryCapabilities {
+        self.host.library_capabilities()
+    }
+
+    fn library_visibility_changed(&self, section: LibrarySection, visible: bool, cx: &mut App) {
+        self.host.library_visibility_changed(cx, section, visible);
+    }
+
+    fn library_command(
+        &self,
+        section: LibrarySection,
+        item: Option<LibraryItemId>,
+        command: LibraryCommand,
+        cx: &mut App,
+    ) {
+        self.host.library_command(cx, section, item, command);
+    }
+
+    fn set_library_history_query(&self, query: &LibraryHistoryQuery, cx: &mut App) -> bool {
+        self.host.set_library_history_query(cx, query)
+    }
+
+    fn load_more_library_history(&self, generation: u64, cx: &mut App) -> bool {
+        self.host.load_more_library_history(cx, generation)
+    }
+
+    fn set_library_item_enabled(
+        &self,
+        section: LibrarySection,
+        item: LibraryItemId,
+        enabled: bool,
+        cx: &mut App,
+    ) -> bool {
+        self.host
+            .set_library_item_enabled(cx, section, item, enabled)
+    }
+
+    fn save_routing_rule(&self, draft: &RoutingDraft, cx: &mut App) -> bool {
+        self.host.save_routing_rule(cx, draft)
     }
 
     fn refresh_downloads(&self, cx: &mut App) {
@@ -436,7 +643,7 @@ impl Browser for EmbedBrowser {
                 && let Some(session) = session.as_ref().and_then(WeakEntity::upgrade)
             {
                 session.update(cx, |s, cx| {
-                    let _retired = s.dismiss_menu(request.id, cx);
+                    let _retired = s.menu_unavailable(request.id, cx);
                 });
             }
         });
@@ -462,6 +669,100 @@ impl Browser for EmbedBrowser {
 
     fn cancel_tab_preview(&self, request_id: u32, cx: &mut App) {
         self.defer_host(cx, move |host, cx| host.cancel_tab_preview(cx, request_id));
+    }
+
+    fn request_inbox_preview(&self, request: NonZeroU32, tab: TabId, cx: &mut App) {
+        let session = self.session.borrow().clone();
+        self.defer_host(cx, move |host, cx| {
+            if !host.request_inbox_preview(cx, request, tab)
+                && let Some(session) = session.as_ref().and_then(WeakEntity::upgrade)
+            {
+                session.update(cx, |session, cx| session.close_inbox(request, cx));
+            }
+        });
+    }
+
+    fn cancel_inbox_preview(&self, request: NonZeroU32, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.cancel_inbox_preview(cx, request));
+    }
+
+    fn run_inbox_command(&self, tab: TabId, command: &InboxCommand, cx: &mut App) {
+        let command = command.clone();
+        self.defer_host(cx, move |host, cx| {
+            host.run_inbox_command(cx, tab, &command);
+        });
+    }
+
+    fn can_dictate(&self) -> bool {
+        self.host.can_dictate()
+    }
+
+    fn start_dictation(&self, request: NonZeroU32, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.start_dictation(cx, request));
+    }
+
+    fn stop_dictation(&self, request: NonZeroU32, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.stop_dictation(cx, request));
+    }
+
+    fn can_onboard(&self) -> bool {
+        self.host.can_onboard()
+    }
+
+    fn can_import(&self) -> bool {
+        self.host.can_import()
+    }
+
+    fn onboarding_visibility_changed(&self, visible: bool, cx: &mut App) {
+        self.host.onboarding_visibility_changed(cx, visible);
+    }
+
+    fn start_import(
+        &self,
+        source: kr_core::core::ids::ImportSourceId,
+        items: Flags<kr_core::model::onboarding::ImportData>,
+        cx: &mut App,
+    ) -> CoreResult {
+        self.host.start_import(cx, source, items)
+    }
+
+    fn ask_default_browser(&self, cx: &mut App) -> CoreResult {
+        self.host.ask_default_browser(cx)
+    }
+
+    fn choose_search_engine(
+        &self,
+        engine: kr_core::core::ids::SearchEngineId,
+        cx: &mut App,
+    ) -> CoreResult {
+        self.host.choose_search_engine(cx, engine)
+    }
+
+    fn onboarding_finished(
+        &self,
+        outcome: kr_core::model::onboarding::OnboardingOutcome,
+        last_step: kr_core::model::onboarding::OnboardingStep,
+        cx: &mut App,
+    ) {
+        self.host.onboarding_finished(cx, outcome, last_step);
+    }
+
+    fn can_promote_quick_window(&self) -> bool {
+        self.host.can_promote_quick_window()
+    }
+
+    fn promote_quick_window(&self, cx: &mut App) {
+        self.defer_host(cx, BrowserCallbacks::promote_quick_window);
+    }
+
+    fn can_dismiss_quick_window_notice(&self) -> bool {
+        self.host.can_dismiss_quick_window_notice()
+    }
+
+    fn dismiss_quick_window_notice(&self, download: Option<DownloadId>, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| {
+            host.dismiss_quick_window_notice(cx, download);
+        });
     }
 
     fn request_tab_switcher_previews(&self, request_id: u32, tabs: &[TabId], cx: &mut App) {

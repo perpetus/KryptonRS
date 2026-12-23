@@ -28,7 +28,8 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt as _};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 use gpui::{App, Global};
@@ -55,7 +56,9 @@ use super::bindings::{
     DesktopAcrylicController, DesktopAcrylicKind, MicaController, SystemBackdropConfiguration,
 };
 use super::titlebar_bindings::{
-    DispatcherQueue as MuiDispatcherQueue, DispatcherQueueController as MuiDispatcherController,
+    AppWindow, AppWindowTitleBar, DispatcherQueue as MuiDispatcherQueue,
+    DispatcherQueueController as MuiDispatcherController, IAppWindowStatics,
+    IAppWindowTitleBarStatics, IInputNonClientPointerSourceStatics, InputNonClientPointerSource,
 };
 
 /// Pinned Windows App Runtime 2.7 constants (matching `cmake/WindowsAppSDK.cmake:30-33`).
@@ -97,6 +100,50 @@ enum BootstrapProgress {
 struct BootstrapCoordinator {
     state: Mutex<BootstrapProgress>,
     cv: Condvar,
+}
+
+static BOOTSTRAP: OnceLock<BootstrapCoordinator> = OnceLock::new();
+static BOOTSTRAP_WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+fn bootstrap_coordinator() -> &'static BootstrapCoordinator {
+    BOOTSTRAP.get_or_init(BootstrapCoordinator::new)
+}
+
+pub(crate) fn start_bootstrap() -> bool {
+    let Ok(mut worker) = BOOTSTRAP_WORKER.lock() else {
+        return false;
+    };
+    let bootstrap = bootstrap_coordinator();
+    if !bootstrap.try_begin() {
+        return false;
+    }
+    match std::thread::Builder::new()
+        .name("kr-winappsdk-bootstrap".to_owned())
+        .spawn(move || {
+            let _ready = run_bootstrap_on_mta_thread(bootstrap);
+        }) {
+        Ok(handle) => {
+            *worker = Some(handle);
+            true
+        }
+        Err(error) => {
+            log::warn!("winappsdk: failed to spawn bootstrap thread ({error})");
+            bootstrap.finish(false);
+            false
+        }
+    }
+}
+
+pub(crate) fn join_bootstrap() {
+    let worker = BOOTSTRAP_WORKER
+        .lock()
+        .ok()
+        .and_then(|mut worker| worker.take());
+    if let Some(worker) = worker
+        && worker.join().is_err()
+    {
+        log::warn!("winappsdk: bootstrap worker ended unexpectedly");
+    }
 }
 
 impl BootstrapCoordinator {
@@ -156,7 +203,6 @@ impl BootstrapCoordinator {
 }
 
 pub(crate) struct WinAppSdkRuntime {
-    bootstrap: Arc<BootstrapCoordinator>,
     dispatcher_queue_controller: Option<DispatcherQueueController>,
     mui_dispatcher_controller: Option<MuiDispatcherController>,
     dispatcher_ready: bool,
@@ -180,7 +226,6 @@ impl Drop for WinAppSdkRuntime {
 impl WinAppSdkRuntime {
     fn new() -> Self {
         Self {
-            bootstrap: Arc::new(BootstrapCoordinator::new()),
             dispatcher_queue_controller: None,
             mui_dispatcher_controller: None,
             dispatcher_ready: false,
@@ -342,75 +387,34 @@ pub(crate) fn warm_up_if_needed(material: BackdropMaterial, cx: &mut App) {
         return;
     }
     ensure_global(cx);
-    let bootstrap = cx.global::<WinAppSdkRuntime>().bootstrap.clone();
-    if !bootstrap.try_begin() {
+    if !start_bootstrap() {
         return;
     }
-
-    let bg_bootstrap = bootstrap.clone();
-    let spawn_result = std::thread::Builder::new()
-        .name("kr-winappsdk-bootstrap".to_owned())
-        .spawn(move || run_bootstrap_on_mta_thread(&bg_bootstrap));
-
-    match spawn_result {
-        Ok(join_handle) => {
-            // Wait for the dedicated MTA bootstrap thread off the UI thread so
-            // the UI thread creates `Windows.System.DispatcherQueueController`
-            // on the next idle turn once bootstrap finishes.
-            let wait_task = cx
-                .background_executor()
-                .spawn(async move { join_handle.join().unwrap_or(false) });
-            cx.spawn(async move |cx| {
-                let ready = wait_task.await;
-                if !ready {
-                    return;
-                }
-                cx.update(|cx| {
-                    if cx.has_global::<WinAppSdkRuntime>() {
-                        let runtime = cx.global_mut::<WinAppSdkRuntime>();
-                        if runtime.ensure_ui_dispatcher() {
-                            runtime.warm_up_composition();
-                        }
+    let wait = cx
+        .background_executor()
+        .spawn(async { bootstrap_coordinator().wait_until_settled() == BootstrapProgress::Ready });
+    cx.spawn(async move |cx| {
+        if wait.await {
+            cx.update(|cx| {
+                if cx.has_global::<WinAppSdkRuntime>() {
+                    let runtime = cx.global_mut::<WinAppSdkRuntime>();
+                    if runtime.ensure_ui_dispatcher() {
+                        runtime.warm_up_composition();
                     }
-                });
-            })
-            .detach();
+                }
+            });
         }
-        Err(error) => {
-            log::warn!(
-                "winappsdk: failed to spawn bootstrap thread ({error}); falling back to Solid"
-            );
-            bootstrap.finish(false);
-        }
-    }
+    })
+    .detach();
 }
 
 fn ensure_bootstrapped(cx: &mut App) -> bool {
     ensure_global(cx);
-    let bootstrap = {
-        let runtime = cx.global::<WinAppSdkRuntime>();
-        if runtime.shut_down {
-            return false;
-        }
-        runtime.bootstrap.clone()
-    };
-
-    if bootstrap.try_begin() {
-        let bg = bootstrap.clone();
-        match std::thread::Builder::new()
-            .name("kr-winappsdk-bootstrap".to_owned())
-            .spawn(move || {
-                let _ = run_bootstrap_on_mta_thread(&bg);
-            }) {
-            Ok(_) => {}
-            Err(error) => {
-                log::warn!(
-                    "winappsdk: failed to spawn bootstrap thread ({error}); falling back to Solid"
-                );
-                bootstrap.finish(false);
-            }
-        }
+    if cx.global::<WinAppSdkRuntime>().shut_down {
+        return false;
     }
+    let bootstrap = bootstrap_coordinator();
+    let _started = start_bootstrap();
 
     if bootstrap.is_in_flight() {
         let wait_started = Instant::now();
@@ -447,8 +451,8 @@ pub(crate) fn ensure_dispatcher_ready(cx: &mut App) -> bool {
     cx.global_mut::<WinAppSdkRuntime>().ensure_ui_dispatcher()
 }
 
-pub(crate) fn prepare_system_composition_probe(cx: &mut App) {
-    if std::env::var_os("GPUI_SYSTEM_COMPOSITION_PROBE").as_deref() != Some(OsStr::new("1")) {
+pub(crate) fn prepare_system_composition(cx: &mut App) {
+    if !gpui::system_composition_enabled() {
         return;
     }
 
@@ -462,13 +466,11 @@ pub(crate) fn prepare_system_composition_probe(cx: &mut App) {
     // that already owns a queue retains ownership. A Microsoft.UI dispatcher
     // without a system queue must provision that queue through its controller.
     if DispatcherQueue::GetForCurrentThread().is_err() && runtime.mui_dispatcher_ready {
-        log::warn!(
-            "winappsdk: compositor probe skipped because the existing UI dispatcher has no system queue"
-        );
+        log::warn!("winappsdk: existing UI dispatcher has no system queue for compositor effects");
         return;
     }
     if let Err(error) = runtime.install_system_dispatcher() {
-        log::warn!("winappsdk: compositor probe will use the legacy fallback: {error}");
+        log::warn!("winappsdk: compositor effects will use the legacy fallback: {error}");
     }
 }
 
@@ -514,11 +516,14 @@ pub(crate) fn is_shut_down(cx: &App) -> bool {
         .is_some_and(|runtime| runtime.shut_down)
 }
 
-pub(crate) fn sync_open_backdrops(cx: &mut App) {
+pub(crate) fn sync_open_backdrops(owner: Option<gpui::EntityId>, cx: &mut App) {
     let surfaces = collect_live_surfaces(cx);
     for surface in surfaces {
         let needs_runtime = {
             let inner = surface.borrow();
+            if owner.is_some() && inner.theme_owner != owner {
+                continue;
+            }
             inner.needs_runtime_for_current_theme(cx)
         };
         let ready = if needs_runtime {
@@ -600,6 +605,22 @@ fn run_bootstrap_on_mta_thread(coordinator: &BootstrapCoordinator) -> bool {
     }
 
     let ok = initialize_bootstrap_once();
+    coordinator.finish(ok);
+    if ok {
+        // These are activation factories only. The real window, caption,
+        // input source and dispatcher still belong to the window's STA.
+        drop(windows_core::factory::<AppWindow, IAppWindowStatics>());
+        drop(windows_core::factory::<
+            AppWindowTitleBar,
+            IAppWindowTitleBarStatics,
+        >());
+        drop(windows_core::factory::<
+            InputNonClientPointerSource,
+            IInputNonClientPointerSourceStatics,
+        >());
+    }
+    crate::system_theme::prime_system_data();
+    crate::interface_fonts::prime_directwrite();
 
     if should_uninit {
         // SAFETY: Paired with `CoInitializeEx` on this same dedicated thread;
@@ -607,7 +628,6 @@ fn run_bootstrap_on_mta_thread(coordinator: &BootstrapCoordinator) -> bool {
         unsafe { CoUninitialize() };
     }
 
-    coordinator.finish(ok);
     ok
 }
 

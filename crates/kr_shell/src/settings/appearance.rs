@@ -15,6 +15,7 @@ use kr_core::{
             SearchBarBehavior, WindowMaterialKind, menu_density_of, selected_search_bar_behavior,
         },
         appearance_controls::{MAXIMUM_CHROME_OPACITY, MINIMUM_CHROME_OPACITY},
+        browser_settings::{BrowserSetting, SettingsControl},
         layout::{LayoutFlag, PageMargins, TabLayout, tab_layout_of},
         settings::LayoutEdit,
     },
@@ -739,13 +740,48 @@ pub(crate) fn render_appearance(
                             move |next, window, cx| {
                                 on_mem(AppearanceEdit::HoverMemory(next), window, cx);
                             },
-                        )),
+                        ))
+                        .rows(inbox_previews_row(panel, style, cb)),
                 )
                 .into_any_element(),
         );
     }
 
     sections
+}
+
+/// The unread mail toggle, when the browser can read a mail site.
+fn inbox_previews_row(
+    panel: &SettingsPanel<'_>,
+    style: SettingsStyle,
+    cb: &AppearanceCallbacks,
+) -> Option<AnyElement> {
+    let browser = panel.browser;
+    let snapshot = browser
+        .snapshot()
+        .filter(|_| browser.supports_control(SettingsControl::InboxPreviews))?;
+    let managed = browser.managed(SettingsControl::InboxPreviews);
+    let pending = browser.pending(BrowserSetting::InboxPreviews);
+    let description = if managed {
+        "settings-managed"
+    } else if pending {
+        "settings-pending"
+    } else {
+        "settings-inbox-previews-help"
+    };
+    let on_change = Rc::clone(&cb.on_browser_setting);
+    Some(toggle_row(
+        "settings-inbox-previews",
+        "settings-inbox-previews",
+        Some(description),
+        snapshot.inbox_previews,
+        browser.editable && !managed && !pending,
+        px(0.0),
+        style,
+        move |on, window, cx| {
+            on_change(BrowserSetting::InboxPreviews, u32::from(on), window, cx);
+        },
+    ))
 }
 
 fn on_edit_compact(

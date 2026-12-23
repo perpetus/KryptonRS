@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 17:26:08 +0530
-Subject: [PATCH 15/33] windows: animate a retained glyph-masked text highlight
+Subject: [PATCH 15/59] windows: animate a retained glyph-masked text highlight
 
 Capture the glyph layer for the mask and run gradient motion on the compositor. Signal the last pass once without requesting animation frames from GPUI.
 ---

@@ -17,10 +17,15 @@ mod command_bar;
 mod downloads;
 mod header;
 mod host;
+mod inbox;
+mod library;
 mod media;
 mod menu;
+mod multi_page;
 mod notification;
+mod onboarding;
 mod permission_prompt;
+mod quick_window;
 mod session;
 mod settings;
 mod sidebar;
@@ -37,10 +42,11 @@ pub use chrome::popup_backdrop::{
 };
 pub use chrome_root::{ChromeRoot, ChromeRootEvent, mount_chrome};
 pub use host::{
-    ChromeSurface, EdgeHoverState, NoopShellHost, PopupAnchorCallback, ShellHost, TextInputSurface,
-    ToolWindowKind,
+    ChromeSurface, EdgeHoverState, FlyoutLightDismiss, NoopShellHost, PopupAnchorCallback,
+    ShellHost, TextInputSurface, ToolWindowKind,
 };
 pub use session::{
-    DirtySignal, ShellSession, create_session, drag_threshold_px, init_drag_threshold,
+    DirtySignal, ShellSession, WindowButtonPointer, create_session, create_session_with_theme,
+    drag_threshold_px, init_drag_threshold,
 };
 pub use settings::{SettingsView, mount_settings};

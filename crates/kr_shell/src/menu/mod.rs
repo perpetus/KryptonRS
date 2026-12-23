@@ -125,6 +125,7 @@ impl MenuHost {
             view.prepare_hidden(window, cx);
             window.hide_anchored_popup();
             host.popup_visibility_changed(window, false);
+            view.play_exit(window, cx);
         });
         if updated.is_err() {
             self.popup = None;
@@ -641,7 +642,9 @@ fn resolve_live_anchor(
         | MenuKind::LibraryItem
         | MenuKind::QuickWindowSpaces
         | MenuKind::QuickWindowProfiles
-        | MenuKind::NewTabContainers => stored,
+        | MenuKind::NewTabContainers
+        | MenuKind::NewTab
+        | MenuKind::Inbox => stored,
     }
 }
 

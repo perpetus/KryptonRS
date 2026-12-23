@@ -4,6 +4,8 @@
 mod abi_input;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod address_abi;
+#[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
+mod boost_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod browser_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
@@ -12,6 +14,8 @@ mod browser_tools_abi;
 mod catalog_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod containers_abi;
+#[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
+mod dictation_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod downloads_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
@@ -22,6 +26,10 @@ mod host;
 mod hosted_window;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod import_abi;
+#[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
+mod inbox_abi;
+#[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
+mod library_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod logging;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
@@ -30,6 +38,10 @@ mod media_abi;
 mod menu_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod menu_metadata_abi;
+#[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
+mod multi_page_abi;
+#[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
+mod native_focus;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod native_input;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
@@ -39,9 +51,13 @@ mod navigation_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod notification_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
+mod onboarding_abi;
+#[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
 mod popup_backdrop;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod privacy_abi;
+#[cfg(feature = "embed-shell")]
+mod quick_window_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod reentrancy;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
@@ -74,6 +90,10 @@ mod url_drop_target;
 mod window_abi;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
 mod window_backdrop;
+#[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
+mod window_buttons;
+#[cfg(all(windows, target_arch = "x86_64", feature = "embed-shell"))]
+mod window_move;
 #[cfg(all(windows, target_arch = "x86_64", feature = "embed-spike"))]
 mod workspace_abi;
 

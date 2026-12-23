@@ -84,5 +84,12 @@
     "lucide": "book-open",
     "phosphor": "book-open",
     "tabler": "book"
+  },
+  "mail": {
+    "fluent": "mail",
+    "lucide": "mail",
+    "phosphor": "envelope-simple",
+    "tabler": "mail",
+    "radix": "EnvelopeClosed"
   }
 }

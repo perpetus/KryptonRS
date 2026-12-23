@@ -6,12 +6,27 @@
 )]
 
 #[cfg(feature = "embed-shell")]
+mod anchors;
+#[cfg(feature = "embed-shell")]
 mod chrome_actions;
 mod containers;
+#[cfg(feature = "embed-shell")]
+mod dictation;
+#[cfg(feature = "embed-shell")]
+mod editors;
+#[cfg(feature = "embed-shell")]
+mod inbox;
+mod library;
 mod local_models;
+#[cfg(feature = "embed-shell")]
+mod onboarding;
 mod privacy;
+#[cfg(feature = "embed-shell")]
+mod quick_window;
 mod settings_calls;
 mod shortcuts;
+#[cfg(feature = "embed-shell")]
+mod tabs;
 
 use std::{ffi::c_void, mem::size_of, num::NonZeroU32, ptr::null};
 
@@ -36,6 +51,7 @@ use kr_core::{
         address::{AddressFlag, AddressSelection},
         folder::FolderCommand,
         layout::LayoutPrefs,
+        menu::MenuKind,
         navigation::{Disposition, NavCommand},
         tabs::TabFlag,
         window::WindowCommand,
@@ -147,6 +163,8 @@ pub(super) struct BrowserCallbacks {
     context: *mut c_void,
     #[cfg(feature = "embed-shell")]
     chrome_actions: chrome_actions::ChromeActions,
+    #[cfg(feature = "embed-shell")]
+    editors: editors::EditorCallbacks,
     activate_tab: Option<TabCallback>,
     close_tab: Option<TabCallback>,
     new_tab: Option<VoidCallback>,
@@ -191,6 +209,11 @@ pub(super) struct BrowserCallbacks {
     unhandled_key: Option<UnhandledKey>,
     multi_page_capabilities_bits: u32,
     multi_page_command: Option<MultiPageCommandFn>,
+    #[cfg_attr(
+        not(feature = "embed-shell"),
+        expect(dead_code, reason = "Used by the embedded Glance prompt")
+    )]
+    answer_glance_prompt: Option<unsafe extern "C" fn(*mut c_void, bool)>,
     folder_command: Option<FolderCommandFn>,
     #[cfg(feature = "embed-shell")]
     rename_tab: Option<unsafe extern "C" fn(*mut c_void, u64, KrStr) -> KrResult>,
@@ -225,6 +248,19 @@ pub(super) struct BrowserCallbacks {
     privacy: privacy::PrivacyCalls,
     shortcuts: shortcuts::ShortcutCalls,
     containers: containers::ContainerCalls,
+    #[cfg(feature = "embed-shell")]
+    inbox: inbox::InboxCalls,
+    #[cfg(feature = "embed-shell")]
+    quick_window: quick_window::QuickWindowCalls,
+    #[cfg(feature = "embed-shell")]
+    dictation: dictation::DictationCalls,
+    #[cfg(feature = "embed-shell")]
+    onboarding: onboarding::OnboardingCalls,
+    #[cfg(feature = "embed-shell")]
+    anchors: anchors::AnchorCalls,
+    #[cfg(feature = "embed-shell")]
+    tabs: tabs::TabCalls,
+    library: library::LibraryCalls,
     local_models: local_models::LocalModelCalls,
     can_edit_appearance: bool,
     can_edit_layout: bool,
@@ -282,6 +318,8 @@ impl BrowserCallbacks {
             invoke_action: field!(record, KrBrowser, invoke_action).flatten(),
             #[cfg(feature = "embed-shell")]
             chrome_actions: chrome_actions::ChromeActions::read(record),
+            #[cfg(feature = "embed-shell")]
+            editors: editors::EditorCallbacks::read(record),
             request_menu: field!(record, KrBrowser, request_menu).flatten(),
             menu_command: field!(record, KrBrowser, menu_command).flatten(),
             close_menu: field!(record, KrBrowser, menu_closed).flatten(),
@@ -311,6 +349,7 @@ impl BrowserCallbacks {
             unhandled_key: field!(record, KrBrowser, unhandled_key).flatten(),
             multi_page_capabilities_bits,
             multi_page_command,
+            answer_glance_prompt: field!(record, KrBrowser, answer_glance_prompt).flatten(),
             folder_command: field!(record, KrBrowser, folder_command).flatten(),
             #[cfg(feature = "embed-shell")]
             rename_tab: field!(record, KrBrowser, rename_tab).flatten(),
@@ -368,6 +407,19 @@ impl BrowserCallbacks {
             privacy: privacy::PrivacyCalls::read(record),
             shortcuts: shortcuts::ShortcutCalls::read(record),
             containers: containers::ContainerCalls::read(record),
+            #[cfg(feature = "embed-shell")]
+            inbox: inbox::InboxCalls::read(record),
+            #[cfg(feature = "embed-shell")]
+            quick_window: quick_window::QuickWindowCalls::read(record),
+            #[cfg(feature = "embed-shell")]
+            dictation: dictation::DictationCalls::read(record),
+            #[cfg(feature = "embed-shell")]
+            onboarding: onboarding::OnboardingCalls::read(record),
+            #[cfg(feature = "embed-shell")]
+            anchors: anchors::AnchorCalls::read(record),
+            #[cfg(feature = "embed-shell")]
+            tabs: tabs::TabCalls::read(record),
+            library: library::LibraryCalls::read(record),
             local_models: local_models::LocalModelCalls::read(record),
             can_edit_appearance: field!(record, KrBrowser, set_appearance_prefs)
                 .flatten()
@@ -467,6 +519,11 @@ impl BrowserCallbacks {
             .set_default_search_engine(self.context, engine.get(), cx);
     }
 
+    /// Whether the host rounds the page's top and bottom corners apart.
+    pub(super) const fn supports_content_radii(&self) -> bool {
+        self.set_content_bounds_with_radii.is_some()
+    }
+
     pub(super) const fn supports_suggestion_snapshots(&self) -> bool {
         self.accept_suggestion_snapshot.is_some()
     }
@@ -519,12 +576,24 @@ impl BrowserCallbacks {
         self.folder_command.is_some()
     }
 
+    #[cfg(feature = "embed-shell")]
+    pub(super) const fn can_answer_glance_prompt(&self) -> bool {
+        self.answer_glance_prompt.is_some()
+    }
+
+    #[cfg(feature = "embed-shell")]
+    pub(super) fn answer_glance_prompt(&self, keep: bool, cx: &mut App) {
+        if let Some(callback) = self.answer_glance_prompt {
+            host_call(cx, || {
+                // SAFETY: This callback and context belong to the live host.
+                unsafe { callback(self.context, keep) };
+            });
+        }
+    }
+
     #[cfg_attr(
         not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
+        expect(dead_code, reason = "Read by the embedded multi-page bridge")
     )]
     pub(super) const fn multi_page_capabilities(&self) -> (bool, bool, bool) {
         let complete = KrMultiPageCapability_KR_MULTI_PAGE_COMPLETE.cast_unsigned();
@@ -1014,13 +1083,19 @@ impl BrowserCallbacks {
             width: request.anchor.width,
             height: request.anchor.height,
         };
+        // The New Tab menu is built here around the browser's Library menu.
+        let kind = if request.kind == MenuKind::NewTab {
+            MenuKind::Library
+        } else {
+            request.kind
+        };
         host_call(cx, || {
             // SAFETY: The host context belongs to this live shell on the current UI thread.
             unsafe {
                 callback(
                     self.context,
                     request.id.get(),
-                    request.kind as u32,
+                    kind as u32,
                     request.target,
                     anchor,
                 );

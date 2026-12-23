@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use crate::model::{
     address::{AddressSelection, address_text_length},
-    suggestions::Suggestion,
+    suggestions::{Suggestion, SuggestionKey},
 };
 
 /// Last command-bar suggestion snapshot presented to the user.
@@ -21,6 +21,8 @@ pub struct CommandBarState {
     pub pointer_open: bool,
     pub typed: bool,
     pub launcher: bool,
+    /// The bar searches the open tabs and stays out of the browser's autocomplete.
+    pub tab_search: bool,
     pub automatic_focus: Option<u64>,
     pub text: String,
     pub select_all: bool,
@@ -32,6 +34,10 @@ pub struct CommandBarState {
     pub generation: u64,
     suggestions: Vec<Suggestion>,
     selected: Option<usize>,
+    carried_selection: Option<SuggestionKey>,
+    suggestion_batch: u64,
+    awaiting_first_batch: bool,
+    replacements_pending: bool,
     rendered: RenderedCommandBar,
     pub voice_serial: u32,
     pub voice_level: f32,
@@ -44,6 +50,7 @@ impl Default for CommandBarState {
             pointer_open: false,
             typed: false,
             launcher: false,
+            tab_search: false,
             automatic_focus: None,
             text: String::new(),
             select_all: false,
@@ -55,6 +62,10 @@ impl Default for CommandBarState {
             generation: 0,
             suggestions: Vec::new(),
             selected: Some(0),
+            carried_selection: None,
+            suggestion_batch: 0,
+            awaiting_first_batch: false,
+            replacements_pending: false,
             rendered: RenderedCommandBar::default(),
             voice_serial: 0,
             voice_level: 0.0,
@@ -68,6 +79,8 @@ impl CommandBarState {
         self.open = true;
         self.pointer_open = false;
         self.typed = false;
+        self.tab_search = false;
+        self.awaiting_first_batch = true;
         self.automatic_focus = automatic_focus;
         self.text = text;
         self.select_all = select_all;
@@ -79,6 +92,7 @@ impl CommandBarState {
         };
         self.edit_revision = self.edit_revision.wrapping_add(1);
         self.clear_suggestions();
+        self.carried_selection = None;
         self.selected = Some(0);
         self.open_serial = self.open_serial.wrapping_add(1);
     }
@@ -104,8 +118,10 @@ impl CommandBarState {
     pub fn close(&mut self) {
         if self.open {
             self.open = false;
+            self.awaiting_first_batch = false;
             self.automatic_focus = None;
             self.launcher = false;
+            self.tab_search = false;
             self.clear_suggestions();
         }
     }
@@ -126,7 +142,14 @@ impl CommandBarState {
     /// Allocates a suggestion request for the current text and selection.
     #[must_use]
     pub fn begin_query(&mut self) -> NonZeroU32 {
-        self.clear_suggestions();
+        if let Some(row) = self
+            .selected()
+            .and_then(|index| self.suggestions.get(index))
+        {
+            self.carried_selection = Some(SuggestionKey::of(row));
+        }
+        self.replacements_pending = true;
+        self.generation = 0;
         self.selected = Some(0);
         let request = self.next_request;
         self.next_request = request.checked_add(1).unwrap_or(NonZeroU32::MIN);
@@ -160,16 +183,53 @@ impl CommandBarState {
         if !self.open || self.request_id != Some(request) {
             return false;
         }
+        let carried = self.carried_selection.take();
+        let previous = self
+            .selected()
+            .and_then(|index| self.suggestions.get(index))
+            .map(SuggestionKey::of)
+            .or(carried);
         self.selected = Some(
-            suggestions
-                .iter()
-                .position(|s| s.selected)
+            previous
+                .and_then(|key| {
+                    suggestions
+                        .iter()
+                        .position(|row| SuggestionKey::of(row) == key)
+                })
+                .or_else(|| suggestions.iter().position(|s| s.selected))
                 .or_else(|| suggestions.iter().position(|s| s.is_default))
                 .unwrap_or(0),
         );
         self.suggestions = suggestions;
+        self.awaiting_first_batch = false;
+        self.replacements_pending = false;
         self.generation = generation;
+        self.suggestion_batch = self.suggestion_batch.wrapping_add(1);
         true
+    }
+
+    /// Publishes rows that need no browser reply, keeping the selected row or
+    /// starting again at the first.
+    pub fn set_local_suggestions(&mut self, suggestions: Vec<Suggestion>, keep_selection: bool) {
+        if !keep_selection {
+            self.clear_suggestions();
+            self.carried_selection = None;
+        }
+        let request = self.begin_query();
+        // Local batches are never older than the rows on screen.
+        let _accepted = self.set_suggestions(request, suggestions, 1);
+    }
+
+    /// Changes only when the current interaction accepts a result batch.
+    #[must_use]
+    pub const fn suggestion_batch(&self) -> u64 {
+        self.suggestion_batch
+    }
+
+    /// Whether typed input is waiting for its first accepted result batch.
+    #[must_use]
+    pub const fn waiting_for_suggestions(&self) -> bool {
+        self.open && self.typed && self.request_id.is_some() && self.awaiting_first_batch
     }
 
     /// Current suggestion request, if any.
@@ -178,9 +238,29 @@ impl CommandBarState {
         self.request_id
     }
 
+    /// The request the browser knows about. Tab search never reaches it.
+    #[must_use]
+    pub const fn browser_request_id(&self) -> Option<NonZeroU32> {
+        if self.tab_search {
+            None
+        } else {
+            self.request_id
+        }
+    }
+
     /// The accepted suggestions in browser order.
     #[must_use]
     pub fn suggestions(&self) -> &[Suggestion] {
+        if self.replacements_pending {
+            &[]
+        } else {
+            &self.suggestions
+        }
+    }
+
+    /// Last accepted rows are retained for paint during a replacement request.
+    #[must_use]
+    pub fn display_suggestions(&self) -> &[Suggestion] {
         &self.suggestions
     }
 
@@ -188,20 +268,20 @@ impl CommandBarState {
     #[must_use]
     pub fn selected(&self) -> Option<usize> {
         self.selected
-            .filter(|index| *index < self.suggestions.len())
+            .filter(|index| *index < self.suggestions().len())
     }
 
     /// Applies the source's cyclic movement. No selection starts at position -1.
     pub fn move_selection(&mut self, delta: i32) {
-        if self.suggestions.is_empty() {
-            return;
+        let count = self.suggestions().len();
+        if count != 0 {
+            self.selected = cyclic_selection(self.selected, count, delta);
         }
-        self.selected = cyclic_selection(self.selected, self.suggestions.len(), delta);
     }
 
     /// Selects a row or explicitly clears the selection.
     pub fn set_selection(&mut self, index: Option<usize>) {
-        if index.is_none_or(|index| index < self.suggestions.len()) {
+        if index.is_none_or(|index| index < self.suggestions().len()) {
             self.selected = index;
         }
     }
@@ -244,6 +324,7 @@ impl CommandBarState {
         self.request_id = None;
         self.generation = 0;
         self.suggestions.clear();
+        self.replacements_pending = false;
     }
 }
 

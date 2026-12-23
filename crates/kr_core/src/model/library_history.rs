@@ -43,6 +43,36 @@ pub enum DownloadFileGroup {
     App,
 }
 
+/// The file types a downloads filter lets through. Empty lets all through.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DownloadGroupSet(u8);
+
+impl DownloadGroupSet {
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    #[must_use]
+    pub const fn contains(self, group: DownloadFileGroup) -> bool {
+        self.0 & Self::bit(group) != 0
+    }
+
+    #[must_use]
+    pub const fn accepts(self, group: DownloadFileGroup) -> bool {
+        self.is_empty() || self.contains(group)
+    }
+
+    /// Adds `group`, or takes it out if it was in the set.
+    pub const fn toggle(&mut self, group: DownloadFileGroup) {
+        self.0 ^= Self::bit(group);
+    }
+
+    const fn bit(group: DownloadFileGroup) -> u8 {
+        1 << group as u8
+    }
+}
+
 /// Filter control selected by the Library user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

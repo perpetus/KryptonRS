@@ -7,7 +7,7 @@
 //! 200 ms), and vertical toolbar clip (`COMPACT_TOOLBAR`, 150 ms). Stops
 //! cleanly on completion so idle CPU stays zero.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kr_ui::tokens::{
     chrome::COMPACT,
@@ -68,10 +68,15 @@ impl ChromeRevealState {
     }
 
     /// Updates whether the reveal is open, starting or reversing the transition.
+    ///
+    /// `covered` is how far the Library has pushed an open reveal back out. A
+    /// reveal that closes starts from the part still showing and ignores the
+    /// Library from then on, so it never comes back in on its way out.
     pub(crate) fn set_revealed(
         &mut self,
         revealed: bool,
         motion: RevealMotion,
+        covered: f32,
         animate: bool,
         duration_scale: f32,
     ) -> bool {
@@ -83,11 +88,16 @@ impl ChromeRevealState {
             return false;
         }
 
-        let current = self.raw_progress();
+        let current = match (self.target_visible, revealed) {
+            (true, false) => (self.raw_progress() - covered).max(0.0),
+            (false, true) => self.raw_progress() + covered,
+            _ => self.raw_progress(),
+        };
         self.target_visible = revealed;
         let target = if revealed { 1.0 } else { 0.0 };
+        let hidden = !revealed && current <= 0.0;
 
-        if !animate || duration_scale <= 0.0 {
+        if !animate || hidden || duration_scale <= 0.0 {
             self.from = target;
             self.to = target;
             self.started_at = None;
@@ -118,17 +128,21 @@ impl ChromeRevealState {
         true
     }
 
+    /// Whether the reveal is open or opening.
+    pub(crate) const fn is_revealed(&self) -> bool {
+        self.target_visible
+    }
+
     /// Samples the reveal progress for the current frame and stops animation
     /// when `elapsed >= duration`.
     pub(crate) fn sample(&mut self) -> RevealSample {
         let (progress, animating) = if let Some(started) = self.started_at {
-            let elapsed = started.elapsed().as_secs_f32();
-            if self.duration_secs <= 0.0 || elapsed >= self.duration_secs {
+            if self.remaining().is_zero() {
                 self.from = self.to;
                 self.started_at = None;
                 (self.to, false)
             } else {
-                let t = (elapsed / self.duration_secs).clamp(0.0, 1.0);
+                let t = (started.elapsed().as_secs_f32() / self.duration_secs).clamp(0.0, 1.0);
                 let eased = self.ease(t);
                 (self.from + (self.to - self.from) * eased, true)
             }
@@ -155,15 +169,28 @@ impl ChromeRevealState {
         }
     }
 
-    fn raw_progress(&self) -> f32 {
+    /// How much of the running transition is left, or zero once it is over.
+    pub(crate) fn remaining(&self) -> Duration {
+        self.started_at.map_or(Duration::ZERO, |started| {
+            Duration::from_secs_f32(self.duration_secs).saturating_sub(started.elapsed())
+        })
+    }
+
+    /// Progress of the running transition after another `ahead`.
+    pub(crate) fn progress_in(&self, ahead: Duration) -> f32 {
         let Some(started) = self.started_at else {
             return self.to;
         };
         if self.duration_secs <= 0.0 {
             return self.to;
         }
-        let t = (started.elapsed().as_secs_f32() / self.duration_secs).clamp(0.0, 1.0);
+        let elapsed = started.elapsed() + ahead;
+        let t = (elapsed.as_secs_f32() / self.duration_secs).clamp(0.0, 1.0);
         self.from + (self.to - self.from) * self.ease(t)
+    }
+
+    fn raw_progress(&self) -> f32 {
+        self.progress_in(Duration::ZERO)
     }
 
     fn ease(&self, t: f32) -> f32 {

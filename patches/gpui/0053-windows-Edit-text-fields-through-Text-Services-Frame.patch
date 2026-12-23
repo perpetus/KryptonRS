@@ -1,0 +1,1950 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:57:10 +0530
+Subject: [PATCH 53/59] windows: Edit text fields through Text Services
+ Framework
+
+IMM32 gives a field neither word suggestions nor a touch keyboard that
+knows its text, and input methods can't see what surrounds the caret.
+Open a TSF document for the focused field, backed by its input handler,
+and close it when focus leaves. IMM32 stays for fields that can't report
+their whole text and for when text services can't start;
+GPUI_TEXT_SERVICES=0 turns them off.
+
+Give TextInputConfiguration the purpose of the text for input scopes,
+and show the touch keyboard when a tap asks for it.
+---
+ crates/gpui/src/platform.rs                   |  17 +
+ .../gpui_platform_ios/src/ios/text_input.rs   |   1 +
+ crates/gpui_platform_windows/Cargo.toml       |   1 +
+ crates/gpui_platform_windows/src/events.rs    |   8 +-
+ crates/gpui_platform_windows/src/fast/mod.rs  |   1 +
+ .../src/fast/text_services/field.rs           | 213 +++++
+ .../src/fast/text_services/input_pane.rs      |  66 ++
+ .../src/fast/text_services/input_scope.rs     |  67 ++
+ .../src/fast/text_services/mod.rs             | 410 +++++++++
+ .../src/fast/text_services/store.rs           | 856 ++++++++++++++++++
+ .../src/fast/text_services/text.rs            |  95 ++
+ crates/gpui_platform_windows/src/platform.rs  |   3 +
+ crates/gpui_platform_windows/src/window.rs    |  19 +
+ 13 files changed, 1756 insertions(+), 1 deletion(-)
+ create mode 100644 crates/gpui_platform_windows/src/fast/text_services/field.rs
+ create mode 100644 crates/gpui_platform_windows/src/fast/text_services/input_pane.rs
+ create mode 100644 crates/gpui_platform_windows/src/fast/text_services/input_scope.rs
+ create mode 100644 crates/gpui_platform_windows/src/fast/text_services/mod.rs
+ create mode 100644 crates/gpui_platform_windows/src/fast/text_services/store.rs
+ create mode 100644 crates/gpui_platform_windows/src/fast/text_services/text.rs
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 49d41e05..962b7ea4 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -2844,6 +2844,23 @@ pub struct TextInputConfiguration {
+     pub suggestions: bool,
+     /// The action advertised on a software keyboard's confirm ("enter") key.
+     pub input_action: TextInputAction,
++    /// What the text is, for keyboards and input methods that adapt to it.
++    pub input_purpose: TextInputPurpose,
++}
++
++/// What a text field holds. Input methods and software keyboards may choose
++/// their layout and suggestions by it; it doesn't restrict what can be entered.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum TextInputPurpose {
++    /// Text of any kind.
++    #[default]
++    Text,
++    /// A number.
++    Number,
++    /// An address.
++    Url,
++    /// A search, or an address or a search.
++    Search,
+ }
+ 
+ /// Automatic capitalization applied by software keyboards.
+diff --git a/crates/gpui_platform_ios/src/ios/text_input.rs b/crates/gpui_platform_ios/src/ios/text_input.rs
+index 5464d6f7..604df9fc 100644
+--- a/crates/gpui_platform_ios/src/ios/text_input.rs
++++ b/crates/gpui_platform_ios/src/ios/text_input.rs
+@@ -882,6 +882,7 @@ pub(super) mod tests {
+             autocapitalize: Autocapitalize::Sentences,
+             suggestions: true,
+             input_action: TextInputAction::Search,
++            ..Default::default()
+         });
+         assert_eq!(view.autocorrectionType(), UITextAutocorrectionType::Yes);
+         assert_eq!(
+diff --git a/crates/gpui_platform_windows/Cargo.toml b/crates/gpui_platform_windows/Cargo.toml
+index e9a74d72..ffb20552 100644
+--- a/crates/gpui_platform_windows/Cargo.toml
++++ b/crates/gpui_platform_windows/Cargo.toml
+@@ -70,6 +70,7 @@ windows = { workspace = true, features = [
+     "Win32_UI_HiDpi",
+     "Win32_UI_Input_Ime",
+     "Win32_UI_Input_Pointer",
++    "Win32_UI_TextServices",
+ ] }
+ windows-core.workspace = true
+ windows-numerics = "0.3"
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index c00b19b1..b39985e1 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -100,6 +100,11 @@ impl WindowsWindowInner {
+         lparam: LPARAM,
+     ) -> LRESULT {
+         let handled = match msg {
++            WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION
++                if crate::fast::text_services::edits_message(self, msg) =>
++            {
++                Some(0)
++            }
+             // `DefWindowProc` answers `MA_NOACTIVATE` for a left click on `HTCAPTION`.
+             // The activation is only triggered when `DefWindowProc` handles the following `WM_NCLBUTTONDOWN`.
+             // The GPUI event is dispatched in between, so a click handler runs while `active_window` is still
+@@ -355,6 +360,7 @@ impl WindowsWindowInner {
+             platform.popup_exits.cancel_source(self.hwnd);
+         }
+         self.cancel_explicit_file_drag();
++        crate::fast::text_services::on_destroy(self);
+         crate::fast::teardown::on_destroy(&self.state.fast_teardown, self.hwnd);
+         self.destroyed.set(true);
+         // Windows also destroys owned windows when their owner is destroyed.
+@@ -1780,7 +1786,7 @@ impl WindowsWindowInner {
+         }
+     }
+ 
+-    fn with_input_handler<F, R>(&self, f: F) -> Option<R>
++    pub(crate) fn with_input_handler<F, R>(&self, f: F) -> Option<R>
+     where
+         F: FnOnce(&mut PlatformInputHandler) -> R,
+     {
+diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
+index 788a47dd..3549c69d 100644
+--- a/crates/gpui_platform_windows/src/fast/mod.rs
++++ b/crates/gpui_platform_windows/src/fast/mod.rs
+@@ -32,4 +32,5 @@ pub(crate) mod popup_exit;
+ pub(crate) mod popup_host;
+ pub(crate) mod synthetic_italic;
+ pub(crate) mod teardown;
++pub(crate) mod text_services;
+ pub(crate) mod winrt_factory;
+diff --git a/crates/gpui_platform_windows/src/fast/text_services/field.rs b/crates/gpui_platform_windows/src/fast/text_services/field.rs
+new file mode 100644
+index 00000000..5cc6bab3
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/text_services/field.rs
+@@ -0,0 +1,213 @@
++//! Reads and writes the focused GPUI field for its text store.
++//!
++//! Everything here updates the app, so it runs only while the app isn't
++//! borrowed; [`gpui::app_is_borrowed`] tells.
++
++use std::ops::Range;
++
++use gpui::{Bounds, FocusId, Pixels, PlatformInputHandler, point, px};
++use windows::Win32::{
++    Foundation::{POINT, RECT},
++    Graphics::Gdi::{ClientToScreen, ScreenToClient},
++    UI::WindowsAndMessaging::GetClientRect,
++};
++
++use super::text::{Change, FieldText};
++use crate::WindowsWindowInner;
++
++/// What a field holds, with the text it still shows as being composed.
++pub(super) struct FieldState {
++    pub(super) text: FieldText,
++    pub(super) marked: Option<Range<usize>>,
++}
++
++/// Runs `f` with the input handler if `focus` is still the field it serves.
++fn with_field<R>(
++    window: &WindowsWindowInner,
++    focus: FocusId,
++    f: impl FnOnce(&mut PlatformInputHandler) -> Option<R>,
++) -> Option<R> {
++    window
++        .with_input_handler(|handler| {
++            if handler.focus_id() == Some(focus) {
++                f(handler)
++            } else {
++                None
++            }
++        })
++        .flatten()
++}
++
++/// The field's text, or `None` if it is gone or can't report its whole text.
++pub(super) fn read(window: &WindowsWindowInner, focus: FocusId) -> Option<FieldState> {
++    with_field(window, focus, |handler| {
++        let length = handler.text_length_utf16()?;
++        let units: Vec<u16> = handler
++            .text_for_range(0..length, &mut None)?
++            .encode_utf16()
++            .collect();
++        let selection = handler.selected_text_range(true)?;
++        let end = selection.range.end.min(units.len());
++        let start = selection.range.start.min(end);
++        Some(FieldState {
++            marked: handler.marked_text_range(),
++            text: FieldText {
++                reversed: selection.reversed && start != end,
++                selection: start..end,
++                units,
++            },
++        })
++    })
++}
++
++/// Makes the field match what a text service left behind: `after`, of which
++/// `composition` is still being composed.
++pub(super) fn write(
++    window: &WindowsWindowInner,
++    focus: FocusId,
++    before: &FieldState,
++    after: &FieldText,
++    composition: Option<Range<usize>>,
++) {
++    let change = after.change_from(&before.text);
++    with_field(window, focus, |handler| {
++        if let Some(composition) = composition {
++            compose(handler, change, after, composition);
++            return Some(());
++        }
++        let edit = match (&before.marked, change) {
++            // Ending a composition writes its text once more. The field learns
++            // from that edit that the text is now final.
++            (Some(marked), change) => {
++                let change = change.unwrap_or(Change {
++                    start: marked.start,
++                    old_end: marked.end,
++                    new_end: marked.end,
++                });
++                let old_end = change.old_end.max(marked.end);
++                Some(Change {
++                    start: change.start.min(marked.start),
++                    old_end,
++                    new_end: old_end - change.old_end + change.new_end,
++                })
++            }
++            (None, change) => change,
++        };
++        let mut selection = before.text.selection.clone();
++        if let Some(edit) = edit {
++            handler.replace_text_in_range(
++                Some(edit.start..edit.old_end),
++                &after.string(edit.start..edit.new_end),
++            );
++            selection = edit.new_end..edit.new_end;
++            // The field may answer an edit with one of its own, such as a
++            // completion. Its own selection then belongs to that.
++            if handler.text_length_utf16() != Some(after.len()) {
++                return Some(());
++            }
++        }
++        if selection != after.selection {
++            handler.set_selected_text_range(after.selection.clone());
++        }
++        Some(())
++    });
++}
++
++fn compose(
++    handler: &mut PlatformInputHandler,
++    change: Option<Change>,
++    after: &FieldText,
++    composition: Range<usize>,
++) {
++    let replaced = match change {
++        Some(change) if composition.start <= change.start && change.new_end <= composition.end => {
++            composition.start..composition.end - change.new_end + change.old_end
++        }
++        // Text outside the composition changed as well: write that first.
++        Some(change) => {
++            handler.replace_text_in_range(
++                Some(change.start..change.old_end),
++                &after.string(change.start..change.new_end),
++            );
++            composition.clone()
++        }
++        None => composition.clone(),
++    };
++    let within =
++        |position: usize| position.clamp(composition.start, composition.end) - composition.start;
++    handler.replace_and_mark_text_in_range(
++        Some(replaced),
++        &after.string(composition.clone()),
++        Some(within(after.selection.start)..within(after.selection.end)),
++    );
++}
++
++/// Where `range` is on the screen, or `None` until the field has laid out its
++/// current text.
++pub(super) fn range_rect(
++    window: &WindowsWindowInner,
++    focus: FocusId,
++    range: Range<usize>,
++) -> Option<RECT> {
++    let bounds = with_field(window, focus, |handler| handler.bounds_for_range(range))?;
++    screen_rect(window, bounds)
++}
++
++/// Where the whole field is on the screen, or its window if the field is gone.
++pub(super) fn field_rect(window: &WindowsWindowInner, focus: FocusId) -> Option<RECT> {
++    if let Some(bounds) = with_field(window, focus, PlatformInputHandler::element_bounds) {
++        return screen_rect(window, bounds);
++    }
++    let mut client = RECT::default();
++    // SAFETY: Reads the client area of this thread's live window.
++    unsafe { GetClientRect(window.hwnd, &mut client) }.ok()?;
++    let origin = client_origin(window, POINT::default())?;
++    Some(RECT {
++        left: origin.x,
++        top: origin.y,
++        right: origin.x + client.right,
++        bottom: origin.y + client.bottom,
++    })
++}
++
++/// The position in the text at a point on the screen.
++pub(super) fn index_at(
++    window: &WindowsWindowInner,
++    focus: FocusId,
++    mut screen: POINT,
++) -> Option<usize> {
++    // SAFETY: Converts with this thread's live window.
++    unsafe { ScreenToClient(window.hwnd, &mut screen) }
++        .as_bool()
++        .then_some(())?;
++    let scale = window.state.scale_factor.get();
++    let position = point(px(screen.x as f32 / scale), px(screen.y as f32 / scale));
++    with_field(window, focus, |handler| {
++        handler.character_index_for_point(position)
++    })
++}
++
++fn client_origin(window: &WindowsWindowInner, mut origin: POINT) -> Option<POINT> {
++    // SAFETY: Converts with this thread's live window.
++    unsafe { ClientToScreen(window.hwnd, &mut origin) }
++        .as_bool()
++        .then_some(origin)
++}
++
++fn screen_rect(window: &WindowsWindowInner, bounds: Bounds<Pixels>) -> Option<RECT> {
++    let scale = window.state.scale_factor.get();
++    let physical = |value: Pixels| (value.as_f32() * scale).round() as i32;
++    let origin = client_origin(
++        window,
++        POINT {
++            x: physical(bounds.origin.x),
++            y: physical(bounds.origin.y),
++        },
++    )?;
++    Some(RECT {
++        left: origin.x,
++        top: origin.y,
++        right: origin.x + physical(bounds.size.width),
++        bottom: origin.y + physical(bounds.size.height),
++    })
++}
+diff --git a/crates/gpui_platform_windows/src/fast/text_services/input_pane.rs b/crates/gpui_platform_windows/src/fast/text_services/input_pane.rs
+new file mode 100644
+index 00000000..eb49ba41
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/text_services/input_pane.rs
+@@ -0,0 +1,66 @@
++//! Shows and hides the touch keyboard.
++
++use gpui_util::ResultExt;
++use windows::{
++    UI::ViewManagement::InputPane,
++    Win32::{
++        Foundation::HWND,
++        System::{
++            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
++            WinRT::IInputPaneInterop,
++        },
++        UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetMessageExtraInfo},
++    },
++    core::{Result, factory},
++};
++
++/// Whether the mouse message being handled was made from a touch or pen press.
++pub(super) fn pressed_by_touch() -> bool {
++    /// `MI_WP_SIGNATURE`: "Distinguishing Pen Input from Mouse and Touch".
++    const SIGNATURE: u32 = 0xFF51_5700;
++    // SAFETY: Reads the extra information of this thread's current message.
++    let extra = unsafe { GetMessageExtraInfo() }.0 as u32;
++    extra & 0xFFFF_FF00 == SIGNATURE
++}
++
++pub(super) fn show(hwnd: HWND) {
++    run(hwnd, true);
++}
++
++pub(super) fn hide(hwnd: HWND) {
++    run(hwnd, false);
++}
++
++/// These calls wait for the shell, so they get a thread of their own. One
++/// starts only for a tap on a field, or to undo what that tap showed.
++fn run(hwnd: HWND, visible: bool) {
++    // SAFETY: Reads the relationship of this thread's window.
++    let root = unsafe { GetAncestor(hwnd, GA_ROOT) }.0 as isize;
++    std::thread::Builder::new()
++        .name("gpui input pane".into())
++        .spawn(move || {
++            // SAFETY: Balanced below on this thread if it succeeds.
++            if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
++                .ok()
++                .log_err()
++                .is_some()
++            {
++                set_visible(HWND(root as *mut _), visible).log_err();
++                // SAFETY: Every interface above was released.
++                unsafe { CoUninitialize() };
++            }
++        })
++        .log_err();
++}
++
++fn set_visible(root: HWND, visible: bool) -> Result<()> {
++    let interop = factory::<InputPane, IInputPaneInterop>()?;
++    // SAFETY: A window that closed meanwhile only fails the call.
++    let pane: InputPane = unsafe { interop.GetForWindow(root) }?;
++    if visible {
++        pane.TryShow()?;
++    } else {
++        pane.TryHide()?;
++    }
++    Ok(())
++}
+diff --git a/crates/gpui_platform_windows/src/fast/text_services/input_scope.rs b/crates/gpui_platform_windows/src/fast/text_services/input_scope.rs
+new file mode 100644
+index 00000000..e0e2e638
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/text_services/input_scope.rs
+@@ -0,0 +1,67 @@
++//! Tells text services what kind of text a field takes.
++
++use gpui::TextInputPurpose;
++use windows::{
++    Win32::{
++        Foundation::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY},
++        System::Com::CoTaskMemAlloc,
++        UI::TextServices::{
++            IS_DEFAULT, IS_NUMBER, IS_SEARCH, IS_URL, ITfInputScope, ITfInputScope_Impl, InputScope,
++        },
++    },
++    core::{BSTR, Result, implement},
++};
++
++#[implement(ITfInputScope)]
++pub(super) struct InputScopes {
++    scope: InputScope,
++}
++
++impl InputScopes {
++    pub(super) fn new(purpose: TextInputPurpose) -> Self {
++        Self {
++            scope: match purpose {
++                TextInputPurpose::Text => IS_DEFAULT,
++                TextInputPurpose::Number => IS_NUMBER,
++                TextInputPurpose::Url => IS_URL,
++                TextInputPurpose::Search => IS_SEARCH,
++            },
++        }
++    }
++}
++
++impl ITfInputScope_Impl for InputScopes_Impl {
++    fn GetInputScopes(&self, scopes: *mut *mut InputScope, count: *mut u32) -> Result<()> {
++        if scopes.is_null() || count.is_null() {
++            return Err(E_INVALIDARG.into());
++        }
++        // SAFETY: The caller frees this one-entry array with `CoTaskMemFree`.
++        // Both outputs are non-null.
++        unsafe {
++            let entry = CoTaskMemAlloc(size_of::<InputScope>()).cast::<InputScope>();
++            if entry.is_null() {
++                return Err(E_OUTOFMEMORY.into());
++            }
++            entry.write(self.scope);
++            scopes.write(entry);
++            count.write(1);
++        }
++        Ok(())
++    }
++
++    fn GetPhrase(&self, _: *mut *mut BSTR, _: *mut u32) -> Result<()> {
++        Err(E_NOTIMPL.into())
++    }
++
++    fn GetRegularExpression(&self) -> Result<BSTR> {
++        Err(E_NOTIMPL.into())
++    }
++
++    fn GetSRGS(&self) -> Result<BSTR> {
++        Err(E_NOTIMPL.into())
++    }
++
++    fn GetXML(&self) -> Result<BSTR> {
++        Err(E_NOTIMPL.into())
++    }
++}
+diff --git a/crates/gpui_platform_windows/src/fast/text_services/mod.rs b/crates/gpui_platform_windows/src/fast/text_services/mod.rs
+new file mode 100644
+index 00000000..401e7788
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/text_services/mod.rs
+@@ -0,0 +1,410 @@
++//! Text Services Framework support for GPUI's text fields.
++//!
++//! Windows' input methods, text suggestions, dictation, emoji panel and touch
++//! keyboard edit text through a [`store::TextStore`]. A window opens one for
++//! the field that has GPUI's focus and closes it when that field loses it, so
++//! an unfocused window does no work here. A field that can't report its whole
++//! text, and every field if text services can't start or `GPUI_TEXT_SERVICES`
++//! is `0`, keeps using IMM32.
++//!
++//! A service can call back into the store at any time, and the store updates
++//! the app. So nothing here calls a service while the app is borrowed: windows
++//! note what changed and [`update`] runs as a task of its own.
++
++mod field;
++mod input_pane;
++mod input_scope;
++mod store;
++mod text;
++
++use std::{
++    cell::{Cell, RefCell},
++    rc::Rc,
++    time::{Duration, Instant},
++};
++
++use gpui::{FocusId, PlatformInputHandler, TextInputConfiguration, TextInputStateChange};
++use gpui_util::ResultExt;
++use windows::{
++    Win32::{
++        Foundation::{E_FAIL, HWND},
++        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
++        UI::TextServices::{
++            CLSID_TF_ThreadMgr, ITextStoreACP, ITfContext, ITfContextOwnerCompositionServices,
++            ITfDocumentMgr, ITfThreadMgr, TF_POPF_ALL,
++        },
++        UI::WindowsAndMessaging::WM_IME_ENDCOMPOSITION,
++    },
++    core::{ComObject, Interface, Result},
++};
++
++use self::store::TextStore;
++use crate::WindowsWindowInner;
++
++/// How long a request for the touch keyboard waits for its field's first frame.
++const PANE_REQUEST_LIFETIME: Duration = Duration::from_secs(1);
++
++/// The platform's use of the UI thread's text services.
++#[derive(Default)]
++pub(crate) struct PlatformTextServices {
++    session: RefCell<Session>,
++}
++
++#[derive(Default)]
++enum Session {
++    #[default]
++    Idle,
++    Active(Rc<ActiveThread>),
++    Unavailable,
++}
++
++/// One activation of the thread's manager. An embedding host may hold others.
++struct ActiveThread {
++    manager: ITfThreadMgr,
++    client: u32,
++}
++
++impl ActiveThread {
++    fn start() -> Result<Self> {
++        // SAFETY: Called on the UI thread, whose apartment the platform or its
++        // host initialized. A thread has one manager, which this returns.
++        unsafe {
++            let manager: ITfThreadMgr =
++                CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
++            let client = manager.Activate()?;
++            Ok(Self { manager, client })
++        }
++    }
++
++    /// Gives `document` the input of `hwnd` whenever that window has focus.
++    fn associate(&self, hwnd: HWND, document: Option<&ITfDocumentMgr>) -> Result<()> {
++        // SAFETY: Both belong to this thread.
++        match unsafe { self.manager.AssociateFocus(hwnd, document) } {
++            // The window had no document before.
++            Err(error) if error.code().is_ok() => Ok(()),
++            result => result.map(drop),
++        }
++    }
++}
++
++impl Drop for ActiveThread {
++    fn drop(&mut self) {
++        // SAFETY: Balances `Activate` on the same thread.
++        unsafe { self.manager.Deactivate() }.log_err();
++    }
++}
++
++impl PlatformTextServices {
++    fn thread(&self) -> Option<Rc<ActiveThread>> {
++        match &*self.session.borrow() {
++            Session::Active(thread) => return Some(thread.clone()),
++            Session::Unavailable => return None,
++            Session::Idle => {}
++        }
++        let thread = if std::env::var("GPUI_TEXT_SERVICES").is_ok_and(|value| value == "0") {
++            None
++        } else {
++            ActiveThread::start().log_err().map(Rc::new)
++        };
++        self.session.replace(match &thread {
++            Some(thread) => Session::Active(thread.clone()),
++            None => Session::Unavailable,
++        });
++        thread
++    }
++
++    /// Ends the activation. Windows closed their documents before this.
++    pub(crate) fn stop(&self) {
++        self.session.replace(Session::Unavailable);
++    }
++}
++
++/// A window's text services.
++#[derive(Default)]
++pub(crate) struct WindowTextServices {
++    document: RefCell<Option<Rc<Document>>>,
++    /// The field the last update looked at, whether or not it takes text.
++    field: Cell<Option<FocusId>>,
++    configuration: RefCell<TextInputConfiguration>,
++    scheduled: Cell<bool>,
++    pane_requested: Cell<Option<Instant>>,
++    pane_shown: Cell<bool>,
++}
++
++impl WindowTextServices {
++    fn document(&self) -> Option<Rc<Document>> {
++        self.document.borrow().clone()
++    }
++
++    /// Whether a text service edits the window's focused field.
++    fn active(&self) -> bool {
++        self.document.borrow().is_some()
++    }
++
++    /// Whether the focused field has text a text service is still composing.
++    fn composing(&self) -> bool {
++        self.document()
++            .is_some_and(|document| document.store.composing())
++    }
++}
++
++/// The document of one field, for as long as that field has focus.
++struct Document {
++    thread: Rc<ActiveThread>,
++    manager: ITfDocumentMgr,
++    context: ITfContext,
++    store: ComObject<TextStore>,
++    field: FocusId,
++    configuration: TextInputConfiguration,
++}
++
++impl Document {
++    fn open(
++        thread: Rc<ActiveThread>,
++        window: &Rc<WindowsWindowInner>,
++        field: FocusId,
++        configuration: TextInputConfiguration,
++    ) -> Option<Self> {
++        let state = field::read(window, field)?;
++        let store = ComObject::new(TextStore::new(
++            window,
++            field,
++            configuration.clone(),
++            state.text,
++        ));
++        let (manager, context) = Self::create(&thread, &store).log_err()?;
++        Some(Self {
++            thread,
++            manager,
++            context,
++            store,
++            field,
++            configuration,
++        })
++    }
++
++    fn create(
++        thread: &ActiveThread,
++        store: &ComObject<TextStore>,
++    ) -> Result<(ITfDocumentMgr, ITfContext)> {
++        let store: ITextStoreACP = store.to_interface();
++        let mut context = None;
++        let mut cookie = 0;
++        // SAFETY: All of these belong to this thread, and the outputs outlive
++        // the call that writes them.
++        unsafe {
++            let manager = thread.manager.CreateDocumentMgr()?;
++            manager.CreateContext(thread.client, 0, &store, &mut context, &mut cookie)?;
++            let context = context.ok_or(E_FAIL)?;
++            manager.Push(&context)?;
++            Ok((manager, context))
++        }
++    }
++
++    fn end_composition(&self) {
++        if !self.store.composing() {
++            return;
++        }
++        let services: Option<ITfContextOwnerCompositionServices> = self.context.cast().log_err();
++        if let Some(services) = services {
++            // SAFETY: The context belongs to this thread. Null ends them all.
++            unsafe { services.TerminateComposition(None) }.log_err();
++        }
++    }
++
++    /// Brings the service up to date with a field that is still the focused one.
++    fn refresh(&self) {
++        if self.store.composing() && self.store.app_changed_text() {
++            self.end_composition();
++        }
++        self.store.commit_ended_composition();
++        self.store.report_changes();
++        self.store.report_layout();
++    }
++}
++
++impl Drop for Document {
++    fn drop(&mut self) {
++        self.store.detach();
++        self.end_composition();
++        // SAFETY: Releases the context and with it the store's sink.
++        unsafe { self.manager.Pop(TF_POPF_ALL) }.log_err();
++    }
++}
++
++/// Queues one [`update`] to run once the app is no longer borrowed.
++fn schedule(window: &Rc<WindowsWindowInner>) {
++    if window.state.fast_text_services.scheduled.replace(true) {
++        return;
++    }
++    let window_ref = Rc::downgrade(window);
++    window
++        .executor
++        .spawn(async move {
++            if let Some(window) = window_ref.upgrade() {
++                window.state.fast_text_services.scheduled.set(false);
++                update(&window);
++            }
++        })
++        .detach();
++}
++
++fn update(window: &Rc<WindowsWindowInner>) {
++    if window.state.fast_teardown.destroyed() {
++        return;
++    }
++    if gpui::app_is_borrowed() {
++        schedule(window);
++        return;
++    }
++    // Associating an IMM32 context can take the thread's input focus back from
++    // a document, so let that settle first.
++    crate::fast::teardown::update_ime_enabled(window, window.hwnd);
++
++    let services = &window.state.fast_text_services;
++    services.field.set(
++        window
++            .with_input_handler(|handler| handler.focus_id())
++            .flatten(),
++    );
++    let accepts = window
++        .with_input_handler(PlatformInputHandler::query_accepts_focused_text_input)
++        .unwrap_or(false);
++    let field = services.field.get().filter(|_| accepts);
++    let configuration = services.configuration.borrow().clone();
++
++    let current = services.document();
++    match &current {
++        Some(document)
++            if field == Some(document.field)
++                && (document.configuration == configuration || document.store.composing()) =>
++        {
++            document.refresh();
++        }
++        _ => replace_document(window, field, configuration),
++    }
++    update_input_pane(window, field.is_some());
++}
++
++fn replace_document(
++    window: &Rc<WindowsWindowInner>,
++    field: Option<FocusId>,
++    configuration: TextInputConfiguration,
++) {
++    let services = &window.state.fast_text_services;
++    let previous = services.document.take();
++    if let Some(previous) = &previous {
++        previous.store.detach();
++        previous.end_composition();
++    }
++    let next = field.and_then(|field| {
++        let thread = window.platform.upgrade()?.fast_text_services.thread()?;
++        Document::open(thread, window, field, configuration)
++    });
++    let Some(thread) = next
++        .as_ref()
++        .or(previous.as_deref())
++        .map(|document| document.thread.clone())
++    else {
++        return;
++    };
++    let next = next.map(Rc::new);
++    services.document.replace(next.clone());
++    let associated = thread
++        .associate(window.hwnd, next.as_ref().map(|document| &document.manager))
++        .log_err();
++    if associated.is_none() {
++        services.document.take();
++    }
++}
++
++/// Shows the touch keyboard a tap asked for, and hides it with the last field.
++fn update_input_pane(window: &WindowsWindowInner, has_field: bool) {
++    let services = &window.state.fast_text_services;
++    if !has_field {
++        if services.pane_shown.replace(false) {
++            input_pane::hide(window.hwnd);
++        }
++        return;
++    }
++    if services
++        .pane_requested
++        .take()
++        .is_some_and(|requested| requested.elapsed() < PANE_REQUEST_LIFETIME)
++    {
++        services.pane_shown.set(true);
++        input_pane::show(window.hwnd);
++    }
++}
++
++/// Whether an IMM32 composition message is about text a service edits itself.
++///
++/// Windows may send these beside a text service, and the store posts the first
++/// and last for the host's own bookkeeping. The last arrives after the fact. An
++/// input method that only knows IMM32 composes without the service, so its
++/// messages go on to the window.
++pub(crate) fn edits_message(window: &WindowsWindowInner, message: u32) -> bool {
++    let services = &window.state.fast_text_services;
++    if message == WM_IME_ENDCOMPOSITION {
++        services.active()
++    } else {
++        services.composing()
++    }
++}
++
++/// Called before each frame's input handler replaces the previous one.
++pub(crate) fn handler_installed(window: &Rc<WindowsWindowInner>, handler: &PlatformInputHandler) {
++    let services = &window.state.fast_text_services;
++    if services.field.get() != handler.focus_id()
++        || services
++            .document()
++            .is_some_and(|document| document.store.awaiting_layout())
++    {
++        schedule(window);
++    }
++}
++
++pub(crate) fn configure(window: &Rc<WindowsWindowInner>, configuration: TextInputConfiguration) {
++    let services = &window.state.fast_text_services;
++    services.configuration.replace(configuration);
++    if services.active() {
++        schedule(window);
++    }
++}
++
++pub(crate) fn state_changed(window: &Rc<WindowsWindowInner>, change: TextInputStateChange) {
++    let focus_changed = matches!(
++        change,
++        TextInputStateChange::FocusGained | TextInputStateChange::FocusLost
++    );
++    if focus_changed || window.state.fast_text_services.active() {
++        schedule(window);
++    }
++}
++
++/// Asks for the touch keyboard if a finger or pen press is being handled.
++pub(crate) fn request_input_pane(window: &Rc<WindowsWindowInner>) {
++    if input_pane::pressed_by_touch() {
++        let services = &window.state.fast_text_services;
++        services.pane_requested.set(Some(Instant::now()));
++        schedule(window);
++    }
++}
++
++pub(crate) fn dismiss_input_pane(window: &WindowsWindowInner) {
++    let services = &window.state.fast_text_services;
++    services.pane_requested.take();
++    if services.pane_shown.replace(false) {
++        input_pane::hide(window.hwnd);
++    }
++}
++
++/// Called from `WM_DESTROY`, while the handle is still valid.
++pub(crate) fn on_destroy(window: &WindowsWindowInner) {
++    let services = &window.state.fast_text_services;
++    if let Some(document) = services.document.take() {
++        document.store.detach();
++        document.thread.associate(window.hwnd, None).log_err();
++    }
++    dismiss_input_pane(window);
++}
+diff --git a/crates/gpui_platform_windows/src/fast/text_services/store.rs b/crates/gpui_platform_windows/src/fast/text_services/store.rs
+new file mode 100644
+index 00000000..506913d3
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/text_services/store.rs
+@@ -0,0 +1,856 @@
++//! The text store a text service edits one GPUI field through.
++//!
++//! A service only touches the text under a lock. The store lends it a copy,
++//! and writes what changed to the field when the lock ends. No borrow is held
++//! while calling the service or the app, since both call back into the store.
++
++use std::{
++    cell::{Cell, RefCell},
++    collections::VecDeque,
++    ops::Range,
++    rc::{Rc, Weak},
++};
++
++use gpui::{FocusId, TextInputConfiguration};
++use windows::{
++    Win32::{
++        Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND, LPARAM, POINT, RECT, S_OK, WPARAM},
++        System::Com::{FORMATETC, IDataObject},
++        UI::{
++            TextServices::{
++                GUID_PROP_INPUTSCOPE, ITextStoreACP, ITextStoreACP_Impl, ITextStoreACPSink,
++                ITfCompositionView, ITfContextOwnerCompositionSink,
++                ITfContextOwnerCompositionSink_Impl, ITfInputScope, ITfRange, ITfRangeACP,
++                TEXT_STORE_LOCK_FLAGS, TS_AE_END, TS_AE_START, TS_AS_LAYOUT_CHANGE,
++                TS_AS_SEL_CHANGE, TS_AS_TEXT_CHANGE, TS_ATTRVAL, TS_DEFAULT_SELECTION,
++                TS_E_INVALIDPOINT, TS_E_INVALIDPOS, TS_E_NOLAYOUT, TS_E_NOLOCK, TS_E_SYNCHRONOUS,
++                TS_IAS_QUERYONLY, TS_LC_CHANGE, TS_LF_READ, TS_LF_READWRITE, TS_LF_SYNC,
++                TS_RT_PLAIN, TS_RUNINFO, TS_S_ASYNC, TS_SD_INPUTPANEMANUALDISPLAYENABLE,
++                TS_SD_TKBAUTOCORRECTENABLE, TS_SD_TKBPREDICTIONENABLE, TS_SELECTION_ACP,
++                TS_SELECTIONSTYLE, TS_SS_NOHIDDENTEXT, TS_ST_NONE, TS_STATUS, TS_TEXTCHANGE,
++            },
++            WindowsAndMessaging::{PostMessageW, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION},
++        },
++    },
++    core::{
++        BOOL, Error, GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement,
++    },
++};
++
++use super::{
++    field::{self, FieldState},
++    input_scope::InputScopes,
++    text::{Change, FieldText},
++};
++use crate::WindowsWindowInner;
++
++/// `CONNECT_E_NOCONNECTION` and `CONNECT_E_ADVISELIMIT` from `OleCtl.h`.
++const NO_CONNECTION: HRESULT = HRESULT(0x8004_0200_u32 as i32);
++const ADVISE_LIMIT: HRESULT = HRESULT(0x8004_0201_u32 as i32);
++
++/// The one view of the text.
++const VIEW: u32 = 1;
++
++#[derive(Clone)]
++struct Sink {
++    service: ITextStoreACPSink,
++    identity: IUnknown,
++    mask: u32,
++}
++
++/// Whether a lock can be granted now, and what the field holds if so.
++enum Access {
++    /// The field left. The service finishes on its own copy.
++    Detached,
++    Field(Rc<WindowsWindowInner>, FieldState),
++    /// The app is busy, or changed the text without the service knowing yet.
++    Later,
++}
++
++#[implement(ITextStoreACP, ITfContextOwnerCompositionSink)]
++pub(super) struct TextStore {
++    window: RefCell<Option<Weak<WindowsWindowInner>>>,
++    hwnd: HWND,
++    focus: FocusId,
++    configuration: TextInputConfiguration,
++    sink: RefCell<Option<Sink>>,
++    lock: Cell<u32>,
++    queued: RefCell<VecDeque<u32>>,
++    /// The text as the service knows it.
++    text: RefCell<FieldText>,
++    /// The service edited the text under the current lock.
++    edited: Cell<bool>,
++    composition: RefCell<Option<ITfCompositionView>>,
++    /// A composition ended outside a lock, so the field still shows it.
++    uncommitted: Cell<bool>,
++    /// The field's marked text is this store's composition, not IMM32's.
++    marked: Cell<bool>,
++    awaiting_layout: Cell<bool>,
++    scope_requested: Cell<bool>,
++}
++
++impl TextStore {
++    pub(super) fn new(
++        window: &Rc<WindowsWindowInner>,
++        focus: FocusId,
++        configuration: TextInputConfiguration,
++        text: FieldText,
++    ) -> Self {
++        Self {
++            window: RefCell::new(Some(Rc::downgrade(window))),
++            hwnd: window.hwnd,
++            focus,
++            configuration,
++            sink: RefCell::default(),
++            lock: Cell::default(),
++            queued: RefCell::default(),
++            text: RefCell::new(text),
++            edited: Cell::default(),
++            composition: RefCell::default(),
++            uncommitted: Cell::default(),
++            marked: Cell::default(),
++            awaiting_layout: Cell::default(),
++            scope_requested: Cell::default(),
++        }
++    }
++
++    /// Cuts the store off from its field, which takes no more edits from it.
++    pub(super) fn detach(&self) {
++        self.window.take();
++        self.queued.borrow_mut().clear();
++    }
++
++    pub(super) fn composing(&self) -> bool {
++        self.composition.borrow().is_some()
++    }
++
++    pub(super) fn awaiting_layout(&self) -> bool {
++        self.awaiting_layout.get()
++    }
++
++    /// The field, unless it left or a lock is held.
++    fn settled_field(&self) -> Option<(Rc<WindowsWindowInner>, FieldState)> {
++        if self.lock.get() != 0 {
++            return None;
++        }
++        let window = self.window()??;
++        let state = field::read(&window, self.focus)?;
++        Some((window, state))
++    }
++
++    /// Ends in the field a composition that ended outside a lock.
++    pub(super) fn commit_ended_composition(&self) {
++        if !self.uncommitted.get() || self.composing() {
++            return;
++        }
++        let Some((window, before)) = self.settled_field() else {
++            return;
++        };
++        self.uncommitted.set(false);
++        if self.marked.replace(false) && before.marked.is_some() {
++            let after = before.text.clone();
++            field::write(&window, self.focus, &before, &after, None);
++        }
++    }
++
++    /// Whether the app changed the text itself since the service last saw it.
++    pub(super) fn app_changed_text(&self) -> bool {
++        self.settled_field()
++            .is_some_and(|(_, now)| now.text.units != self.text.borrow().units)
++    }
++
++    /// Tells the service what the app changed, then grants the locks that had
++    /// to wait for it.
++    pub(super) fn report_changes(&self) {
++        let Some((window, now)) = self.settled_field() else {
++            return;
++        };
++        let before = self.text.replace(now.text.clone());
++        let change = now.text.change_from(&before);
++        let selected = now.text.selection != before.selection
++            || now.text.reversed != before.reversed
++            || change.is_some();
++        if selected {
++            self.awaiting_layout.set(true);
++        }
++        let Some(sink) = self.sink() else { return };
++        if let Some(change) = change.filter(|_| sink.mask & TS_AS_TEXT_CHANGE != 0) {
++            let change = acp_change(change);
++            // SAFETY: `change` outlives the call.
++            drop(unsafe { sink.service.OnTextChange(TS_ST_NONE, &change) });
++        }
++        if selected && sink.mask & TS_AS_SEL_CHANGE != 0 {
++            // SAFETY: The service's sink on this thread.
++            drop(unsafe { sink.service.OnSelectionChange() });
++        }
++        if let Access::Field(_, before) = self.access() {
++            self.grant_queued(&sink, &window, before);
++        }
++    }
++
++    /// Tells the service where the text is, once the field has laid it out.
++    pub(super) fn report_layout(&self) {
++        if !self.awaiting_layout.get() {
++            return;
++        }
++        let Some((window, now)) = self.settled_field() else {
++            return;
++        };
++        if field::range_rect(&window, self.focus, now.text.selection).is_none() {
++            return;
++        }
++        self.awaiting_layout.set(false);
++        if let Some(sink) = self.sink()
++            && sink.mask & TS_AS_LAYOUT_CHANGE != 0
++        {
++            // SAFETY: The service's sink on this thread.
++            drop(unsafe { sink.service.OnLayoutChange(TS_LC_CHANGE, VIEW) });
++        }
++    }
++
++    fn sink(&self) -> Option<Sink> {
++        self.sink.borrow().clone()
++    }
++
++    /// `None` once the store is detached, `Some(None)` if the window is gone.
++    fn window(&self) -> Option<Option<Rc<WindowsWindowInner>>> {
++        self.window.borrow().as_ref().map(Weak::upgrade)
++    }
++
++    fn attached_window(&self) -> Result<Rc<WindowsWindowInner>> {
++        self.window()
++            .flatten()
++            .filter(|_| !gpui::app_is_borrowed())
++            .ok_or_else(|| E_FAIL.into())
++    }
++
++    fn update_later(&self) {
++        if let Some(window) = self.window().flatten() {
++            super::schedule(&window);
++        }
++    }
++
++    fn access(&self) -> Access {
++        let Some(window) = self.window() else {
++            return Access::Detached;
++        };
++        if gpui::app_is_borrowed() {
++            return Access::Later;
++        }
++        let Some(window) = window else {
++            return Access::Later;
++        };
++        match field::read(&window, self.focus) {
++            Some(state) if state.text == *self.text.borrow() => Access::Field(window, state),
++            _ => Access::Later,
++        }
++    }
++
++    fn grant(
++        &self,
++        sink: &Sink,
++        access: u32,
++        field: Option<(&Rc<WindowsWindowInner>, FieldState)>,
++    ) -> HRESULT {
++        self.edited.set(false);
++        self.lock.set(access);
++        // SAFETY: The service's sink on this thread. No borrow is held.
++        let result = unsafe { sink.service.OnLockGranted(TEXT_STORE_LOCK_FLAGS(access)) };
++        self.lock.set(0);
++        if let Some((window, before)) = field {
++            self.write_back(window, before);
++        }
++        self.edited.set(false);
++        result.map_or_else(|error| error.code(), |()| S_OK)
++    }
++
++    fn grant_queued(&self, sink: &Sink, window: &Rc<WindowsWindowInner>, mut before: FieldState) {
++        loop {
++            let Some(access) = self.queued.borrow_mut().pop_front() else {
++                return;
++            };
++            // The service was told that this lock would come later, and its
++            // result goes nowhere.
++            let _ = self.grant(sink, access, Some((window, before)));
++            match self.access() {
++                Access::Field(_, state) => before = state,
++                Access::Detached => return,
++                Access::Later => {
++                    self.update_later();
++                    return;
++                }
++            }
++        }
++    }
++
++    /// Writes to the field what the service changed under a lock.
++    fn write_back(&self, window: &Rc<WindowsWindowInner>, mut before: FieldState) {
++        if self.window().is_none() {
++            return;
++        }
++        before.marked = before.marked.filter(|_| self.marked.get());
++        let after = self.text.borrow().clone();
++        let composition = self.composition_range(after.len());
++        self.uncommitted.set(false);
++        if after == before.text && composition == before.marked {
++            return;
++        }
++        self.marked.set(composition.is_some());
++        field::write(window, self.focus, &before, &after, composition);
++        self.awaiting_layout.set(true);
++        // The field may have refused the edit or answered it with its own.
++        let kept = field::read(window, self.focus).is_some_and(|now| now.text == after);
++        if !kept {
++            self.update_later();
++        }
++    }
++
++    /// The text being composed, unless there is none of it yet.
++    fn composition_range(&self, length: usize) -> Option<Range<usize>> {
++        let composition = self.composition.borrow().clone()?;
++        let (mut start, mut count) = (0, 0);
++        // SAFETY: Both calls only read the live composition's range.
++        unsafe {
++            composition
++                .GetRange()
++                .and_then(|range| range.cast::<ITfRangeACP>())
++                .and_then(|range| range.GetExtent(&mut start, &mut count))
++        }
++        .ok()?;
++        let start = usize::try_from(start).ok()?;
++        let end = start + usize::try_from(count).ok()?;
++        (start < end && end <= length).then_some(start..end)
++    }
++
++    fn require_lock(&self, lock: TEXT_STORE_LOCK_FLAGS) -> Result<()> {
++        if self.lock.get() & lock.0 == lock.0 {
++            Ok(())
++        } else {
++            Err(TS_E_NOLOCK.into())
++        }
++    }
++
++    /// Checks a range given by the service. An end of -1 is the end of the text.
++    fn range(&self, start: i32, end: i32) -> Result<Range<usize>> {
++        let length = self.text.borrow().len();
++        let start = usize::try_from(start).map_err(|_| Error::from(TS_E_INVALIDPOS))?;
++        let end = if end == -1 {
++            length
++        } else {
++            usize::try_from(end).map_err(|_| Error::from(TS_E_INVALIDPOS))?
++        };
++        if start <= end && end <= length {
++            Ok(start..end)
++        } else {
++            Err(TS_E_INVALIDPOS.into())
++        }
++    }
++
++    fn replace(&self, range: Range<usize>, text: PCWSTR, length: u32) -> Result<Change> {
++        let units = if length == 0 {
++            &[][..]
++        } else if text.is_null() {
++            return Err(E_INVALIDARG.into());
++        } else {
++            // SAFETY: The service passes `length` units at `text`.
++            unsafe { std::slice::from_raw_parts(text.0, length as usize) }
++        };
++        self.edited.set(true);
++        Ok(self.text.borrow_mut().replace(range, units))
++    }
++
++    /// Tells window procedures and message hooks about a composition, as an
++    /// IMM32 one would. A field that left still announces the end.
++    fn announce(&self, message: u32) {
++        // SAFETY: Posts to this thread's window; a stale handle only fails.
++        drop(unsafe { PostMessageW(Some(self.hwnd), message, WPARAM(0), LPARAM(0)) });
++    }
++}
++
++fn acp(position: usize) -> i32 {
++    i32::try_from(position).unwrap_or(i32::MAX)
++}
++
++fn acp_change(change: Change) -> TS_TEXTCHANGE {
++    TS_TEXTCHANGE {
++        acpStart: acp(change.start),
++        acpOldEnd: acp(change.old_end),
++        acpNewEnd: acp(change.new_end),
++    }
++}
++
++fn identity(unknown: Ref<IUnknown>) -> Result<IUnknown> {
++    unknown.ok()?.cast()
++}
++
++impl ITextStoreACP_Impl for TextStore_Impl {
++    fn AdviseSink(&self, riid: *const GUID, punk: Ref<IUnknown>, mask: u32) -> Result<()> {
++        // SAFETY: The caller passes null or a readable interface ID.
++        if unsafe { riid.as_ref() } != Some(&ITextStoreACPSink::IID) {
++            return Err(E_INVALIDARG.into());
++        }
++        let identity = identity(punk)?;
++        let service = identity.cast()?;
++        let mut current = self.sink.borrow_mut();
++        if current
++            .as_ref()
++            .is_some_and(|sink| sink.identity != identity)
++        {
++            return Err(ADVISE_LIMIT.into());
++        }
++        *current = Some(Sink {
++            service,
++            identity,
++            mask,
++        });
++        Ok(())
++    }
++
++    fn UnadviseSink(&self, punk: Ref<IUnknown>) -> Result<()> {
++        let identity = identity(punk)?;
++        let removed = self
++            .sink
++            .borrow_mut()
++            .take_if(|sink| sink.identity == identity);
++        // Releasing the sink may call back, so the borrow ended first.
++        removed.map(drop).ok_or_else(|| NO_CONNECTION.into())
++    }
++
++    fn RequestLock(&self, flags: u32) -> Result<HRESULT> {
++        let sink = self.sink().ok_or_else(|| Error::from(E_FAIL))?;
++        let wanted = flags & TS_LF_READWRITE.0;
++        let access = if self.lock.get() == 0 {
++            self.access()
++        } else {
++            Access::Later
++        };
++        match access {
++            Access::Detached => Ok(self.grant(&sink, wanted, None)),
++            Access::Field(window, before) => {
++                let result = self.grant(&sink, wanted, Some((&window, before)));
++                if !self.queued.borrow().is_empty() {
++                    match self.access() {
++                        Access::Field(_, before) => self.grant_queued(&sink, &window, before),
++                        Access::Detached => {}
++                        Access::Later => self.update_later(),
++                    }
++                }
++                Ok(result)
++            }
++            Access::Later if flags & TS_LF_SYNC != 0 => {
++                self.update_later();
++                Ok(TS_E_SYNCHRONOUS)
++            }
++            Access::Later => {
++                self.queued.borrow_mut().push_back(wanted);
++                if self.lock.get() == 0 {
++                    self.update_later();
++                }
++                Ok(TS_S_ASYNC)
++            }
++        }
++    }
++
++    fn GetStatus(&self) -> Result<TS_STATUS> {
++        let mut dynamic = TS_SD_INPUTPANEMANUALDISPLAYENABLE;
++        if self.configuration.suggestions {
++            dynamic |= TS_SD_TKBPREDICTIONENABLE;
++        }
++        if self.configuration.autocorrect {
++            dynamic |= TS_SD_TKBAUTOCORRECTENABLE;
++        }
++        Ok(TS_STATUS {
++            dwDynamicFlags: dynamic,
++            dwStaticFlags: TS_SS_NOHIDDENTEXT,
++        })
++    }
++
++    fn QueryInsert(
++        &self,
++        start: i32,
++        end: i32,
++        _length: u32,
++        result_start: *mut i32,
++        result_end: *mut i32,
++    ) -> Result<()> {
++        if result_start.is_null() || result_end.is_null() {
++            return Err(E_INVALIDARG.into());
++        }
++        let range = self.range(start, end)?;
++        // SAFETY: Both are the caller's non-null outputs.
++        unsafe {
++            result_start.write(acp(range.start));
++            result_end.write(acp(range.end));
++        }
++        Ok(())
++    }
++
++    fn GetSelection(
++        &self,
++        index: u32,
++        count: u32,
++        selection: *mut TS_SELECTION_ACP,
++        fetched: *mut u32,
++    ) -> Result<()> {
++        if selection.is_null() || fetched.is_null() {
++            return Err(E_INVALIDARG.into());
++        }
++        self.require_lock(TS_LF_READ)?;
++        let returned = count > 0 && matches!(index, 0 | TS_DEFAULT_SELECTION);
++        let text = self.text.borrow();
++        // SAFETY: Both are the caller's non-null outputs, and `selection` has
++        // room for `count` entries.
++        unsafe {
++            fetched.write(u32::from(returned));
++            if returned {
++                selection.write(TS_SELECTION_ACP {
++                    acpStart: acp(text.selection.start),
++                    acpEnd: acp(text.selection.end),
++                    style: TS_SELECTIONSTYLE {
++                        ase: if text.reversed {
++                            TS_AE_START
++                        } else {
++                            TS_AE_END
++                        },
++                        fInterimChar: false.into(),
++                    },
++                });
++            }
++        }
++        Ok(())
++    }
++
++    fn SetSelection(&self, count: u32, selection: *const TS_SELECTION_ACP) -> Result<()> {
++        self.require_lock(TS_LF_READWRITE)?;
++        // SAFETY: The caller passes null or `count` readable entries.
++        let selection = unsafe { selection.as_ref() }
++            .filter(|_| count > 0)
++            .ok_or_else(|| Error::from(E_INVALIDARG))?;
++        let range = self.range(selection.acpStart, selection.acpEnd)?;
++        let mut text = self.text.borrow_mut();
++        text.reversed = selection.style.ase == TS_AE_START && !range.is_empty();
++        text.selection = range;
++        Ok(())
++    }
++
++    fn GetText(
++        &self,
++        start: i32,
++        end: i32,
++        plain: PWSTR,
++        capacity: u32,
++        copied: *mut u32,
++        runs: *mut TS_RUNINFO,
++        run_capacity: u32,
++        run_count: *mut u32,
++        next: *mut i32,
++    ) -> Result<()> {
++        if copied.is_null()
++            || run_count.is_null()
++            || next.is_null()
++            || (plain.is_null() && capacity != 0)
++            || (runs.is_null() && run_capacity != 0)
++        {
++            return Err(E_INVALIDARG.into());
++        }
++        self.require_lock(TS_LF_READ)?;
++        let range = self.range(start, end)?;
++        let text = self.text.borrow();
++        let mut units = text.units.get(range.clone()).unwrap_or_default();
++        if capacity != 0 {
++            units = &units[..units.len().min(capacity as usize)];
++        }
++        let covered = units.len() as u32;
++        let has_run = covered > 0 && run_capacity > 0;
++        // SAFETY: The checks above leave only the caller's non-null outputs,
++        // and `units` was cut to `capacity`.
++        unsafe {
++            if capacity == 0 {
++                copied.write(0);
++            } else {
++                plain
++                    .0
++                    .copy_from_nonoverlapping(units.as_ptr(), units.len());
++                copied.write(covered);
++            }
++            if has_run {
++                runs.write(TS_RUNINFO {
++                    uCount: covered,
++                    r#type: TS_RT_PLAIN,
++                });
++            }
++            run_count.write(u32::from(has_run));
++            next.write(acp(range.start + units.len()));
++        }
++        Ok(())
++    }
++
++    fn SetText(
++        &self,
++        _flags: u32,
++        start: i32,
++        end: i32,
++        text: &PCWSTR,
++        length: u32,
++    ) -> Result<TS_TEXTCHANGE> {
++        self.require_lock(TS_LF_READWRITE)?;
++        let range = self.range(start, end)?;
++        self.replace(range, *text, length).map(acp_change)
++    }
++
++    fn GetFormattedText(&self, _: i32, _: i32) -> Result<IDataObject> {
++        Err(E_NOTIMPL.into())
++    }
++
++    fn GetEmbedded(&self, _: i32, _: *const GUID, _: *const GUID) -> Result<IUnknown> {
++        Err(E_NOTIMPL.into())
++    }
++
++    fn QueryInsertEmbedded(&self, _: *const GUID, _: *const FORMATETC) -> Result<BOOL> {
++        Ok(false.into())
++    }
++
++    fn InsertEmbedded(&self, _: u32, _: i32, _: i32, _: Ref<IDataObject>) -> Result<TS_TEXTCHANGE> {
++        Err(E_NOTIMPL.into())
++    }
++
++    fn InsertTextAtSelection(
++        &self,
++        flags: u32,
++        text: &PCWSTR,
++        length: u32,
++        start: *mut i32,
++        end: *mut i32,
++        change: *mut TS_TEXTCHANGE,
++    ) -> Result<()> {
++        let range = self.text.borrow().selection.clone();
++        let inserted = if flags & TS_IAS_QUERYONLY != 0 {
++            self.require_lock(TS_LF_READ)?;
++            range
++        } else {
++            self.require_lock(TS_LF_READWRITE)?;
++            let made = self.replace(range, *text, length)?;
++            let mut text = self.text.borrow_mut();
++            text.selection = made.new_end..made.new_end;
++            text.reversed = false;
++            // SAFETY: The caller passes null or a writable change.
++            if let Some(change) = unsafe { change.as_mut() } {
++                *change = acp_change(made);
++            }
++            made.start..made.new_end
++        };
++        // SAFETY: The caller passes null or a writable position.
++        if let Some(start) = unsafe { start.as_mut() } {
++            *start = acp(inserted.start);
++        }
++        // SAFETY: As above.
++        if let Some(end) = unsafe { end.as_mut() } {
++            *end = acp(inserted.end);
++        }
++        Ok(())
++    }
++
++    fn InsertEmbeddedAtSelection(
++        &self,
++        _: u32,
++        _: Ref<IDataObject>,
++        _: *mut i32,
++        _: *mut i32,
++        _: *mut TS_TEXTCHANGE,
++    ) -> Result<()> {
++        Err(E_NOTIMPL.into())
++    }
++
++    fn RequestSupportedAttrs(&self, _: u32, count: u32, filter: *const GUID) -> Result<()> {
++        self.request_attributes(count, filter);
++        Ok(())
++    }
++
++    fn RequestAttrsAtPosition(
++        &self,
++        _: i32,
++        count: u32,
++        filter: *const GUID,
++        _: u32,
++    ) -> Result<()> {
++        self.request_attributes(count, filter);
++        Ok(())
++    }
++
++    fn RequestAttrsTransitioningAtPosition(
++        &self,
++        _: i32,
++        _: u32,
++        _: *const GUID,
++        _: u32,
++    ) -> Result<()> {
++        // The one attribute never changes within the text.
++        self.scope_requested.set(false);
++        Ok(())
++    }
++
++    fn FindNextAttrTransition(
++        &self,
++        _: i32,
++        _: i32,
++        _: u32,
++        _: *const GUID,
++        _: u32,
++        next: *mut i32,
++        found: *mut BOOL,
++        offset: *mut i32,
++    ) -> Result<()> {
++        if next.is_null() || found.is_null() || offset.is_null() {
++            return Err(E_INVALIDARG.into());
++        }
++        // SAFETY: All three are the caller's non-null outputs.
++        unsafe {
++            next.write(0);
++            found.write(false.into());
++            offset.write(0);
++        }
++        Ok(())
++    }
++
++    fn RetrieveRequestedAttrs(
++        &self,
++        count: u32,
++        values: *mut TS_ATTRVAL,
++        fetched: *mut u32,
++    ) -> Result<()> {
++        if values.is_null() || fetched.is_null() {
++            return Err(E_INVALIDARG.into());
++        }
++        let returned = count > 0 && self.scope_requested.replace(false);
++        // SAFETY: Both are the caller's non-null outputs, and `values` has
++        // room for `count` entries. The caller frees the variant.
++        unsafe {
++            fetched.write(u32::from(returned));
++            if returned {
++                let scopes: ITfInputScope =
++                    InputScopes::new(self.configuration.input_purpose).into();
++                values.write(TS_ATTRVAL {
++                    idAttr: GUID_PROP_INPUTSCOPE,
++                    dwOverlapId: 0,
++                    varValue: scopes.cast::<IUnknown>()?.into(),
++                });
++            }
++        }
++        Ok(())
++    }
++
++    fn GetEndACP(&self) -> Result<i32> {
++        self.require_lock(TS_LF_READ)?;
++        Ok(acp(self.text.borrow().len()))
++    }
++
++    fn GetActiveView(&self) -> Result<u32> {
++        Ok(VIEW)
++    }
++
++    fn GetACPFromPoint(&self, view: u32, screen: *const POINT, _: u32) -> Result<i32> {
++        // SAFETY: The caller passes null or a readable point.
++        let screen = unsafe { screen.as_ref() }.filter(|_| view == VIEW);
++        let screen = *screen.ok_or_else(|| Error::from(E_INVALIDARG))?;
++        if self.edited.get() {
++            self.awaiting_layout.set(true);
++            return Err(TS_E_NOLAYOUT.into());
++        }
++        field::index_at(&*self.attached_window()?, self.focus, screen)
++            .map(acp)
++            .ok_or_else(|| TS_E_INVALIDPOINT.into())
++    }
++
++    fn GetTextExt(
++        &self,
++        view: u32,
++        start: i32,
++        end: i32,
++        rect: *mut RECT,
++        clipped: *mut BOOL,
++    ) -> Result<()> {
++        if view != VIEW || rect.is_null() || clipped.is_null() {
++            return Err(E_INVALIDARG.into());
++        }
++        self.require_lock(TS_LF_READ)?;
++        let range = self.range(start, end)?;
++        // The field lays out an edit only after the lock that made it.
++        let found = if self.edited.get() {
++            None
++        } else {
++            field::range_rect(&*self.attached_window()?, self.focus, range)
++        };
++        let Some(found) = found else {
++            self.awaiting_layout.set(true);
++            return Err(TS_E_NOLAYOUT.into());
++        };
++        // SAFETY: Both are the caller's non-null outputs.
++        unsafe {
++            rect.write(found);
++            clipped.write(false.into());
++        }
++        Ok(())
++    }
++
++    fn GetScreenExt(&self, view: u32) -> Result<RECT> {
++        if view != VIEW {
++            return Err(E_INVALIDARG.into());
++        }
++        field::field_rect(&*self.attached_window()?, self.focus).ok_or_else(|| E_FAIL.into())
++    }
++
++    fn GetWnd(&self, view: u32) -> Result<HWND> {
++        if view == VIEW {
++            Ok(self.hwnd)
++        } else {
++            Err(E_INVALIDARG.into())
++        }
++    }
++}
++
++impl TextStore {
++    fn request_attributes(&self, count: u32, filter: *const GUID) {
++        let filter = if filter.is_null() {
++            &[][..]
++        } else {
++            // SAFETY: The caller passes `count` readable attribute IDs.
++            unsafe { std::slice::from_raw_parts(filter, count as usize) }
++        };
++        self.scope_requested
++            .set(filter.contains(&GUID_PROP_INPUTSCOPE));
++    }
++}
++
++impl ITfContextOwnerCompositionSink_Impl for TextStore_Impl {
++    fn OnStartComposition(&self, composition: Ref<ITfCompositionView>) -> Result<BOOL> {
++        // GPUI marks one range of a field, so a second composition is refused.
++        if self.composing() || self.window().is_none() {
++            return Ok(false.into());
++        }
++        self.composition.replace(composition.cloned());
++        self.uncommitted.set(false);
++        self.announce(WM_IME_STARTCOMPOSITION);
++        Ok(true.into())
++    }
++
++    fn OnUpdateComposition(
++        &self,
++        composition: Ref<ITfCompositionView>,
++        _range: Ref<ITfRange>,
++    ) -> Result<()> {
++        self.composition.replace(composition.cloned());
++        Ok(())
++    }
++
++    fn OnEndComposition(&self, _composition: Ref<ITfCompositionView>) -> Result<()> {
++        if self.composition.take().is_none() {
++            return Ok(());
++        }
++        self.announce(WM_IME_ENDCOMPOSITION);
++        if self.lock.get() == 0 {
++            self.uncommitted.set(true);
++            self.update_later();
++        }
++        Ok(())
++    }
++}
+diff --git a/crates/gpui_platform_windows/src/fast/text_services/text.rs b/crates/gpui_platform_windows/src/fast/text_services/text.rs
+new file mode 100644
+index 00000000..d8faf39b
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/text_services/text.rs
+@@ -0,0 +1,95 @@
++//! The plain text a text service works on, in UTF-16 units.
++
++use std::ops::Range;
++
++/// A field's text and selection.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub(super) struct FieldText {
++    pub(super) units: Vec<u16>,
++    pub(super) selection: Range<usize>,
++    /// The caret is at the start of the selection.
++    pub(super) reversed: bool,
++}
++
++/// `start..old_end` of the old text became `start..new_end` of the new text.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) struct Change {
++    pub(super) start: usize,
++    pub(super) old_end: usize,
++    pub(super) new_end: usize,
++}
++
++impl FieldText {
++    pub(super) fn len(&self) -> usize {
++        self.units.len()
++    }
++
++    /// Replaces `range`, which must lie within the text, and moves the
++    /// selection along with the text around it.
++    pub(super) fn replace(&mut self, range: Range<usize>, units: &[u16]) -> Change {
++        let change = Change {
++            start: range.start,
++            old_end: range.end,
++            new_end: range.start + units.len(),
++        };
++        self.units.splice(range, units.iter().copied());
++        let moved = |position: usize| {
++            if position >= change.old_end {
++                position - change.old_end + change.new_end
++            } else {
++                position.min(change.start)
++            }
++        };
++        self.selection = moved(self.selection.start)..moved(self.selection.end);
++        change
++    }
++
++    /// The smallest change that turns `before` into this text, without
++    /// splitting a surrogate pair.
++    pub(super) fn change_from(&self, before: &Self) -> Option<Change> {
++        if self.units == before.units {
++            return None;
++        }
++        let same = |(a, b): &(&u16, &u16)| a == b;
++        let shorter = self.len().min(before.len());
++        let mut start = self
++            .units
++            .iter()
++            .zip(&before.units)
++            .take_while(same)
++            .count();
++        let suffix = self
++            .units
++            .iter()
++            .rev()
++            .zip(before.units.iter().rev())
++            .take_while(same)
++            .count()
++            .min(shorter - start);
++        if start > 0 && (self.splits_pair(start) || before.splits_pair(start)) {
++            start -= 1;
++        }
++        let mut old_end = before.len() - suffix;
++        let mut new_end = self.len() - suffix;
++        if self.splits_pair(new_end) || before.splits_pair(old_end) {
++            old_end += 1;
++            new_end += 1;
++        }
++        Some(Change {
++            start,
++            old_end,
++            new_end,
++        })
++    }
++
++    /// Whether the unit at `position` is the second half of a surrogate pair.
++    fn splits_pair(&self, position: usize) -> bool {
++        self.units
++            .get(position)
++            .is_some_and(|unit| (0xDC00..=0xDFFF).contains(unit))
++    }
++
++    pub(super) fn string(&self, range: Range<usize>) -> String {
++        String::from_utf16_lossy(self.units.get(range).unwrap_or_default())
++    }
++}
+diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
+index f5f463d7..39f0c2ed 100644
+--- a/crates/gpui_platform_windows/src/platform.rs
++++ b/crates/gpui_platform_windows/src/platform.rs
+@@ -90,6 +90,7 @@ pub(crate) struct WindowsPlatformInner {
+     pub(crate) fast_attached: bool,
+     pub(crate) popup_focus: crate::window::anchored_popup::PopupFocusTracker,
+     pub(crate) popup_exits: crate::fast::popup_exit::PopupExits,
++    pub(crate) fast_text_services: crate::fast::text_services::PlatformTextServices,
+     state: WindowsPlatformState,
+     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+     // The below members will never change throughout the entire lifecycle of the app.
+@@ -1282,6 +1283,7 @@ impl WindowsPlatformInner {
+             fast_attached: context.fast_attached,
+             popup_focus: Default::default(),
+             popup_exits: Default::default(),
++            fast_text_services: Default::default(),
+             raw_window_handles: context.raw_window_handles.clone(),
+             foreground_executor: ForegroundExecutor::new(dispatcher.clone()),
+             dispatcher,
+@@ -1659,6 +1661,7 @@ impl Drop for WindowsPlatform {
+             DestroyWindow(self.handle)
+                 .context("Destroying platform window")
+                 .log_err();
++            self.inner.fast_text_services.stop();
+             if !self.fast_attached {
+                 OleUninitialize();
+             }
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 7d07cf5a..5bc6213f 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -73,6 +73,7 @@ pub(crate) struct WindowsWindowState {
+     pub(crate) mouse_tracking: Cell<bool>,
+     pub(crate) last_visibility: Cell<Option<WindowVisibility>>,
+     pub(crate) fast_teardown: crate::fast::teardown::Teardown,
++    pub(crate) fast_text_services: crate::fast::text_services::WindowTextServices,
+     pub(crate) direct_manipulation: DirectManipulationHandler,
+ 
+     pub(crate) renderer: RefCell<GraphicsRenderer>,
+@@ -211,6 +212,7 @@ impl WindowsWindowState {
+             mouse_tracking: Cell::new(false),
+             last_visibility: Cell::new(None),
+             fast_teardown: crate::fast::teardown::Teardown::default(),
++            fast_text_services: Default::default(),
+             renderer: RefCell::new(renderer),
+             force_render_pending: Cell::new(false),
+             click_state,
+@@ -1066,9 +1068,26 @@ impl PlatformWindow for WindowsWindow {
+     }
+ 
+     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
++        crate::fast::text_services::handler_installed(&self.inner, &input_handler);
+         self.state.input_handler.set(Some(input_handler));
+     }
+ 
++    fn set_text_input_configuration(&mut self, configuration: gpui::TextInputConfiguration) {
++        crate::fast::text_services::configure(&self.inner, configuration);
++    }
++
++    fn text_input_state_changed(&self, change: gpui::TextInputStateChange) {
++        crate::fast::text_services::state_changed(&self.inner, change);
++    }
++
++    fn show_soft_keyboard(&self) {
++        crate::fast::text_services::request_input_pane(&self.inner);
++    }
++
++    fn hide_soft_keyboard(&self) {
++        crate::fast::text_services::dismiss_input_pane(&self.inner);
++    }
++
+     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
+         self.state.input_handler.take()
+     }

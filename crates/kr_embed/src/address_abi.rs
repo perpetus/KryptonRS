@@ -99,6 +99,7 @@ pub(super) fn dispatch_effects(
         AddressSubmitAction::Navigate { text, disposition } => {
             shell.host.navigate(cx, text, *disposition);
         }
+        AddressSubmitAction::ActivateTab(tab) => shell.host.activate_tab(cx, *tab),
     }
     if let Some(request) = effects.cancel_suggestions {
         shell.host.cancel_suggestions(cx, request);
@@ -499,6 +500,7 @@ unsafe fn read_suggestion(row: &Record<'_, KrSuggestion>) -> Option<Suggestion> 
         selected: flags & 4 != 0,
         rich_image: flags & 8 != 0,
         tab_switch: flags & 16 != 0,
+        tab: None,
         contents_class,
         description_class,
     })
@@ -551,13 +553,10 @@ unsafe extern "C" fn focus_native(handle: *mut c_void, input: *const KrNativeFoc
         };
         #[cfg(feature = "embed-shell")]
         {
-            let snapshot = shell.snapshot();
-            if !snapshot.has_focus_target(target) {
+            if !shell.snapshot().has_focus_target(target) {
                 return KrResult_KR_ERR_INVALID_ARGUMENT;
             }
-            let surface = snapshot.surface_for_focus_target(target);
-            drop(snapshot);
-            shell.focus_native_surface(surface);
+            shell.focus_native(target);
             KrResult_KR_OK
         }
         #[cfg(not(feature = "embed-shell"))]

@@ -4,6 +4,7 @@
 mod backdrop_spike;
 mod fake_browser;
 mod fake_folders;
+mod fake_library;
 mod preview_shell;
 
 use std::{path::PathBuf, sync::Arc};
@@ -94,6 +95,12 @@ fn font_search_roots() -> Vec<PathBuf> {
 struct PreviewPopupBackdrop(kr_platform_win::winappsdk::BackdropSurface);
 
 impl kr_shell::PopupBackdropHandle for PreviewPopupBackdrop {
+    fn attach_popup_exit(
+        &self,
+        hwnd: isize,
+    ) -> gpui::Result<Option<Box<dyn gpui::PopupExitBackdrop>>> {
+        self.0.attach_popup_exit(hwnd)
+    }
     fn set_content_rect(&self, rect: kr_shell::PopupBackdropRectPx, scale_factor: f32) {
         self.0
             .set_content_rect(popup_content_rect(rect), scale_factor);

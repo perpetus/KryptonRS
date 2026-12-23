@@ -42,6 +42,29 @@ use crate::{
     spike::{SHELLS, Shell},
 };
 
+/// The keep-open bits of a mouse press: its button, and the capture it takes.
+const KEEP_OPEN_PRESS: u16 = 1 << 8 | 1 << 10;
+
+/// Which one-shot timers ran out since the last evaluation.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Elapsed {
+    pub(super) caption: bool,
+    pub(super) outside: bool,
+    pub(super) horizontal: HorizontalLeave,
+}
+
+/// What one evaluation read from Windows and the session.
+struct Reading {
+    hover: RevealHoverInput,
+    /// Why the reveals stay open, one bit per reason.
+    keep_open: u16,
+    owns_pointer: bool,
+    sidebar: bool,
+    toolbar: bool,
+    /// Whether the toolbar hides without waiting for the next turn.
+    immediate_toolbar: bool,
+}
+
 /// Owns the per-shell hover-evaluation state, delayed-retract serials, and
 /// replacement one-shot GPUI timers for compact sidebar and toolbar reveals.
 #[derive(Default)]
@@ -83,6 +106,166 @@ impl RevealController {
         *self.sidebar_retract_timer.borrow_mut() = None;
     }
 
+    /// Reads the pointer, the windows and the session for one evaluation.
+    /// Returns `None` when Windows can't place the pointer in the frame.
+    fn read(
+        frame: HWND,
+        input: &InputState,
+        session: &Entity<ShellSession>,
+        snapshot: &RefCell<ShellSnapshot>,
+        native_caption_visible: bool,
+        elapsed: Elapsed,
+        cx: &App,
+    ) -> Option<Reading> {
+        let mut cursor = POINT::default();
+        // SAFETY: Cursor position query on the UI thread with writable output slot.
+        unsafe { GetCursorPos(&raw mut cursor) }.ok()?;
+        // SAFETY: `cursor` holds current screen coordinates from `GetCursorPos`.
+        let pointer_hwnd = unsafe { WindowFromPoint(cursor) };
+        let owns_pointer = input.owns_window(pointer_hwnd);
+        // SAFETY: `frame` is live on this UI thread while the shell is live.
+        if !unsafe { ScreenToClient(frame, &raw mut cursor) }.as_bool() {
+            return None;
+        }
+        // SAFETY: Read-only foreground query on the UI thread.
+        let foreground = unsafe { GetForegroundWindow() };
+        let foreground_owned = input.owns_window(foreground);
+        // SAFETY: Read-only zoomed-state query on the live frame HWND.
+        let zoomed = unsafe { IsZoomed(frame) }.as_bool();
+        // SAFETY: Read-only capture query on the current UI thread.
+        let capture = unsafe { GetCapture() };
+        let capture_owned = !capture.is_invalid() && input.owns_window(capture);
+
+        let snap = snapshot.borrow();
+        let guard = session.read(cx);
+        let store = guard.store();
+        let scale = if snap.window.scale_factor.is_finite() && snap.window.scale_factor > 0.0 {
+            snap.window.scale_factor
+        } else {
+            1.0
+        };
+        let url_drag = snap.url_drag_active;
+        let point = if url_drag {
+            snap.url_drag_point
+        } else {
+            Point {
+                x: cursor.x as f32 / scale,
+                y: cursor.y as f32 / scale,
+            }
+        };
+        let layout = guard.layout();
+        let animations_enabled = !store.window().theme.high_contrast
+            && match store.settings().appearance().customization.reduce_motion {
+                ReduceMotion::Never => true,
+                ReduceMotion::Always => false,
+                ReduceMotion::System => !cx.reduce_motion(),
+            };
+        // One bit per term, so a debug trace can name what holds a reveal.
+        let keep_open = [
+            input.in_size_move(),
+            input.in_sdk_move_size(),
+            input.in_menu_loop(),
+            store.menu().is_some(),
+            store.command_bar().open,
+            store.tab_switcher().open,
+            store.permissions().prompt().is_some(),
+            input.has_visible_grabbing_popup(),
+            input.pointer_down(),
+            input.composing(),
+            capture_owned,
+            input.download_drag_active(),
+            // Open, or held half-way in by a swipe that needs the sidebar.
+            guard.library_shown(),
+            store.inbox().open().is_some(),
+            input.keyboard_holds_chrome(),
+        ]
+        .into_iter()
+        .enumerate()
+        .fold(0u16, |mask, (bit, on)| mask | (u16::from(on) << bit));
+        let hover = RevealHoverInput {
+            point,
+            owns_pointer: owns_pointer || url_drag,
+            outside_nearby: is_outside_nearby(snap.window.client, point, foreground_owned),
+            foreground_owned,
+            zoomed,
+            animations_enabled,
+            horizontal_deactivated: false,
+            keep_open: keep_open != 0,
+            space_creation_owns_input: store.workspace_editor().sidebar_creation.is_some(),
+            native_caption_visible,
+            single: layout.toolbar_layout == ToolbarLayout::Single,
+            sidebar_on_right: layout.sidebar_on_right,
+            sidebar_visibility_overridden: layout.sidebar_visibility_overridden,
+            vertical_top_toolbar: layout.vertical_top_toolbar(),
+            horizontal_compact: layout.horizontal_compact(),
+            sidebar_overlays: layout.sidebar_overlays,
+            toolbar_overlays: layout.toolbar_overlays,
+            sidebar_visible: layout.sidebar_visible,
+            toolbar_visible: layout.toolbar_visible,
+            caption_visible: layout.caption_visible,
+            caption_overlay: layout.caption_overlay,
+            client: snap.window.client,
+            sidebar: layout.sidebar,
+            toolbar: layout.toolbar,
+            caption_reveal: layout.caption_reveal,
+            toolbar_hover: layout.toolbar_hover,
+            sidebar_hover: layout.sidebar_hover,
+            toolbar_island: layout.toolbar_island,
+            caption_bands: native_caption_bands(snap.window.client, layout.native_titlebar),
+            caption_delay_elapsed: elapsed.caption,
+            outside_deadline_elapsed: elapsed.outside,
+            horizontal_elapsed: elapsed.horizontal,
+        };
+        Some(Reading {
+            hover,
+            keep_open,
+            owns_pointer,
+            sidebar: store.window().sidebar_revealed,
+            toolbar: store.window().toolbar_revealed,
+            immediate_toolbar: layout.single_frameless
+                || !matches!(layout.tabs, TabLayout::Vertical),
+        })
+    }
+
+    /// Hides the compact sidebar with the Library that covers it, unless the
+    /// pointer is on it or something else uses it. Runs while the panel still
+    /// covers the sidebar, so it is never seen on its way out.
+    pub(super) fn library_closed(
+        &self,
+        frame: HWND,
+        input: &InputState,
+        session: &Entity<ShellSession>,
+        snapshot: &RefCell<ShellSnapshot>,
+        native_caption_visible: bool,
+        cx: &mut App,
+    ) {
+        {
+            let snap = snapshot.borrow();
+            if !snap.presented || snap.editor_open || snap.modal_open {
+                return;
+            }
+        }
+        let Some(mut reading) = Self::read(
+            frame,
+            input,
+            session,
+            snapshot,
+            native_caption_visible,
+            Elapsed::default(),
+            cx,
+        ) else {
+            return;
+        };
+        reading.hover.keep_open = reading.keep_open & !KEEP_OPEN_PRESS != 0;
+        if !self.tracker.borrow_mut().library_closed(&reading.hover) {
+            return;
+        }
+        self.bump_sidebar_serial();
+        session.update(cx, |s, cx| {
+            s.set_reveal_targets(false, reading.toolbar, cx);
+        });
+    }
+
     /// Evaluates pointer position and keep-open state inside `App` outside any
     /// entity lease, then schedules one-shot timers or applies reveal targets.
     #[expect(
@@ -97,9 +280,7 @@ impl RevealController {
         session: &Entity<ShellSession>,
         snapshot: &RefCell<ShellSnapshot>,
         native_caption_visible: bool,
-        caption_delay_elapsed: bool,
-        outside_deadline_elapsed: bool,
-        horizontal_elapsed: HorizontalLeave,
+        elapsed: Elapsed,
         cx: &mut App,
     ) {
         if !snapshot.borrow().presented {
@@ -108,130 +289,26 @@ impl RevealController {
         }
         self.sync_interaction(input);
 
-        let mut cursor = POINT::default();
-        // SAFETY: Cursor position query on the UI thread with writable output slot.
-        if unsafe { GetCursorPos(&raw mut cursor) }.is_err() {
+        let Some(reading) = Self::read(
+            frame,
+            input,
+            session,
+            snapshot,
+            native_caption_visible,
+            elapsed,
+            cx,
+        ) else {
             return;
-        }
-        // SAFETY: `cursor` holds current screen coordinates from `GetCursorPos`.
-        let pointer_hwnd = unsafe { WindowFromPoint(cursor) };
-        let owns_pointer = input.owns_window(pointer_hwnd);
-        // SAFETY: `frame` is live on this UI thread while the shell is live.
-        if !unsafe { ScreenToClient(frame, &raw mut cursor) }.as_bool() {
-            return;
-        }
-        // SAFETY: Read-only foreground query on the UI thread.
-        let foreground = unsafe { GetForegroundWindow() };
-        let foreground_owned = input.owns_window(foreground);
-        // SAFETY: Read-only zoomed-state query on the live frame HWND.
-        let zoomed = unsafe { IsZoomed(frame) }.as_bool();
-        // SAFETY: Read-only capture query on the current UI thread.
-        let capture = unsafe { GetCapture() };
-        let capture_owned = !capture.is_invalid() && input.owns_window(capture);
-
-        let keep_open_mask: u16;
-        let (
-            hover_input,
-            cur_sidebar,
-            cur_toolbar,
-            sidebar_visibility_overridden,
-            single_frameless,
-            vertical_tabs,
-        ) = {
-            let snap = snapshot.borrow();
-            let guard = session.read(cx);
-            let store = guard.store();
-            let scale = if snap.window.scale_factor.is_finite() && snap.window.scale_factor > 0.0 {
-                snap.window.scale_factor
-            } else {
-                1.0
-            };
-            let url_drag = snap.url_drag_active;
-            let point = if url_drag {
-                snap.url_drag_point
-            } else {
-                Point {
-                    x: cursor.x as f32 / scale,
-                    y: cursor.y as f32 / scale,
-                }
-            };
-            let owns_pointer = owns_pointer || url_drag;
-            let layout = guard.layout();
-            let outside_nearby = is_outside_nearby(snap.window.client, point, foreground_owned);
-            let animations_enabled = !store.window().theme.high_contrast
-                && match store.settings().appearance().customization.reduce_motion {
-                    ReduceMotion::Never => true,
-                    ReduceMotion::Always => false,
-                    ReduceMotion::System => !cx.reduce_motion(),
-                };
-            // One bit per term, so a debug trace can name what holds a reveal.
-            let keep_open_terms = [
-                input.in_size_move(),
-                input.in_sdk_move_size(),
-                input.in_menu_loop(),
-                store.menu().is_some(),
-                store.command_bar().open,
-                store.tab_switcher().open,
-                store.permissions().prompt().is_some(),
-                input.has_visible_grabbing_popup(),
-                input.pointer_down(),
-                input.composing(),
-                capture_owned,
-                input.download_drag_active(),
-            ]
-            .into_iter()
-            .enumerate()
-            .fold(0u16, |mask, (bit, on)| mask | (u16::from(on) << bit));
-            keep_open_mask = keep_open_terms;
-            let keep_open = keep_open_terms != 0;
-            let space_creation_owns_input = store.workspace_editor().sidebar_creation.is_some();
-            let cur_sidebar = store.window().sidebar_revealed;
-            let cur_toolbar = store.window().toolbar_revealed;
-            let hover_input = RevealHoverInput {
-                point,
-                owns_pointer,
-                outside_nearby,
-                foreground_owned,
-                zoomed,
-                animations_enabled,
-                horizontal_deactivated: false,
-                keep_open,
-                space_creation_owns_input,
-                native_caption_visible,
-                single: layout.toolbar_layout == ToolbarLayout::Single,
-                sidebar_on_right: layout.sidebar_on_right,
-                sidebar_visibility_overridden: layout.sidebar_visibility_overridden,
-                vertical_top_toolbar: layout.vertical_top_toolbar(),
-                horizontal_compact: layout.horizontal_compact(),
-                sidebar_overlays: layout.sidebar_overlays,
-                toolbar_overlays: layout.toolbar_overlays,
-                sidebar_visible: layout.sidebar_visible,
-                toolbar_visible: layout.toolbar_visible,
-                caption_visible: layout.caption_visible,
-                caption_overlay: layout.caption_overlay,
-                client: snap.window.client,
-                sidebar: layout.sidebar,
-                toolbar: layout.toolbar,
-                caption_reveal: layout.caption_reveal,
-                toolbar_hover: layout.toolbar_hover,
-                sidebar_hover: layout.sidebar_hover,
-                toolbar_island: layout.toolbar_island,
-                caption_bands: native_caption_bands(snap.window.client, layout.native_titlebar),
-                caption_delay_elapsed,
-                outside_deadline_elapsed,
-                horizontal_elapsed,
-            };
-            (
-                hover_input,
-                cur_sidebar,
-                cur_toolbar,
-                layout.sidebar_visibility_overridden,
-                layout.single_frameless,
-                matches!(layout.tabs, TabLayout::Vertical),
-            )
         };
+        let hover_input = reading.hover;
+        let (cur_sidebar, cur_toolbar) = (reading.sidebar, reading.toolbar);
 
-        ShellSession::refresh_tab_preview_pointer(session, hover_input.point, owns_pointer, cx);
+        ShellSession::refresh_tab_preview_pointer(
+            session,
+            hover_input.point,
+            reading.owns_pointer,
+            cx,
+        );
 
         let (decision, saved_interaction) = {
             let mut tracker = self.tracker.borrow_mut();
@@ -266,7 +343,8 @@ impl RevealController {
         let mut next_toolbar = cur_toolbar;
 
         if let Some(reveal) = decision.sidebar_reveal {
-            let locked = sidebar_visibility_overridden || hover_input.space_creation_owns_input;
+            let locked =
+                hover_input.sidebar_visibility_overridden || hover_input.space_creation_owns_input;
             let action =
                 self.retract
                     .borrow_mut()
@@ -290,9 +368,8 @@ impl RevealController {
         }
 
         if let Some(reveal) = decision.toolbar_reveal {
-            let immediate_hide = single_frameless || !vertical_tabs;
             let action = self.retract.borrow_mut().on_toolbar_reveal_changed(
-                immediate_hide,
+                reading.immediate_toolbar,
                 cur_toolbar,
                 reveal,
             );
@@ -314,7 +391,7 @@ impl RevealController {
             }
         }
 
-        self.trace(&hover_input, keep_open_mask, cur_toolbar, next_toolbar);
+        self.trace(&hover_input, reading.keep_open, cur_toolbar, next_toolbar);
 
         if (next_sidebar, next_toolbar) != (cur_sidebar, cur_toolbar) {
             session.update(cx, |s, cx| {

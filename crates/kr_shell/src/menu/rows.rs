@@ -144,6 +144,17 @@ pub(super) fn map_icon_role(icon: Option<MenuIcon>) -> Option<Icon> {
     IconRole::from_name(icon.role.0).map(Icon::Role)
 }
 
+/// The live folder rows show their source's logo, which no icon pack carries.
+fn source_logo(icon: Option<MenuIcon>) -> Option<&'static str> {
+    match icon?.role.0 {
+        "logo_github" => {
+            crate::session::live_folder::provider_icon(LiveFolderProvider::PullRequests)
+        }
+        "logo_rss" => crate::session::live_folder::provider_icon(LiveFolderProvider::Rss),
+        _ => None,
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "shared builder handles both panel rows and cascading flyout rows"
@@ -177,6 +188,8 @@ fn build_menu_row(
         .and_then(|image_id| image_cache.resolve(image_id, image_store))
     {
         row = row.bitmap(bitmap);
+    } else if let Some(logo) = source_logo(item.role_icon) {
+        row = row.svg_asset(logo);
     } else if let Some(role_icon) = map_icon_role(item.role_icon) {
         row = row.icon(role_icon);
     } else if !item.glyph.is_empty() {
@@ -184,8 +197,8 @@ fn build_menu_row(
         row = row.glyph(SharedString::from(item.glyph.clone()), color);
     }
 
-    if !item.accelerator.is_empty() {
-        row = row.shortcut(SharedString::from(item.accelerator.clone()));
+    if !item.trailing_text().is_empty() {
+        row = row.shortcut(SharedString::from(item.trailing_text().to_owned()));
     }
 
     let submenu_open = cascading_row.is_some_and(|(_, _, open)| open);

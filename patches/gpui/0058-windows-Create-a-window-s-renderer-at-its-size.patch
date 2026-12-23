@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:05:01 +0530
+Subject: [PATCH 58/59] windows: Create a window's renderer at its size
+
+Every window began with a swap chain of one pixel and replaced it at the
+first WM_SIZE, which arrives while the window is still being created.
+---
+ .../gpui_renderer_d3d11/src/directx_renderer.rs | 11 ++++++-----
+ crates/gpui_renderer_d3d11/src/fast/mod.rs      | 17 +++++++++++++++++
+ 2 files changed, 23 insertions(+), 5 deletions(-)
+
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index 9b6a3f23..b068eb9a 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -70,7 +70,7 @@ const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
+ 
+ /// Where a renderer's frames go.
+ #[derive(Clone, Copy)]
+-enum RenderTargetKind {
++pub(crate) enum RenderTargetKind {
+     /// A swap chain presented to a window, through DirectComposition unless
+     /// `disable_direct_composition` is set.
+     Window {
+@@ -276,8 +276,9 @@ impl D3D11Renderer {
+         crate::fast::dynamic_textures::init(&devices.device, &devices.device_context);
+         crate::fast::frame::set_font_params(font_rendering_params);
+ 
+-        let resources =
+-            DirectXResources::new(&devices, 1, 1, target).context("Creating DirectX resources")?;
++        let [width, height] = crate::fast::initial_size(target);
++        let resources = DirectXResources::new(&devices, width, height, target)
++            .context("Creating DirectX resources")?;
+         let globals = DirectXGlobalElements::new(&devices.device)
+             .context("Creating DirectX global elements")?;
+         let pipelines = pipelines.map_or_else(
+@@ -305,8 +306,8 @@ impl D3D11Renderer {
+             swap_chain_presents: 0,
+             font_rendering_params,
+             invalidate_devices,
+-            width: 1,
+-            height: 1,
++            width,
++            height,
+             skip_draws: false,
+             fast_frame,
+             fast_composition: crate::fast::composition::DirectXComposition::default(),
+diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+index 4a472b0c..47cd485c 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+@@ -52,6 +52,23 @@ pub fn set_present_hook(hook: fn(windows::Win32::Foundation::HWND, bool, i32)) {
+     PRESENT_HOOK.get_or_init(|| hook);
+ }
+ 
++/// The size a new renderer starts with. A window being created already has the
++/// size it was asked for, which spares its first `WM_SIZE` a second swap chain.
++pub(crate) fn initial_size(target: crate::directx_renderer::RenderTargetKind) -> [u32; 2] {
++    use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetClientRect};
++
++    let mut client = RECT::default();
++    #[allow(
++        irrefutable_let_patterns,
++        reason = "fast: one variant without headless-renderer"
++    )]
++    if let crate::directx_renderer::RenderTargetKind::Window { hwnd, .. } = target {
++        // The rectangle stays empty when it can't be read.
++        unsafe { GetClientRect(hwnd, &mut client) }.ok();
++    }
++    [client.right, client.bottom].map(|side| side.max(1) as u32)
++}
++
+ /// Forwarded to by `D3D11Renderer::present` with the result of `Present`.
+ pub(crate) fn on_present(
+     hwnd: windows::Win32::Foundation::HWND,

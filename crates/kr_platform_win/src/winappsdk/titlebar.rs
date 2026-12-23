@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gpui::App;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
 use windows_core::EventRevoker;
 
 use super::runtime;
@@ -107,6 +107,7 @@ pub struct NativeTitleBarBackend {
     input: InputNonClientPointerSource,
     previous_extended: bool,
     previous_height: TitleBarHeightOption,
+    previous_icon: IconShowOptions,
     revokers: Vec<EventRevoker>,
     closed: bool,
 }
@@ -141,22 +142,26 @@ impl NativeTitleBarBackend {
         let previous_height = bar
             .PreferredHeightOption()
             .map_err(|err| format!("PreferredHeightOption failed: {err}"))?;
+        let previous_icon = bar
+            .IconShowOptions()
+            .map_err(|err| format!("IconShowOptions failed: {err}"))?;
 
-        if let Err(err) = bar
-            .SetExtendsContentIntoTitleBar(true)
-            .and_then(|()| bar.SetPreferredHeightOption(TitleBarHeightOption::Standard))
-            .and_then(|()| bar.SetIconShowOptions(IconShowOptions::HideIconAndSystemMenu))
-        {
-            drop(bar.SetPreferredHeightOption(previous_height));
-            drop(bar.SetExtendsContentIntoTitleBar(previous_extended));
-            return Err(format!("Could not configure AppWindowTitleBar: {err}"));
-        }
-
-        let id = window
-            .Id()
-            .map_err(|err| format!("AppWindow::Id failed: {err}"))?;
-        let input = InputNonClientPointerSource::GetForWindowId(id)
-            .map_err(|err| format!("InputNonClientPointerSource::GetForWindowId failed: {err}"))?;
+        let configure = || -> windows_core::Result<InputNonClientPointerSource> {
+            if !previous_extended {
+                bar.SetExtendsContentIntoTitleBar(true)?;
+            }
+            if bar.PreferredHeightOption()? != TitleBarHeightOption::Standard {
+                bar.SetPreferredHeightOption(TitleBarHeightOption::Standard)?;
+            }
+            if !previous_extended || previous_icon != IconShowOptions::HideIconAndSystemMenu {
+                bar.SetIconShowOptions(IconShowOptions::HideIconAndSystemMenu)?;
+            }
+            InputNonClientPointerSource::GetForWindowId(window_id)
+        };
+        let input = configure().map_err(|err| {
+            restore_titlebar(&bar, previous_extended, previous_height, previous_icon);
+            format!("Could not configure AppWindowTitleBar or get its input source: {err}")
+        })?;
 
         let mut revokers = Vec::with_capacity(8);
         let changed_cb = Arc::clone(&on_event);
@@ -174,7 +179,10 @@ impl NativeTitleBarBackend {
                     visibility,
                 });
             })
-            .map_err(|err| format!("AppWindow::Changed subscription failed: {err}"))?;
+            .map_err(|err| {
+                restore_titlebar(&bar, previous_extended, previous_height, previous_icon);
+                format!("AppWindow::Changed subscription failed: {err}")
+            })?;
         revokers.push(changed);
 
         // Pointer and move/size events are best-effort (`native_titlebar.cpp:374-377`).
@@ -192,6 +200,18 @@ impl NativeTitleBarBackend {
         }
         let pointer_cb = Arc::clone(&on_event);
         if let Ok(token) = input.PointerMoved(move |_, _| {
+            pointer_cb(TitleBarEvent::PointerChanged);
+        }) {
+            revokers.push(token);
+        }
+        let pointer_cb = Arc::clone(&on_event);
+        if let Ok(token) = input.PointerPressed(move |_, _| {
+            pointer_cb(TitleBarEvent::PointerChanged);
+        }) {
+            revokers.push(token);
+        }
+        let pointer_cb = Arc::clone(&on_event);
+        if let Ok(token) = input.PointerReleased(move |_, _| {
             pointer_cb(TitleBarEvent::PointerChanged);
         }) {
             revokers.push(token);
@@ -215,6 +235,7 @@ impl NativeTitleBarBackend {
             input,
             previous_extended,
             previous_height,
+            previous_icon,
             revokers,
             closed: false,
         })
@@ -258,22 +279,19 @@ impl NativeTitleBarBackend {
         } else {
             TitleBarHeightOption::Collapsed
         };
-        let already_set = self.bar.PreferredHeightOption().ok() == Some(target)
-            && self.bar.ExtendsContentIntoTitleBar().unwrap_or(false);
-        if already_set {
-            return Ok(false);
-        }
-        if !self.bar.ExtendsContentIntoTitleBar().unwrap_or(false) {
+        let extended = self.bar.ExtendsContentIntoTitleBar().unwrap_or(false);
+        if !extended {
             self.bar
                 .SetExtendsContentIntoTitleBar(true)
                 .map_err(|err| format!("ExtendsContentIntoTitleBar(true) failed: {err}"))?;
         }
-        if self.bar.PreferredHeightOption().ok() != Some(target) {
+        let height_changed = self.bar.PreferredHeightOption().ok() != Some(target);
+        if height_changed {
             self.bar
                 .SetPreferredHeightOption(target)
                 .map_err(|err| format!("PreferredHeightOption failed: {err}"))?;
         }
-        Ok(true)
+        Ok(!extended || height_changed)
     }
 
     /// Clears custom caption button colours so High Contrast uses system defaults.
@@ -296,6 +314,16 @@ impl NativeTitleBarBackend {
         if self.closed {
             return;
         }
+        // Windows redraws the caption buttons after every colour. Collapsing
+        // them first leaves one redraw, but would blink in a visible window.
+        // SAFETY: Read-only query; a destroyed handle only reports hidden.
+        let visible = unsafe { IsWindowVisible(HWND(self.hwnd as *mut c_void)) }.as_bool();
+        let collapsed = !visible
+            && self.bar.PreferredHeightOption().ok() == Some(TitleBarHeightOption::Standard)
+            && self
+                .bar
+                .SetPreferredHeightOption(TitleBarHeightOption::Collapsed)
+                .is_ok();
         if let Some(bg) = update.background.map(CaptionColorRgba::to_native) {
             drop(self.bar.SetButtonBackgroundColor(Some(bg)));
             drop(self.bar.SetButtonInactiveBackgroundColor(Some(bg)));
@@ -311,6 +339,12 @@ impl NativeTitleBarBackend {
         }
         if let Some(pressed) = update.pressed_background.map(CaptionColorRgba::to_native) {
             drop(self.bar.SetButtonPressedBackgroundColor(Some(pressed)));
+        }
+        if collapsed {
+            drop(
+                self.bar
+                    .SetPreferredHeightOption(TitleBarHeightOption::Standard),
+            );
         }
     }
 
@@ -388,10 +422,11 @@ impl NativeTitleBarBackend {
                     drop(self.input.ClearRegionRects(kind));
                 }
             }
-            drop(self.bar.SetPreferredHeightOption(self.previous_height));
-            drop(
-                self.bar
-                    .SetExtendsContentIntoTitleBar(self.previous_extended),
+            restore_titlebar(
+                &self.bar,
+                self.previous_extended,
+                self.previous_height,
+                self.previous_icon,
             );
         }
     }
@@ -401,4 +436,15 @@ impl Drop for NativeTitleBarBackend {
     fn drop(&mut self) {
         self.close(false, false, [false; 3]);
     }
+}
+
+fn restore_titlebar(
+    bar: &AppWindowTitleBar,
+    extended: bool,
+    height: TitleBarHeightOption,
+    icon: IconShowOptions,
+) {
+    drop(bar.SetIconShowOptions(icon));
+    drop(bar.SetPreferredHeightOption(height));
+    drop(bar.SetExtendsContentIntoTitleBar(extended));
 }

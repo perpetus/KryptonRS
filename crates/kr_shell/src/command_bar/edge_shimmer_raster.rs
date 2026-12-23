@@ -1,22 +1,16 @@
 //! CPU fallback for the six bounded radial lights in the command-bar sweep.
 use gpui::{
     Bounds, CompositorEdgeLight, CompositorEdgeShimmer, DevicePixels, DynamicTexture, Pixels, Rgba,
-    Size, Window, point, size,
+    Window, size,
 };
 use kr_ui::{compositor_edge_shimmer::command_bar_edge_shimmer_style, tokens::motion::CubicBezier};
 
+use super::raster_texture::RasterTexture;
+
 #[derive(Default)]
 pub(super) struct EdgeRaster {
-    texture: Option<(Size<DevicePixels>, DynamicTexture)>,
+    texture: RasterTexture,
     bytes: Vec<u8>,
-}
-
-impl Drop for EdgeRaster {
-    fn drop(&mut self) {
-        if let Some((_, texture)) = self.texture.take() {
-            texture.remove();
-        }
-    }
 }
 
 impl EdgeRaster {
@@ -31,7 +25,9 @@ impl EdgeRaster {
         t: f32,
         window: &mut Window,
     ) -> Result<DynamicTexture, String> {
-        let scale = window.scale_factor();
+        // The glow is soft and bilinearly sampled. Keep the fallback upload
+        // and coverage walk at one quarter of the full-resolution pixel count.
+        let scale = window.scale_factor() * 0.5;
         let width = ((f32::from(bounds.origin.x + bounds.size.width) * scale).round()
             - (f32::from(bounds.origin.x) * scale).round()) as i32;
         let height = ((f32::from(bounds.origin.y + bounds.size.height) * scale).round()
@@ -86,29 +82,12 @@ impl EdgeRaster {
             }
         }
 
-        let size = size(DevicePixels(width), DevicePixels(height));
-        if let Some((previous_size, texture)) = self.texture.take() {
-            if size == previous_size {
-                let result = window.update_dynamic_texture(
-                    texture,
-                    Bounds {
-                        origin: point(DevicePixels(0), DevicePixels(0)),
-                        size,
-                    },
-                    &self.bytes,
-                    stride,
-                );
-                self.texture = Some((size, texture));
-                result.map_err(|error| error.to_string())?;
-                return Ok(texture);
-            }
-            texture.remove();
-        }
-        let texture = window
-            .create_dynamic_texture(size, &self.bytes, stride)
-            .map_err(|error| error.to_string())?;
-        self.texture = Some((size, texture));
-        Ok(texture)
+        self.texture.upload(
+            size(DevicePixels(width), DevicePixels(height)),
+            &self.bytes,
+            stride,
+            window,
+        )
     }
 }
 

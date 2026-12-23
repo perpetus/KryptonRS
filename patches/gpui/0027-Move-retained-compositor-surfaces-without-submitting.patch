@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 15:45:55 +0530
-Subject: [PATCH 27/33] Move retained compositor surfaces without submitting a
+Subject: [PATCH 27/59] Move retained compositor surfaces without submitting a
  scene
 
 ---

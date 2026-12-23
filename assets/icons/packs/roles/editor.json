@@ -157,5 +157,19 @@
     "phosphor": "target",
     "tabler": "target",
     "radix": "Target"
+  },
+  "wand": {
+    "fluent": "broom_sparkle",
+    "lucide": "wand-sparkles",
+    "phosphor": "magic-wand",
+    "tabler": "wand",
+    "radix": "MagicWand"
+  },
+  "compose": {
+    "fluent": "compose",
+    "lucide": "square-pen",
+    "phosphor": "note-pencil",
+    "tabler": "edit",
+    "radix": "Pencil2"
   }
 }

@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 07:16:23 +0530
+Subject: [PATCH 43/59] windows: Avoid input keepalive presents on an attached
+ loop
+
+---
+ crates/gpui/src/platform.rs                  |  5 +++++
+ crates/gpui/src/window.rs                    | 15 ++++++++++-----
+ crates/gpui_platform_windows/src/platform.rs |  4 ++++
+ 3 files changed, 19 insertions(+), 5 deletions(-)
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index e26e8d71..24dfd2ca 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -356,6 +356,11 @@ pub trait Platform: 'static {
+     /// Returns the host OS and application target reported by this backend.
+     fn platform_info(&self) -> PlatformInfo;
+ 
++    /// Whether high-rate input should briefly keep presenting unchanged scenes.
++    fn keep_presenting_during_input(&self) -> bool {
++        true
++    }
++
+     /// GPUI derives background work from [`Self::foreground_executor`] even if this is overridden.
+     #[deprecated(note = "use foreground_executor().background_executor() instead")]
+     fn background_executor(&self) -> BackgroundExecutor {
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 551083ae..31cbd4f3 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1644,7 +1644,7 @@ pub struct Window {
+     scene_animation_interval: Rc<Cell<Option<Duration>>>,
+     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
+     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
+-    input_rate_tracker: Rc<RefCell<InputRateTracker>>,
++    input_rate_tracker: Option<Rc<RefCell<InputRateTracker>>>,
+     #[cfg(feature = "profiler")]
+     pub(crate) window_profiler: profiler::WindowProfiler,
+     last_input_modality: InputModality,
+@@ -2106,7 +2106,10 @@ impl Window {
+         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
+         let frame_presented_callback: Rc<RefCell<Option<FramePresentedCallback>>> =
+             Default::default();
+-        let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
++        let input_rate_tracker = cx
++            .platform
++            .keep_presenting_during_input()
++            .then(|| Rc::new(RefCell::new(InputRateTracker::default())));
+ 
+         platform_window
+             .request_decorations(window_decorations.unwrap_or(WindowDecorations::Server));
+@@ -2316,7 +2319,9 @@ impl Window {
+ 
+                 // Keep presenting briefly after high-rate input to prevent display
+                 // underclocking, but subject to the same power limits as redraws.
+-                let high_rate_input = input_rate_tracker.borrow_mut().is_high_rate();
++                let high_rate_input = input_rate_tracker
++                    .as_ref()
++                    .is_some_and(|tracker| tracker.borrow().is_high_rate());
+                 let has_next_frame_callbacks = !next_frame_callbacks.borrow().is_empty();
+                 let has_demand_besides_animation = invalidator.is_dirty()
+                     || force_render
+@@ -7292,8 +7297,8 @@ impl Window {
+         self.promote_external_drag_to_platform(&event, cx);
+ 
+         let caused_invalidation = self.invalidator.update_count() > update_count_before;
+-        if caused_invalidation {
+-            self.input_rate_tracker.borrow_mut().record_input();
++        if caused_invalidation && let Some(tracker) = &self.input_rate_tracker {
++            tracker.borrow_mut().record_input();
+         }
+         #[cfg(feature = "profiler")]
+         self.window_profiler.end_input(caused_invalidation);
+diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
+index 8adbfd92..350727f1 100644
+--- a/crates/gpui_platform_windows/src/platform.rs
++++ b/crates/gpui_platform_windows/src/platform.rs
+@@ -604,6 +604,10 @@ fn encode_restart_arguments(arguments: &[OsString]) -> OsString {
+ }
+ 
+ impl Platform for WindowsPlatform {
++    fn keep_presenting_during_input(&self) -> bool {
++        !self.fast_attached
++    }
++
+     fn pre_translate_win32_message(
+         &self,
+         hwnd: std::num::NonZeroIsize,

@@ -2,6 +2,8 @@
 
 use crate::core::color::Color;
 
+pub const SIDE_WIDTH: f32 = 110.0;
+pub const CONTENT_WIDTH: f32 = 308.0;
 pub const MAX_CLIENT_FRACTION: f32 = 0.95;
 pub const HEADER_PADDING_TOP: f32 = 12.0;
 pub const ROW_HEIGHT: f32 = 44.0;
@@ -14,8 +16,8 @@ pub const MAX_MEDIA_CARDS: usize = 3;
 pub const HIDDEN_POSITION_SECONDS: f64 = 900_000.0;
 pub const MEDIA_CARD_PRIMARY_MIX: f32 = 0.05;
 pub const MEDIA_CARD_OUTLINE_DARK: Color = Color(0x1aff_ffff);
-pub const OPT_IN_LIGHT: Color = Color(0xfffa_fafc);
-pub const OPT_IN_DARK: Color = Color(0xff1c_1d21);
+pub const OPT_IN_LIGHT: Color = Color(0xfffa_fafa);
+pub const OPT_IN_DARK: Color = Color(0xff1c_1c1c);
 pub const OPT_IN_BORDER_LIGHT: Color = Color(0x0f00_0000);
 pub const OPT_IN_BORDER_DARK: Color = Color(0x0fff_ffff);
 pub const ACCENT_LIGHT: [f32; 2] = [0.35, 0.6];

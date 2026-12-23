@@ -3,6 +3,7 @@
 pub mod appearance_controls;
 pub mod boost;
 pub mod compact;
+pub mod dictation;
 pub mod downloads;
 pub mod favorites;
 pub mod folder;

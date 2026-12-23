@@ -36,6 +36,7 @@ folders-live-folder-pull-requests-menu = Pull Requests
 folders-live-folder-issues-menu = Issues
 folders-live-folder-rss-menu = RSS Feed
 folders-live-folder-feed-url = Feed URL
+folders-live-folder-feed-invalid = Enter a valid feed URL
 folders-live-folder-github-filters = GitHub search filters
 folders-live-folder-feed-hint = https://example.com/feed.xml
 folders-live-folder-github-hint = repo:owner/name assignee:@me

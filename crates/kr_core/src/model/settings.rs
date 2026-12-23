@@ -21,7 +21,7 @@ pub enum SettingsSection {
 }
 
 /// Layout presets shared by appearance and onboarding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
 pub enum LayoutChoice {
     Classic = 0,

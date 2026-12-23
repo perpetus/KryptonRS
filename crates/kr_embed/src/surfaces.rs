@@ -13,8 +13,8 @@ use std::{
 };
 
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Entity, Subscription, Window, WindowHandle, point, px,
-    size,
+    AnyWindowHandle, App, ApplicationHandle, AsyncApp, Bounds, Entity, Subscription, Window,
+    WindowHandle, point, px, size,
 };
 use kr_core::{core::geometry::Rect, model::layout::ToolbarLayout};
 use kr_shell::{ChromeRoot, ChromeRootEvent, ChromeSurface, ShellSession, mount_chrome};
@@ -25,9 +25,9 @@ use windows::Win32::{
     UI::{
         HiDpi::GetDpiForWindow,
         WindowsAndMessaging::{
-            GW_CHILD, GW_HWNDNEXT, GW_HWNDPREV, GetWindow, HWND_TOP, SW_HIDE, SW_SHOWNA,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindow,
-            USER_DEFAULT_SCREEN_DPI,
+            GW_CHILD, GW_HWNDNEXT, GW_HWNDPREV, GetWindow, HWND_TOP, IsWindowVisible, SW_HIDE,
+            SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+            ShowWindow, USER_DEFAULT_SCREEN_DPI,
         },
     },
 };
@@ -37,6 +37,7 @@ use crate::{
     logging,
     native_input::{InputState, SurfaceKind, SurfaceRegistration},
     native_titlebar::is_sdk_caption_window,
+    reentrancy,
     snapshot::ShellSnapshot,
     stats::ShellRenderStats,
     url_drop_target,
@@ -74,6 +75,11 @@ pub(super) struct SurfacePlacement {
     caption_bar: bool,
     caption_bar_overlay: bool,
     caption_strip: Rect,
+    library_shown: bool,
+    library: Rect,
+    /// First-run setup covers the whole client while it is open.
+    onboarding: bool,
+    client: Rect,
 }
 
 impl SurfacePlacement {
@@ -101,6 +107,10 @@ impl SurfacePlacement {
             caption_bar,
             caption_bar_overlay: single_caption_overlay,
             caption_strip: layout.caption_strip,
+            library_shown: snapshot.library_shown,
+            library: snapshot.library,
+            onboarding: snapshot.onboarding.is_some(),
+            client: snapshot.window.client,
         }
     }
 }
@@ -120,6 +130,7 @@ struct SurfaceWindow {
     kind: ChromeSurface,
     raised: bool,
     hwnd: Rc<Cell<Option<HWND>>>,
+    opening: Rc<Cell<bool>>,
     window: Rc<Cell<Option<WindowHandle<ChromeRoot>>>>,
     registration: Rc<RefCell<Option<SurfaceRegistration>>>,
     subscription: Rc<RefCell<Option<Subscription>>>,
@@ -135,6 +146,7 @@ impl SurfaceWindow {
             kind,
             raised,
             hwnd: Rc::new(Cell::new(None)),
+            opening: Rc::new(Cell::new(false)),
             window: Rc::new(Cell::new(None)),
             registration: Rc::new(RefCell::new(None)),
             subscription: Rc::new(RefCell::new(None)),
@@ -148,15 +160,26 @@ impl SurfaceWindow {
         }
     }
 
-    fn open(&self, mount: &MountContext<'_>, cx: &mut App) -> io::Result<()> {
+    /// Opens the hidden window at `region`, so its first drawing already has the
+    /// final layout. With `at_once` it has drawn when this returns; otherwise
+    /// it opens on a later turn of the UI thread.
+    fn open(
+        &self,
+        mount: &MountContext<'_>,
+        region: Rect,
+        at_once: bool,
+        cx: &mut App,
+    ) -> io::Result<()> {
         let mut options = hosted_options(
             mount.frame,
-            Bounds::new(point(px(0.0), px(0.0)), size(px(1.0), px(1.0))),
+            Bounds::new(
+                point(px(region.x), px(region.y)),
+                size(px(region.width.max(1.0)), px(region.height.max(1.0))),
+            ),
         )?;
         options.show = false;
 
         let kind = self.kind;
-        let raised = self.raised;
         let surface_session = mount.session.clone();
         let hwnd_slot = Rc::clone(&self.hwnd);
         let reg_slot = Rc::clone(&self.registration);
@@ -166,7 +189,7 @@ impl SurfaceWindow {
         let frame_stats = Rc::clone(mount.stats);
         let frame_placed = Rc::clone(&self.placed);
 
-        let open = cx.open_window(options, move |window, cx| {
+        let build = move |window: &mut Window, cx: &mut App| {
             if let Some(hwnd) = native_handle(window) {
                 hwnd_slot.set(Some(hwnd));
                 match SurfaceRegistration::new(hwnd, &input_state, SurfaceKind::Chrome) {
@@ -182,80 +205,110 @@ impl SurfaceWindow {
                 }
             }
             url_drop_target::attach(window, mount_frame, mount_shell_id);
-            window.set_frame_presented_callback(Some(Box::new(move |elapsed| {
-                frame_stats.record_frame(elapsed, frame_placed.get().visible);
-            })));
-            mount_chrome(&surface_session, kind, window, cx)
-        });
+            if crate::stats::ui_stats_enabled() {
+                window.set_frame_timing_callback(Some(Box::new(move |timing| {
+                    frame_stats.record_frame(kind, timing, frame_placed.get().visible);
+                })));
+            }
+            let root = mount_chrome(&surface_session, kind, window, cx);
+            root.update(cx, |root, _| root.set_owns_window());
+            root
+        };
 
+        let mounted = self.mounted(mount);
+        if at_once {
+            match cx.open_window_now(options, build) {
+                Ok(window) => mounted(window, cx),
+                Err(error) => log_open_failure(kind, &error),
+            }
+            return Ok(());
+        }
+
+        let open = cx.open_window(options, build);
+        let surfaces = Rc::clone(mount.owner);
+        let snap = Rc::clone(mount.snapshot);
+        let shell_alive = Rc::clone(mount.alive);
+        let opening = Rc::clone(&self.opening);
+        self.opening.set(true);
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let result = open.await;
+            opening.set(false);
+            match result {
+                Ok(window) => {
+                    if !shell_alive.get() {
+                        let _closed = window.update(cx, |_, window, _| window.remove_window());
+                        return;
+                    }
+                    cx.update(|cx| {
+                        mounted(window, cx);
+                        let placement = SurfacePlacement::from_snapshot(&snap.borrow());
+                        surfaces.place(placement, Some(cx));
+                    });
+                }
+                Err(error) => log_open_failure(kind, &error),
+            }
+        })
+        .detach();
+        Ok(())
+    }
+
+    /// What follows once this surface's window has opened.
+    fn mounted(
+        &self,
+        mount: &MountContext<'_>,
+    ) -> impl FnOnce(WindowHandle<ChromeRoot>, &mut App) + 'static {
+        let kind = self.kind;
+        let raised = self.raised;
+        let shell_id = mount.shell_id;
         let window_slot = Rc::clone(&self.window);
         let sub_slot = Rc::clone(&self.subscription);
         let hwnd_slot = Rc::clone(&self.hwnd);
         let placed_slot = Rc::clone(&self.placed);
         let desired_slot = Rc::clone(&self.desired_visible);
         let serial_slot = Rc::clone(&self.show_serial);
-        let surfaces = Rc::clone(mount.owner);
         let snap = Rc::clone(mount.snapshot);
-        let shell_alive = Rc::clone(mount.alive);
         let input_for_hide = Rc::clone(mount.input);
-        cx.spawn(async move |cx: &mut AsyncApp| match open.await {
-            Ok(window) => {
-                if !shell_alive.get() {
-                    let _closed = window.update(cx, |_, window, _| window.remove_window());
-                    return;
-                }
-                if raised {
-                    match window.entity(cx) {
-                        Ok(root) => {
-                            let snap_for_hide = Rc::clone(&snap);
-                            let sub = cx.subscribe(&root, move |_, event: &ChromeRootEvent, _| {
-                                let ChromeRootEvent::RevealSettled { visible } = *event;
-                                if visible {
-                                    // The caption buttons wait for the strip's
-                                    // slide (`shell_view.cpp:4048-4061`).
-                                    if kind == ChromeSurface::ToolbarReveal {
-                                        crate::spike::on_toolbar_reveal_settled(mount_shell_id);
-                                    }
-                                    return;
+        move |window, cx| {
+            if raised {
+                match window.entity(cx) {
+                    Ok(root) => {
+                        let sub = cx.subscribe(&root, move |_, event: &ChromeRootEvent, _| {
+                            let ChromeRootEvent::RevealSettled { visible } = *event;
+                            if visible {
+                                // The caption buttons wait for the strip's
+                                // slide (`shell_view.cpp:4048-4061`).
+                                if kind == ChromeSurface::ToolbarReveal {
+                                    crate::spike::on_toolbar_reveal_settled(shell_id);
                                 }
-                                if surface_revealed(&snap_for_hide.borrow(), kind) {
-                                    return;
-                                }
-                                hide_surface(&hwnd_slot, &placed_slot, &desired_slot, &serial_slot);
-                                input_for_hide.set_reveal_retracting(kind, false);
-                                input_for_hide.queue_focus_return();
-                            });
-                            *sub_slot.borrow_mut() = Some(sub);
-                        }
-                        Err(error) => logging::write(
-                            Level::Error,
-                            &format!("embed: reading {kind:?} root failed: {error:#}"),
-                        ),
-                    }
-                }
-                window_slot.set(Some(window));
-                if kind == ChromeSurface::Sidebar {
-                    let _warmed = window.update(cx, |_, window, _| {
-                        window.on_next_frame(|_, cx| {
-                            crate::popup_backdrop::warm_up(
-                                kr_core::model::appearance::MenuMaterialKind::Default,
-                                cx,
-                            );
+                                return;
+                            }
+                            if surface_revealed(&snap.borrow(), kind) {
+                                return;
+                            }
+                            hide_surface(&hwnd_slot, &placed_slot, &desired_slot, &serial_slot);
+                            input_for_hide.set_reveal_retracting(kind, false);
+                            input_for_hide.queue_focus_return();
                         });
-                    });
+                        *sub_slot.borrow_mut() = Some(sub);
+                    }
+                    Err(error) => logging::write(
+                        Level::Error,
+                        &format!("embed: reading {kind:?} root failed: {error:#}"),
+                    ),
                 }
-                let placement = SurfacePlacement::from_snapshot(&snap.borrow());
-                cx.update(|cx| {
-                    surfaces.place(placement, Some(cx));
+            }
+            window_slot.set(Some(window));
+            if kind == ChromeSurface::Sidebar {
+                let _warmed = window.update(cx, |_, window, _| {
+                    window.on_next_frame(|_, cx| {
+                        crate::popup_backdrop::warm_up(
+                            kr_core::model::appearance::MenuMaterialKind::Default,
+                            cx,
+                        );
+                    });
                 });
             }
-            Err(error) => logging::write(
-                Level::Error,
-                &format!("embed: opening {kind:?} child window failed: {error:#}"),
-            ),
-        })
-        .detach();
-        Ok(())
+        }
     }
 
     fn place(
@@ -366,6 +419,8 @@ impl SurfaceWindow {
                     });
                     if let Some(surfaces) = weak_owner.upgrade() {
                         surfaces.restack();
+                        // The host may have asked for a control in here.
+                        crate::native_focus::finish(surfaces.shell_id, cx);
                     }
                 });
                 *self.show_task.borrow_mut() = Some(task);
@@ -400,23 +455,40 @@ impl SurfaceWindow {
         }
         *self.registration.borrow_mut() = None;
         self.hwnd.set(None);
+        // A window opened later starts at its own size.
+        self.placed.set(PlacedSurface {
+            visible: false,
+            rect: None,
+        });
     }
 }
 
+/// One surface with the region and visibility a layout gives it.
+type SurfaceTarget<'a> = (&'a SurfaceWindow, Rect, SurfaceVisibility);
+
 pub(super) struct SteadySurfaces {
+    /// Whether the browser window has been on screen. Until it is about to be,
+    /// no surface opens: see [`Self::open_with_frame`].
+    frame_shown: Cell<bool>,
+    /// Set while [`Self::open_with_frame`] opens them, which places them after.
+    opening_with_frame: Cell<bool>,
     frame: HWND,
     input: Rc<InputState>,
+    shell_id: crate::registry::ShellId,
+    session: gpui::WeakEntity<ShellSession>,
+    snapshot: Rc<RefCell<ShellSnapshot>>,
+    alive: Rc<Cell<bool>>,
+    stats: Rc<ShellRenderStats>,
+    caption_windows: Cell<Option<[Option<HWND>; 4]>>,
     sidebar: SurfaceWindow,
     toolbar: SurfaceWindow,
     sidebar_reveal: SurfaceWindow,
     toolbar_reveal: SurfaceWindow,
+    library: SurfaceWindow,
+    onboarding: SurfaceWindow,
 }
 
 impl SteadySurfaces {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each surface shares the shell's frame, session, input, snapshot, lifetime and stats"
-    )]
     pub(super) fn mount(
         frame: HWND,
         shell_id: crate::registry::ShellId,
@@ -425,7 +497,6 @@ impl SteadySurfaces {
         snapshot: &Rc<RefCell<ShellSnapshot>>,
         alive: &Rc<Cell<bool>>,
         stats: &Rc<ShellRenderStats>,
-        cx: &mut App,
     ) -> io::Result<Rc<Self>> {
         // SAFETY: The host frame is live on the calling UI thread.
         let dpi = unsafe { GetDpiForWindow(frame) };
@@ -433,37 +504,93 @@ impl SteadySurfaces {
             return Err(io::Error::other("the host frame has no DPI"));
         }
         let surfaces = Rc::new(Self {
+            // SAFETY: Read-only query of the live frame.
+            frame_shown: Cell::new(unsafe { IsWindowVisible(frame) }.as_bool()),
+            opening_with_frame: Cell::new(false),
             frame,
             input: Rc::clone(input),
+            shell_id,
+            session: session.downgrade(),
+            snapshot: Rc::clone(snapshot),
+            alive: Rc::clone(alive),
+            stats: Rc::clone(stats),
+            caption_windows: Cell::new(None),
             sidebar: SurfaceWindow::new(ChromeSurface::Sidebar, false),
             toolbar: SurfaceWindow::new(ChromeSurface::Toolbar, false),
             sidebar_reveal: SurfaceWindow::new(ChromeSurface::SidebarReveal, true),
             toolbar_reveal: SurfaceWindow::new(ChromeSurface::ToolbarReveal, true),
+            library: SurfaceWindow::new(ChromeSurface::Library, true),
+            onboarding: SurfaceWindow::new(ChromeSurface::Onboarding, false),
         });
-        let mount = MountContext {
-            frame,
-            shell_id,
-            owner: &surfaces,
-            session,
-            input,
-            snapshot,
-            alive,
-            stats,
-        };
-        surfaces.sidebar.open(&mount, cx)?;
-        surfaces.toolbar.open(&mount, cx)?;
-        surfaces.sidebar_reveal.open(&mount, cx)?;
-        surfaces.toolbar_reveal.open(&mount, cx)?;
         Ok(surfaces)
     }
 
-    pub(super) fn place(self: &Rc<Self>, layout: SurfacePlacement, mut cx: Option<&mut App>) {
-        let weak_self = Rc::downgrade(self);
-        let scale = if layout.scale_factor.is_finite() && layout.scale_factor > 0.0 {
-            layout.scale_factor
-        } else {
-            1.0
+    fn open_if_needed(
+        self: &Rc<Self>,
+        window: &SurfaceWindow,
+        region: Rect,
+        visibility: SurfaceVisibility,
+        at_once: bool,
+        cx: Option<&mut App>,
+    ) {
+        if visibility != SurfaceVisibility::Show
+            || !self.frame_shown.get()
+            || region.is_empty()
+            || window.window.get().is_some()
+            || window.opening.get()
+            || !self.alive.get()
+        {
+            return;
+        }
+        let (Some(cx), Some(session)) = (cx, self.session.upgrade()) else {
+            return;
         };
+        let mount = MountContext {
+            frame: self.frame,
+            shell_id: self.shell_id,
+            owner: self,
+            session: &session,
+            input: &self.input,
+            snapshot: &self.snapshot,
+            alive: &self.alive,
+            stats: &self.stats,
+        };
+        if let Err(error) = window.open(&mount, region, at_once, cx) {
+            logging::write(
+                Level::Error,
+                &format!(
+                    "embed: opening {:?} child window failed: {error}",
+                    window.kind
+                ),
+            );
+        }
+    }
+
+    /// Opens the surfaces the first layout shows, just before the browser
+    /// window appears, so that it appears with its chrome drawn. Opening them
+    /// in tasks would queue each step behind the browser's own startup work.
+    pub(super) fn open_with_frame(self: &Rc<Self>, app: &ApplicationHandle) {
+        if self.frame_shown.replace(true) {
+            return;
+        }
+        let layout = SurfacePlacement::from_snapshot(&self.snapshot.borrow());
+        // A frame shown from inside one of our own calls opens its surfaces
+        // with the next layout instead.
+        self.opening_with_frame.set(true);
+        let opened = reentrancy::with_app_update(app, |cx| {
+            for (window, region, visibility) in self.targets(layout) {
+                self.open_if_needed(window, region, visibility, true, Some(&mut *cx));
+            }
+        });
+        self.opening_with_frame.set(false);
+        if opened.is_some() {
+            let layout = SurfacePlacement::from_snapshot(&self.snapshot.borrow());
+            self.place(layout, None);
+        }
+    }
+
+    /// Every surface in opening order.
+    fn targets(&self, layout: SurfacePlacement) -> [SurfaceTarget<'_>; 6] {
         let steady_sidebar =
             if layout.presented && layout.sidebar_visible && !layout.sidebar_overlays {
                 SurfaceVisibility::Show
@@ -507,36 +634,52 @@ impl SteadySurfaces {
                 ),
             )
         };
-        self.sidebar.place(
-            layout.sidebar,
-            steady_sidebar,
-            scale,
-            &weak_self,
-            cx.as_deref_mut(),
-        );
-        self.toolbar.place(
-            layout.toolbar,
-            steady_toolbar,
-            scale,
-            &weak_self,
-            cx.as_deref_mut(),
-        );
-        self.place_reveal(
-            &self.sidebar_reveal,
-            layout.sidebar_island,
-            reveal_sidebar,
-            scale,
-            &weak_self,
-            cx.as_deref_mut(),
-        );
-        self.place_reveal(
-            &self.toolbar_reveal,
-            reveal_toolbar_region,
-            reveal_toolbar,
-            scale,
-            &weak_self,
-            cx,
-        );
+        let library =
+            reveal_visibility(layout.presented, true, layout.library_shown, layout.library);
+        let onboarding = if layout.presented && layout.onboarding {
+            SurfaceVisibility::Show
+        } else {
+            SurfaceVisibility::Hide
+        };
+        [
+            (&self.sidebar, layout.sidebar, steady_sidebar),
+            (&self.toolbar, layout.toolbar, steady_toolbar),
+            (&self.sidebar_reveal, layout.sidebar_island, reveal_sidebar),
+            (&self.toolbar_reveal, reveal_toolbar_region, reveal_toolbar),
+            (&self.library, layout.library, library),
+            (&self.onboarding, layout.client, onboarding),
+        ]
+    }
+
+    pub(super) fn place(self: &Rc<Self>, layout: SurfacePlacement, mut cx: Option<&mut App>) {
+        if self.opening_with_frame.get() {
+            return;
+        }
+        let weak_self = Rc::downgrade(self);
+        let scale = if layout.scale_factor.is_finite() && layout.scale_factor > 0.0 {
+            layout.scale_factor
+        } else {
+            1.0
+        };
+        let targets = self.targets(layout);
+        for (window, region, visibility) in targets {
+            self.open_if_needed(window, region, visibility, false, cx.as_deref_mut());
+        }
+        for (window, region, visibility) in targets {
+            let cx = cx.as_deref_mut();
+            if window.raised {
+                self.place_reveal(window, region, visibility, scale, &weak_self, cx);
+            } else {
+                window.place(region, visibility, scale, &weak_self, cx);
+            }
+        }
+        // Setup runs once, so its window goes with it.
+        if !layout.onboarding
+            && self.onboarding.window.get().is_some()
+            && let Some(cx) = cx
+        {
+            self.onboarding.close(cx);
+        }
         self.restack();
     }
 
@@ -565,18 +708,46 @@ impl SteadySurfaces {
             // SAFETY: Advances through the sibling list on the frame's UI thread.
             child = unsafe { GetWindow(current, GW_HWNDNEXT) }.ok();
         }
-        // `None` stands for the top of the sibling order (`HWND_TOP`).
-        let mut after: Option<HWND> = None;
-        for hwnd in sdk
-            .into_iter()
+        self.caption_windows.set(Some(sdk));
+        self.apply_stack(sdk);
+    }
+
+    /// The frequent pointer path checks the live z-order prefix without
+    /// enumerating every page window or asking for any window class names.
+    pub(super) fn restack_if_needed(&self) {
+        if let Some(sdk) = self.caption_windows.get() {
+            // SAFETY: These queries inspect the current frame's child order.
+            let mut child = unsafe { GetWindow(self.frame, GW_CHILD) }.ok();
+            for expected in self.stack_order(sdk) {
+                if child != Some(expected) {
+                    self.restack();
+                    return;
+                }
+                // SAFETY: `expected` is the current live child.
+                child = unsafe { GetWindow(expected, GW_HWNDNEXT) }.ok();
+            }
+        } else {
+            self.restack();
+        }
+    }
+
+    fn stack_order(&self, sdk: [Option<HWND>; 4]) -> impl Iterator<Item = HWND> + use<> {
+        sdk.into_iter()
             .chain([
+                self.onboarding.hwnd.get(),
+                self.library.hwnd.get(),
                 self.toolbar_reveal.hwnd.get(),
                 self.sidebar_reveal.hwnd.get(),
                 self.toolbar.hwnd.get(),
                 self.sidebar.hwnd.get(),
             ])
             .flatten()
-        {
+    }
+
+    fn apply_stack(&self, sdk: [Option<HWND>; 4]) {
+        // `None` stands for the top of the sibling order (`HWND_TOP`).
+        let mut after: Option<HWND> = None;
+        for hwnd in self.stack_order(sdk) {
             // SAFETY: Read-only sibling query of a live child on this UI thread.
             let previous = unsafe { GetWindow(hwnd, GW_HWNDPREV) }
                 .ok()
@@ -637,14 +808,53 @@ impl SteadySurfaces {
         }
     }
 
+    const fn surface(&self, kind: ChromeSurface) -> &SurfaceWindow {
+        match kind {
+            ChromeSurface::Sidebar => &self.sidebar,
+            ChromeSurface::Toolbar => &self.toolbar,
+            ChromeSurface::SidebarReveal => &self.sidebar_reveal,
+            ChromeSurface::ToolbarReveal => &self.toolbar_reveal,
+            ChromeSurface::Library => &self.library,
+            ChromeSurface::Onboarding => &self.onboarding,
+        }
+    }
+
     #[must_use]
     pub(super) fn surface_hwnd(&self, kind: ChromeSurface) -> Option<HWND> {
-        match kind {
-            ChromeSurface::Sidebar => self.sidebar.hwnd.get(),
-            ChromeSurface::Toolbar => self.toolbar.hwnd.get(),
-            ChromeSurface::SidebarReveal => self.sidebar_reveal.hwnd.get(),
-            ChromeSurface::ToolbarReveal => self.toolbar_reveal.hwnd.get(),
-            ChromeSurface::Onboarding => None,
+        self.surface(kind).hwnd.get()
+    }
+
+    /// The window of a surface that is on screen.
+    #[must_use]
+    pub(super) fn shown(&self, kind: ChromeSurface) -> Option<(HWND, WindowHandle<ChromeRoot>)> {
+        let surface = self.surface(kind);
+        if !surface.placed.get().visible {
+            return None;
+        }
+        Some((surface.hwnd.get()?, surface.window.get()?))
+    }
+
+    /// Takes the focus rectangle off the sidebar's and the toolbar's controls.
+    pub(super) fn release_keyboard(&self, cx: &mut App) {
+        for surface in [
+            &self.sidebar,
+            &self.toolbar,
+            &self.sidebar_reveal,
+            &self.toolbar_reveal,
+        ] {
+            let Some(window) = surface.window.get() else {
+                continue;
+            };
+            if let Err(error) = window.update(cx, |root, window, cx| root.release_focus(window, cx))
+            {
+                logging::write(
+                    Level::Error,
+                    &format!(
+                        "embed: releasing {:?} keyboard focus failed: {error:#}",
+                        surface.kind
+                    ),
+                );
+            }
         }
     }
 
@@ -678,11 +888,22 @@ impl SteadySurfaces {
             .set_reveal_retracting(ChromeSurface::ToolbarReveal, false);
         self.input
             .set_reveal_retracting(ChromeSurface::SidebarReveal, false);
+        self.input
+            .set_reveal_retracting(ChromeSurface::Library, false);
+        self.onboarding.close(cx);
+        self.library.close(cx);
         self.toolbar_reveal.close(cx);
         self.sidebar_reveal.close(cx);
         self.toolbar.close(cx);
         self.sidebar.close(cx);
     }
+}
+
+fn log_open_failure(kind: ChromeSurface, error: &dyn std::fmt::Display) {
+    logging::write(
+        Level::Error,
+        &format!("embed: opening {kind:?} child window failed: {error:#}"),
+    );
 }
 
 const fn reveal_visibility(
@@ -720,6 +941,7 @@ fn surface_revealed(snapshot: &ShellSnapshot, kind: ChromeSurface) -> bool {
                         && layout.toolbar_visible
                         && !layout.toolbar_island.is_empty()))
         }
+        ChromeSurface::Library => snapshot.presented && snapshot.library_shown,
         ChromeSurface::Sidebar | ChromeSurface::Toolbar | ChromeSurface::Onboarding => false,
     }
 }

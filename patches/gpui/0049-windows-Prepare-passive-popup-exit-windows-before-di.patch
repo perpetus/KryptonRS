@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:16:19 +0530
+Subject: [PATCH 49/59] windows: Prepare passive popup exit windows before
+ dismissal
+
+---
+ crates/gpui/src/platform.rs                   |   3 +
+ crates/gpui/src/window.rs                     |   5 +
+ .../src/fast/popup_exit.rs                    | 110 +++++++++++++++++-
+ crates/gpui_platform_windows/src/window.rs    |   4 +
+ 4 files changed, 116 insertions(+), 6 deletions(-)
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 24dfd2ca..49d41e05 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1441,6 +1441,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         false
+     }
+ 
++    /// Prepares a passive target for a later anchored-popup exit.
++    fn prepare_anchored_popup_exit(&self) {}
++
+     /// Presents a hidden anchored popup's last frame in a non-interactive target.
+     fn play_anchored_popup_exit(
+         &self,
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 8dc61bb1..d26a6c64 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -3777,6 +3777,11 @@ impl Window {
+         self.platform_window.retire_anchored_popup_input()
+     }
+ 
++    /// Creates a hidden exit target before the popup's close handler needs it.
++    pub fn prepare_anchored_popup_exit(&self) {
++        self.platform_window.prepare_anchored_popup_exit();
++    }
++
+     /// Animates the last frame of an already hidden anchored popup. Focus and
+     /// pointer routing stay with the live windows throughout the exit.
+     pub fn play_anchored_popup_exit(
+diff --git a/crates/gpui_platform_windows/src/fast/popup_exit.rs b/crates/gpui_platform_windows/src/fast/popup_exit.rs
+index 96203579..d88eb4e3 100644
+--- a/crates/gpui_platform_windows/src/fast/popup_exit.rs
++++ b/crates/gpui_platform_windows/src/fast/popup_exit.rs
+@@ -27,10 +27,11 @@ use crate::{WindowsWindow, platform::WindowsPlatformInner};
+ #[derive(Default)]
+ pub(crate) struct PopupExits {
+     active: RefCell<Option<Rc<Proxy>>>,
++    prepared: RefCell<Option<(HWND, ExitWindow)>>,
+ }
+ 
+ struct Proxy {
+-    hwnd: HWND,
++    window: RefCell<Option<ExitWindow>>,
+     owner: HWND,
+     source: HWND,
+     platform: Weak<WindowsPlatformInner>,
+@@ -40,6 +41,51 @@ struct Proxy {
+     deadline: RefCell<Option<Task<()>>>,
+ }
+ 
++struct ExitWindow {
++    hwnd: HWND,
++    owner: HWND,
++    alive: Rc<Cell<bool>>,
++}
++
++impl ExitWindow {
++    fn new(owner: HWND) -> Result<Self> {
++        let hwnd = super::popup_host::create_visual(HWND::default(), owner)
++            .context("creating a popup exit window")?;
++        let alive = Rc::new(Cell::new(true));
++        let cookie = Rc::as_ptr(&alive) as usize;
++        if !unsafe { SetWindowSubclass(hwnd, Some(exit_proc), cookie, cookie) }.as_bool() {
++            unsafe { DestroyWindow(hwnd) }.ok();
++            anyhow::bail!("tracking the popup exit target lifetime");
++        }
++        Ok(Self { hwnd, owner, alive })
++    }
++}
++
++impl Drop for ExitWindow {
++    fn drop(&mut self) {
++        if self.alive.replace(false) {
++            unsafe { DestroyWindow(self.hwnd) }.ok();
++        }
++    }
++}
++
++unsafe extern "system" fn exit_proc(
++    hwnd: HWND,
++    msg: u32,
++    wparam: WPARAM,
++    lparam: LPARAM,
++    _: usize,
++    data: usize,
++) -> LRESULT {
++    if msg == WM_NCDESTROY {
++        // The owning ExitWindow lives through DestroyWindow, or through its
++        // owner's destruction when Windows destroys owned HWNDs directly.
++        unsafe { &*(data as *const Cell<bool>) }.set(false);
++        unsafe { RemoveWindowSubclass(hwnd, Some(exit_proc), data) }.ok();
++    }
++    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
++}
++
+ impl PopupExits {
+     pub(crate) fn cancel(&self) {
+         let active = self.active.take();
+@@ -49,6 +95,14 @@ impl PopupExits {
+     }
+ 
+     pub(crate) fn cancel_source(&self, source: HWND) {
++        if self
++            .prepared
++            .borrow()
++            .as_ref()
++            .is_some_and(|(source_hwnd, _)| *source_hwnd == source)
++        {
++            drop(self.prepared.take());
++        }
+         if self.has_source(source) {
+             self.cancel();
+         }
+@@ -62,6 +116,40 @@ impl PopupExits {
+     }
+ }
+ 
++pub(crate) fn prepare(window: &WindowsWindow) {
++    let inner = &window.inner;
++    let Some(platform) = inner.platform.upgrade() else {
++        return;
++    };
++    let Some(popup) = inner.anchored_popup.as_ref() else {
++        return;
++    };
++    if inner.destroyed.get() {
++        return;
++    }
++    let owner = unsafe { GetAncestor(popup.owner_hwnd.get(), GA_ROOTOWNER) };
++    if owner.is_invalid()
++        || platform
++            .popup_exits
++            .prepared
++            .borrow()
++            .as_ref()
++            .is_some_and(|(source, window)| {
++                *source == inner.hwnd && window.owner == owner && window.alive.get()
++            })
++    {
++        return;
++    }
++    if let Ok(window) = ExitWindow::new(owner) {
++        drop(
++            platform
++                .popup_exits
++                .prepared
++                .replace(Some((inner.hwnd, window))),
++        );
++    }
++}
++
+ impl Drop for PopupExits {
+     fn drop(&mut self) {
+         self.cancel();
+@@ -113,10 +201,17 @@ pub(crate) fn play(
+         keys: &keys,
+         ..motion
+     };
+-    let hwnd = super::popup_host::create_visual(HWND::default(), owner)
+-        .context("creating a popup exit window")?;
++    let exit_window = platform
++        .popup_exits
++        .prepared
++        .borrow_mut()
++        .take_if(|(source, _)| *source == inner.hwnd);
++    let exit_window = exit_window
++        .and_then(|(_, window)| (window.owner == owner && window.alive.get()).then_some(window))
++        .map_or_else(|| ExitWindow::new(owner), Ok)?;
++    let hwnd = exit_window.hwnd;
+     let proxy = Rc::new(Proxy {
+-        hwnd,
++        window: RefCell::new(Some(exit_window)),
+         owner,
+         source: inner.hwnd,
+         platform: Rc::downgrade(&platform),
+@@ -222,10 +317,13 @@ impl Proxy {
+                     self as *const Self as usize,
+                 );
+             }
+-            let _ = ShowWindow(self.hwnd, SW_HIDE);
++        }
++        let window = self.window.take();
++        if let Some(window) = window.as_ref().filter(|window| window.alive.get()) {
++            let _ = unsafe { ShowWindow(window.hwnd, SW_HIDE) };
+         }
+         drop(self.visuals.take());
+-        unsafe { DestroyWindow(self.hwnd) }.ok();
++        drop(window);
+     }
+ }
+ 
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index fe35c87d..847863bf 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -1527,6 +1527,10 @@ impl PlatformWindow for WindowsWindow {
+         !unsafe { GetActiveWindow() == self.inner.hwnd || GetForegroundWindow() == self.inner.hwnd }
+     }
+ 
++    fn prepare_anchored_popup_exit(&self) {
++        crate::fast::popup_exit::prepare(self);
++    }
++
+     fn play_anchored_popup_exit(
+         &self,
+         motion: gpui::CompositorMotion<'_>,

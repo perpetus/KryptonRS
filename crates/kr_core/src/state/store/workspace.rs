@@ -8,9 +8,11 @@ use crate::{
     },
     model::{
         appearance::{AppearanceFlag, AppearancePrefs},
+        layout::{TabLayout, tab_layout_of},
         settings::SettingsSection,
         space::{ProfileChoice, Space, SpaceProfile},
         space_creation::{PendingSpaceDraft, SpaceCreationState},
+        window::WindowFlag,
         workspace_theme::WorkspaceTheme,
     },
     state::{
@@ -20,6 +22,18 @@ use crate::{
 };
 
 impl Store {
+    /// Uses the inline creation form only in a normal vertical-tab window.
+    #[must_use]
+    pub fn use_sidebar_space_creation(&self, space: Option<SpaceId>) -> bool {
+        let window = &self.window.window;
+        space.is_none()
+            && tab_layout_of(self.window.prefs().flags) == TabLayout::Vertical
+            && !window.client.is_empty()
+            && !window.flags.has(WindowFlag::Quick)
+            && !window.flags.has(WindowFlag::Fullscreen)
+            && !window.flags.has(WindowFlag::TabFullscreen)
+    }
+
     /// Applies the browser's workspace catalog and current workspace.
     #[must_use]
     pub fn set_spaces(&mut self, spaces: Vec<Space>, active: Option<SpaceId>) -> Changes {

@@ -6,8 +6,15 @@
 mod edge_shimmer;
 mod edge_shimmer_raster;
 mod geometry;
+mod launcher_motion;
+mod microphone;
+mod raster_texture;
 mod suggestion_list;
+mod suggestion_motion;
 mod view;
+mod voice_glow;
+mod voice_glow_raster;
+mod voice_glow_timeline;
 
 use std::{cell::Cell, rc::Rc};
 
@@ -18,7 +25,6 @@ use gpui::{
     px, size,
 };
 use kr_core::presentation::address::{CommandBarPlacement, present_command_bar};
-use kr_ui::ActiveTheme as _;
 
 use crate::{
     Browser, DirtySignal, ShellHost, ShellSession, TextInputSurface,
@@ -95,7 +101,7 @@ impl CommandBarHost {
         self.pending_open_serial = None;
         self.pending_request_serial = self.pending_request_serial.wrapping_add(1);
         self.active_geometry = None;
-        self.active_serial = 0;
+        let serial = std::mem::take(&mut self.active_serial);
 
         let Some(popup) = self.popup else {
             self.visible = false;
@@ -105,15 +111,34 @@ impl CommandBarHost {
             return;
         }
         self.visible = false;
+        log::info!(target: "krypton_ui::popup_lifecycle", "command_bar: hide serial {serial}");
         self.popup_programmatic_close.set(true);
+        let presented = self
+            .session
+            .upgrade()
+            .is_some_and(|session| session.read(cx).presented());
         let host = Rc::clone(&self.host);
         let updated = popup.update(cx, |view, window, cx| {
             view.prepare_hidden(window, cx);
             window.hide_anchored_popup();
+            if presented {
+                view.play_launcher_exit(window, cx);
+            }
             host.popup_visibility_changed(window, false);
         });
         if updated.is_err() {
             self.popup = None;
+            self.allow_close.set(true);
+            // An input callback can lease this window until the effect exits.
+            // This handle is retired and cannot be reused by a newer open.
+            cx.defer(move |cx| {
+                drop(popup.update(cx, |view, window, cx| {
+                    view.prepare_hidden(window, cx);
+                    window.hide_anchored_popup();
+                    host.popup_visibility_changed(window, false);
+                    window.remove_window();
+                }));
+            });
         }
     }
 
@@ -161,12 +186,12 @@ impl CommandBarHost {
                     && bar.placement == CommandBarPlacement::Attached
                     && guard.address_anchor().is_none();
                 let scale = guard.window_state().scale_factor;
-                if !bar.open || !bar.text.is_empty() {
+                if !bar.open || bar.tab_search || !bar.text.is_empty() {
                     self.clipboard_link = None;
                 }
                 if bar.open && self.clipboard_serial != Some(bar.open_serial) {
                     self.clipboard_serial = Some(bar.open_serial);
-                    if !bar.address_only && bar.text.is_empty() {
+                    if !bar.address_only && !bar.tab_search && bar.text.is_empty() {
                         self.clipboard_link = self.host.new_clipboard_link().map(Rc::from);
                     }
                 }
@@ -175,7 +200,7 @@ impl CommandBarHost {
                     client,
                     guard.address_anchor(),
                     scale,
-                    cx.theme(),
+                    guard.resolved_theme(cx),
                     self.clipboard_link.is_some(),
                 );
                 Some((
@@ -217,6 +242,7 @@ impl CommandBarHost {
         }
 
         if waiting_for_anchor {
+            self.hide(cx);
             return;
         }
 
@@ -318,16 +344,15 @@ impl CommandBarHost {
         {
             return;
         }
-        self.pending_open_serial = None;
-
         let Some(session_entity) = self.session.upgrade() else {
+            self.pending_open_serial = None;
             return;
         };
 
-        let open_data = {
+        let open_data = (|| {
             let guard = session_entity.read(cx);
             if !guard.presented() {
-                return;
+                return None;
             }
             let store = guard.store();
             let bar = present_command_bar(
@@ -338,20 +363,20 @@ impl CommandBarHost {
                 store.actions(),
             );
             if !bar.open || bar.open_serial != expected_open_serial {
-                return;
+                return None;
             }
             if bar.automatic_focus != expected_auto_focus
                 || bar
                     .automatic_focus
                     .is_some_and(|expected| expected != guard.input_generation())
             {
-                return;
+                return None;
             }
             if !bar.address_only
                 && bar.placement == CommandBarPlacement::Attached
                 && guard.address_anchor().is_none()
             {
-                return;
+                return None;
             }
 
             let client = guard.window_state().client;
@@ -361,15 +386,16 @@ impl CommandBarHost {
                 client,
                 guard.address_anchor(),
                 scale,
-                cx.theme(),
+                guard.resolved_theme(cx),
                 self.clipboard_link.is_some(),
             );
             let parent_offset =
                 guard.parent_offset_in_frame(parent.window_id(), &guard.layout(), client);
             geometry.map(|g| (g, parent_offset))
-        };
+        })();
 
         let Some((geometry, (dx, dy))) = open_data else {
+            self.pending_open_serial = None;
             return;
         };
 
@@ -397,6 +423,7 @@ impl CommandBarHost {
         if let Some(popup) = self.popup {
             self.popup_programmatic_close.set(false);
             let host = Rc::clone(&self.host);
+            let reposition = self.visible && self.active_serial == expected_open_serial;
             let shown = popup.update(cx, |view, window, cx| {
                 view.prepare_show(
                     geometry,
@@ -405,10 +432,17 @@ impl CommandBarHost {
                     window,
                     cx,
                 );
-                window.show_anchored_popup(&popup_options, window_size, true);
-                host.popup_visibility_changed(window, true);
+                window.show_anchored_popup(&popup_options, window_size, !reposition);
+                if !reposition {
+                    host.popup_visibility_changed(window, true);
+                    view.prepare_launcher_exit(window, cx);
+                }
             });
             if shown.is_ok() {
+                self.pending_open_serial = None;
+                if !reposition {
+                    log::info!(target: "krypton_ui::popup_lifecycle", "command_bar: show reused serial {expected_open_serial}");
+                }
                 self.visible = true;
                 self.active_serial = expected_open_serial;
                 self.active_geometry = Some(geometry);
@@ -428,9 +462,9 @@ impl CommandBarHost {
                 window_size,
             ))),
             titlebar: None,
-            focus: true,
-            show: true,
-            kind: WindowKind::AnchoredPopup(popup_options),
+            focus: false,
+            show: false,
+            kind: WindowKind::AnchoredPopup(popup_options.clone()),
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
@@ -449,10 +483,8 @@ impl CommandBarHost {
         let release_allow = Rc::clone(&allow_close);
         let weak_host_release = cx.weak_entity();
 
-        let host_open = Rc::clone(&self.host);
         let clipboard_link = self.clipboard_link.clone();
         let open_task = cx.open_window(options, move |window, cx| {
-            host_open.popup_visibility_changed(window, true);
             let allow_close_should = Rc::clone(&allow_close);
             let session_should_close = session_weak.clone();
             window.on_window_should_close(cx, move |_, cx| {
@@ -463,9 +495,8 @@ impl CommandBarHost {
                 cx.defer(move |cx| {
                     drop(session_ref.update(cx, |session, cx| {
                         session.release_text_input(TextInputSurface::Popup, cx);
-                        if session.store().command_bar().open {
-                            let effects = session.store_mut().dismiss_address();
-                            dispatch_address_effects(session, effects, cx);
+                        if session.store().command_bar().open_serial == expected_open_serial {
+                            session.dismiss_address(cx);
                         }
                     }));
                 });
@@ -486,18 +517,20 @@ impl CommandBarHost {
                     let was_programmatic = release_close.get();
                     let was_allowed = release_allow.get();
                     drop(weak_host_release.update(cx, |host, _| {
-                        host.popup = None;
-                        host.visible = false;
-                        host.active_geometry = None;
+                        if Rc::ptr_eq(&release_close, &host.popup_programmatic_close) {
+                            host.popup = None;
+                            host.visible = false;
+                            host.active_geometry = None;
+                        }
                     }));
                     if !was_programmatic && !was_allowed {
                         let session_ref = session_weak.clone();
                         cx.defer(move |cx| {
                             drop(session_ref.update(cx, |session, cx| {
                                 session.release_text_input(TextInputSurface::Popup, cx);
-                                if session.store().command_bar().open {
-                                    let effects = session.store_mut().dismiss_address();
-                                    dispatch_address_effects(session, effects, cx);
+                                if session.store().command_bar().open_serial == expected_open_serial
+                                {
+                                    session.dismiss_address(cx);
                                 }
                             }));
                         });
@@ -518,7 +551,7 @@ impl CommandBarHost {
                     result,
                     open_request_serial,
                     expected_open_serial,
-                    geometry,
+                    (geometry, popup_options),
                     &close_gate,
                     &allow_gate,
                     cx,
@@ -537,7 +570,7 @@ impl CommandBarHost {
         result: gpui::Result<WindowHandle<CommandBarView>>,
         request_serial: u64,
         expected_open_serial: u32,
-        geometry: CommandBarGeometry,
+        (geometry, placement): (CommandBarGeometry, PopupOptions),
         close_gate: &Rc<Cell<bool>>,
         allow_gate: &Rc<Cell<bool>>,
         cx: &mut Context<Self>,
@@ -551,7 +584,12 @@ impl CommandBarHost {
             return;
         };
 
-        let still_valid = self.pending_request_serial == request_serial && {
+        let current = self.pending_request_serial == request_serial
+            && self.pending_open_serial == Some(expected_open_serial);
+        if current {
+            self.pending_open_serial = None;
+        }
+        let still_valid = current && {
             let guard = session_entity.read(cx);
             guard.presented()
                 && guard.store().command_bar().open
@@ -560,8 +598,33 @@ impl CommandBarHost {
 
         match result {
             Ok(popup) if still_valid => {
+                let host = Rc::clone(&self.host);
+                let shown = popup.update(cx, |view, window, cx| {
+                    view.prepare_show(
+                        geometry,
+                        expected_open_serial,
+                        self.clipboard_link.clone(),
+                        window,
+                        cx,
+                    );
+                    window.show_anchored_popup(
+                        &placement,
+                        size(
+                            px(geometry.window_bounds.width),
+                            px(geometry.window_bounds.height),
+                        ),
+                        true,
+                    );
+                    host.popup_visibility_changed(window, true);
+                    view.prepare_launcher_exit(window, cx);
+                });
+                if shown.is_err() {
+                    session_entity.update(cx, ShellSession::dismiss_address);
+                    return;
+                }
                 self.popup = Some(popup);
                 self.visible = true;
+                log::info!(target: "krypton_ui::popup_lifecycle", "command_bar: show new serial {expected_open_serial}");
                 self.active_serial = expected_open_serial;
                 self.active_geometry = Some(geometry);
                 session_entity.update(cx, |session, cx| {
@@ -577,16 +640,17 @@ impl CommandBarHost {
                     window.remove_window();
                 }));
             }
-            Err(error) => {
+            Err(error) if still_valid => {
                 log::warn!("command_bar: failed to open popup window: {error:#}");
-                let session_ref = session_entity;
                 cx.defer(move |cx| {
-                    session_ref.update(cx, |session, cx| {
-                        let effects = session.store_mut().dismiss_address();
-                        dispatch_address_effects(session, effects, cx);
+                    session_entity.update(cx, |session, cx| {
+                        if session.store().command_bar().open_serial == expected_open_serial {
+                            session.dismiss_address(cx);
+                        }
                     });
                 });
             }
+            Err(_) => {}
         }
     }
 }

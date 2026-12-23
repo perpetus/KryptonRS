@@ -1,29 +1,54 @@
 //! Single tab row (including split-pane rows and folder-indented tabs) in the
 //! vertical sidebar (ported from `tab_list.cpp` and `tab_list_drag.cpp`).
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Corners, IntoElement, MouseButton, MouseDownEvent,
-    ObjectFit, Pixels, Point, RenderImage, RenderOnce, Rgba, Role, ShapedLine, SharedString,
-    Window, canvas, div, img, px,
+    AnyElement, App, Bounds, ClickEvent, Corners, ElementId, FocusHandle, IntoElement, MouseButton,
+    MouseDownEvent, ObjectFit, Pixels, Point, RenderImage, RenderOnce, Rgba, Role, ShapedLine,
+    SharedString, WeakEntity, Window, canvas, div, img, px,
 };
 use kr_core::{
     core::{geometry::Rect, ids::TabId},
-    model::multi_page::split::MAX_SPLIT_MEMBERS,
+    model::{menu::MenuKind, multi_page::split::MAX_SPLIT_MEMBERS},
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, ChromeInk, ContainerMarker, ContainerMarkerOrientation, FadeText, Icon,
-    IconButton, IconRole, IconSurface, IconView,
-    tokens::chrome::{ICON_PACKS, SLEEPING_TAB_OPACITY},
+    ActiveTheme as _, ChromeInk, ContainerMarker, ContainerMarkerOrientation, FadeText, FocusStop,
+    Icon, IconButton, IconRole, IconSurface, IconView,
+    tokens::{
+        chrome::{ICON_PACKS, SLEEPING_TAB_OPACITY},
+        inbox::{ROW_DETAIL_OPACITY, ROW_DETAIL_SIZE},
+        menus::MENU_LINE_HEIGHT,
+        tabs::SPLIT_VIEW,
+    },
 };
 
-use crate::sidebar::tab_drag::{DragSlotKey, DragSlotRecorder, gpui_bounds_to_rect};
+use crate::{
+    ShellSession,
+    chrome::tooltip::{tooltip_dismiss, tooltip_hover, tooltip_leave},
+    header::seamless_motion::SeamlessBandMotion,
+    sidebar::{
+        pinned_reset::{self, ResetHover},
+        tab_audio::TabAudio,
+        tab_drag::{DragSlotKey, DragSlotRecorder, gpui_bounds_to_rect},
+    },
+};
 
 /// Hover group shared by a row and its close button.
 const GROUP: &str = "tab-row";
+const SPLIT_GROUP: &str = "split-tab-row";
+
+#[derive(Default)]
+struct SplitFill {
+    hovered: bool,
+    motion: RefCell<SeamlessBandMotion>,
+}
 
 /// Renders a resolved favicon bitmap or the pack [`IconRole::Globe`] fallback
 /// (`tab_list.cpp:1436, 1868-1872`, `favorites_grid.cpp:365-372`,
@@ -74,8 +99,36 @@ pub(crate) struct SplitPaneView {
     pub(crate) title: SharedString,
     pub(crate) favicon: Option<Arc<RenderImage>>,
     pub(crate) active: bool,
+    pub(crate) container_color: Option<Rgba>,
     pub(crate) on_activate: Option<ClickHandler>,
-    pub(crate) on_hover: Option<HoverHandler>,
+    pub(crate) session: WeakEntity<ShellSession>,
+}
+
+impl SplitPaneView {
+    fn close(&self) -> impl Fn(&mut App) + use<> {
+        let session = self.session.clone();
+        let id = self.id;
+        move |cx| {
+            let session = session.clone();
+            cx.defer(move |cx| {
+                let Some(session) = session.upgrade() else {
+                    return;
+                };
+                let live = session.read(cx);
+                if live.store().multi_page().split_for_tab(id).is_some() {
+                    let browser = Rc::clone(live.browser());
+                    browser.close_tab(id, cx);
+                }
+            });
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HorizontalSplit {
+    width: Pixels,
+    height: Pixels,
+    attached: bool,
 }
 
 /// One tab (or split-group row) in the sidebar's virtualized list.
@@ -88,6 +141,7 @@ pub(crate) struct TabRow {
     slot_index: usize,
     title: SharedString,
     title_line: Option<(ShapedLine, f32, f32)>,
+    detail: Option<SharedString>,
     rename: Option<gpui::Entity<crate::session::rename::RenameEditor>>,
     favicon: Option<Arc<RenderImage>>,
     active: bool,
@@ -102,12 +156,17 @@ pub(crate) struct TabRow {
     position: usize,
     count: usize,
     split_panes: Vec<SplitPaneView>,
+    horizontal_split: Option<HorizontalSplit>,
     recorder: Option<Rc<RefCell<DragSlotRecorder>>>,
     decorative: bool,
+    focus: Option<FocusHandle>,
     on_activate: Option<ClickHandler>,
     on_close: Option<ClickHandler>,
     on_drag_press: Option<DragPressHandler>,
-    on_middle_click: Option<MouseHandler>,
+    on_middle_click: Option<ClickHandler>,
+    audio: Option<TabAudio>,
+    on_mute: Option<ClickHandler>,
+    on_reset: Option<ClickHandler>,
     on_context_menu: Option<MouseHandler>,
     on_hover: Option<HoverHandler>,
 }
@@ -124,6 +183,7 @@ impl TabRow {
             slot_index,
             title,
             title_line,
+            detail: None,
             rename: None,
             favicon: None,
             active: false,
@@ -138,12 +198,17 @@ impl TabRow {
             position: 1,
             count: 1,
             split_panes: Vec::new(),
+            horizontal_split: None,
             recorder: None,
             decorative: false,
+            focus: None,
             on_activate: None,
             on_close: None,
             on_drag_press: None,
             on_middle_click: None,
+            audio: None,
+            on_mute: None,
+            on_reset: None,
             on_context_menu: None,
             on_hover: None,
         }
@@ -156,6 +221,18 @@ impl TabRow {
 
     pub(crate) const fn chrome_ink(mut self, ink: ChromeInk) -> Self {
         self.chrome_ink = Some(ink);
+        self
+    }
+
+    /// Makes this the row of its list that Tab reaches.
+    pub(crate) fn focus(mut self, focus: Option<FocusHandle>) -> Self {
+        self.focus = focus;
+        self
+    }
+
+    /// A quiet second line under the title, on rows tall enough for one.
+    pub(crate) fn detail(mut self, detail: Option<SharedString>) -> Self {
+        self.detail = detail;
         self
     }
 
@@ -215,6 +292,20 @@ impl TabRow {
         self
     }
 
+    pub(crate) const fn horizontal_split(
+        mut self,
+        width: Pixels,
+        height: Pixels,
+        attached: bool,
+    ) -> Self {
+        self.horizontal_split = Some(HorizontalSplit {
+            width,
+            height,
+            attached,
+        });
+        self
+    }
+
     /// Preserves artwork and text without retaining a model lease, editor, or input.
     pub(super) fn frozen_copy(&self) -> Self {
         Self {
@@ -228,8 +319,9 @@ impl TabRow {
                     title: pane.title.clone(),
                     favicon: pane.favicon.clone(),
                     active: pane.active,
+                    container_color: pane.container_color,
                     on_activate: None,
-                    on_hover: None,
+                    session: pane.session.clone(),
                 })
                 .collect(),
             ..Self::new(
@@ -239,6 +331,7 @@ impl TabRow {
                 self.title_line.clone(),
             )
             .favicon(self.favicon.clone())
+            .detail(self.detail.clone())
             .active(self.active)
             .sleeping(self.sleeping)
             .crashed(self.crashed)
@@ -279,11 +372,32 @@ impl TabRow {
         self
     }
 
+    /// Runs when the middle button is pressed and released on the row.
     pub(crate) fn on_middle_click(
         mut self,
-        handler: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_middle_click = Some(Box::new(handler));
+        self
+    }
+
+    /// Shows a mute button while the tab has sound.
+    pub(crate) fn audio(
+        mut self,
+        audio: Option<TabAudio>,
+        on_mute: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.audio = audio;
+        self.on_mute = Some(Box::new(on_mute));
+        self
+    }
+
+    /// Turns the icon into a way back to the pinned page.
+    pub(crate) fn on_reset(
+        mut self,
+        handler: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+    ) -> Self {
+        self.on_reset = handler.map(|handler| Box::new(handler) as ClickHandler);
         self
     }
 
@@ -304,13 +418,49 @@ impl TabRow {
     }
 }
 
+/// Passes on only the middle button's clicks.
+pub(crate) fn middle_only(
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    move |event, window, cx| {
+        if event.is_middle_click() {
+            handler(event, window, cx);
+        }
+    }
+}
+
 impl RenderOnce for TabRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let retained = (!self.split_panes.is_empty() && !self.decorative).then(|| {
+            window.use_keyed_state(("split-row-fill", self.id.get()), cx, |_, _| {
+                SplitFill::default()
+            })
+        });
+        let pane_focus: [Option<FocusHandle>; MAX_SPLIT_MEMBERS] = std::array::from_fn(|index| {
+            let pane = self.split_panes.get(index).filter(|_| !self.decorative)?;
+            let focus = window.use_keyed_state(("split-pane-focus", pane.id.get()), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            });
+            Some(focus.read(cx).clone())
+        });
+        let reset = self
+            .on_reset
+            .filter(|_| !self.icon_only && !self.decorative && self.split_panes.is_empty())
+            .map(|handler| {
+                let hover =
+                    window.use_keyed_state(("tab-reset-hover", self.id.get()), cx, |_, _| {
+                        ResetHover::default()
+                    });
+                let progress = ResetHover::progress(&hover, window, cx);
+                (handler, hover, progress)
+            });
         let theme = cx.theme();
         let hover = theme.palette.tab_hover;
         let raw_id = self.id.get();
         let interactive = !self.decorative;
-        let row_height = if self.narrow_rail && self.icon_only {
+        let row_height = if let Some(horizontal) = self.horizontal_split {
+            horizontal.height
+        } else if self.narrow_rail && self.icon_only {
             px(kr_core::metrics::sidebar::NARROW_RAIL_TILE)
         } else {
             theme.resolve_row_height(theme.spacing.tab_height)
@@ -339,7 +489,8 @@ impl RenderOnce for TabRow {
         });
 
         let row_bounds_cell: Rc<RefCell<Option<Bounds<Pixels>>>> = Rc::new(RefCell::new(None));
-        let logical_row_bounds = Rc::new(std::cell::Cell::new(None));
+        let logical_row_bounds = Rc::new(Cell::new(None));
+        let horizontal = self.horizontal_split.is_some();
         let logical_row_probe = Rc::clone(&logical_row_bounds);
         let pane_bounds_cell: PaneBoundsCell = Rc::new(RefCell::new([None; MAX_SPLIT_MEMBERS]));
         let slot_index = self.slot_index;
@@ -354,7 +505,7 @@ impl RenderOnce for TabRow {
                 if let Some(rec) = &recorder_for_paint {
                     let panes = *pane_bounds_paint.borrow();
                     rec.borrow_mut()
-                        .record_slot(slot_index, slot_key, bounds, false, panes);
+                        .record_slot(slot_index, slot_key, bounds, horizontal, panes);
                 }
             },
             |_, (), _, _| {},
@@ -364,9 +515,37 @@ impl RenderOnce for TabRow {
 
         let on_drag_press_shared = self.on_drag_press.map(Rc::new);
 
-        let row = if !self.split_panes.is_empty() && !self.icon_only {
+        let row = if !self.split_panes.is_empty() {
             // Multi-page split row: each pane has its own click/drag surface and
             // paint-time bounds for per-pane split drops (`tab_list_drag.cpp:165-176, 527-536`).
+            let pane_count = self.split_panes.len().min(MAX_SPLIT_MEMBERS);
+            let split_padding = if self.icon_only {
+                px(0.0)
+            } else {
+                SPLIT_VIEW.row_padding
+            };
+            let split_indent = if self.icon_only {
+                px(0.0)
+            } else {
+                (px(self.depth_inset) - theme.spacing.tab_padding).max(px(0.0))
+            };
+            let member_padding = if self.icon_only {
+                px(0.0)
+            } else {
+                SPLIT_VIEW.member_padding + SPLIT_VIEW.member_content_padding
+            };
+            let row_width = self.horizontal_split.map_or_else(
+                || window.viewport_size().width - 2.0 * theme.spacing.sidebar_padding,
+                |strip| strip.width,
+            );
+            let count = f32::from(u8::try_from(pane_count).unwrap_or(1));
+            let pane_width = (row_width - 2.0 * split_padding - split_indent) / count;
+            let close_visible = !self.icon_only && pane_width >= SPLIT_VIEW.member_close_min_width;
+            let separator = if theme.appearance == kr_ui::Appearance::Dark {
+                SPLIT_VIEW.member_separator_dark
+            } else {
+                SPLIT_VIEW.member_separator_light
+            };
             let pane_elements: Vec<_> = self
                 .split_panes
                 .into_iter()
@@ -391,7 +570,7 @@ impl RenderOnce for TabRow {
                                 && let Some(row_b) = row_bounds_for_pane.get()
                             {
                                 rec.borrow_mut()
-                                    .record_slot(slot_index, slot_key, row_b, false, *panes);
+                                    .record_slot(slot_index, slot_key, row_b, horizontal, *panes);
                             }
                         },
                         |_, (), _, _| {},
@@ -401,35 +580,115 @@ impl RenderOnce for TabRow {
 
                     let pane_drag = on_drag_press_shared.clone();
                     let pane_cell_down = Rc::clone(&pane_cell);
-                    let pane_cell_hover = Rc::clone(&pane_cell);
-                    let pane_bg = if pane.active {
-                        theme.palette.tab_active
-                    } else {
-                        Rgba {
-                            r: 0.0,
-                            g: 0.0,
-                            b: 0.0,
-                            a: 0.0,
-                        }
-                    };
+                    let pane_session = pane.session.clone();
+                    let tooltip_session = pane.session.clone();
+                    let tooltip_owner = ElementId::from(("split-pane", pane_id.get()));
+                    let tooltip = pane.title.clone();
+                    let close = Rc::new(pane.close());
+                    let middle = Rc::new(Cell::new(false));
+                    let middle_up = Rc::clone(&middle);
+                    let middle_exit = Rc::clone(&middle);
+                    let middle_outside = Rc::clone(&middle);
+                    let middle_capture = Rc::clone(&middle);
+                    let close_from_middle = Rc::clone(&close);
+                    let close_size = theme.spacing.close_button_size.min(row_height);
+                    let focus = pane_focus.get(pane_idx).and_then(Option::as_ref);
+                    let focus_visible = focus.is_some_and(|focus| focus.is_focused(window));
+                    let previous = pane_idx
+                        .checked_sub(1)
+                        .and_then(|index| pane_focus.get(index))
+                        .and_then(Clone::clone);
+                    let next = pane_focus.get(pane_idx + 1).and_then(Clone::clone);
                     div()
                         .id(("split-pane", pane_id.get()))
                         .when(interactive, |el| {
                             el.role(Role::Tab)
                                 .aria_label(pane.title.clone())
                                 .aria_selected(pane.active)
+                                .aria_description(t!(
+                                    "split-pane-position",
+                                    position = pane_idx + 1,
+                                    total = pane_count
+                                ))
+                                .aria_position_in_set(pane_idx + 1)
+                                .aria_size_of_set(pane_count)
                         })
                         .relative()
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .px(px(6.0))
+                        .px(member_padding)
                         .rounded(radius)
-                        .bg(pane_bg)
-                        .when(interactive, |el| el.hover(move |s| s.bg(hover)))
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(theme.spacing.tab_icon_gap)
+                        .when(self.icon_only, Styled::justify_center)
+                        .when_some(focus, |el, focus| {
+                            el.track_focus(focus)
+                                // Pointer activation leaves keyboard focus with the page.
+                                .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                                .on_key_down(move |event, window, cx| {
+                                    let target = match event.keystroke.key.as_str() {
+                                        "left" => previous.as_ref(),
+                                        "right" => next.as_ref(),
+                                        _ => None,
+                                    };
+                                    if let Some(target) = target {
+                                        target.focus(window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                })
+                        })
+                        .when(interactive, |el| {
+                            el.on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                                cx.stop_propagation();
+                                drop(pane_session.update(cx, |s, cx| {
+                                    let anchor =
+                                        s.surface_point_to_frame(!horizontal, event.position);
+                                    let _menu = s.request_menu(
+                                        MenuKind::Tab,
+                                        pane_id.get(),
+                                        anchor,
+                                        event.modifiers.shift,
+                                        cx,
+                                    );
+                                }));
+                            })
+                            .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
+                                middle.set(true);
+                                cx.stop_propagation();
+                            })
+                            .on_mouse_up(MouseButton::Middle, move |_, _, cx| {
+                                if middle_up.replace(false) {
+                                    close_from_middle(cx);
+                                    cx.stop_propagation();
+                                }
+                            })
+                            .on_mouse_up_out(MouseButton::Middle, move |_, _, _| {
+                                middle_outside.set(false);
+                            })
+                            .on_mouse_move(move |event, _, _| {
+                                if event.pressed_button != Some(MouseButton::Middle) {
+                                    middle_capture.set(false);
+                                }
+                            })
+                            .on_any_mouse_down(|_, _, cx| tooltip_dismiss(cx))
+                            .on_hover(move |hovered, window, cx| {
+                                if !hovered {
+                                    middle_exit.set(false);
+                                    tooltip_leave(&tooltip_owner, cx);
+                                } else if let Some(session) = tooltip_session.upgrade() {
+                                    let host = Rc::clone(session.read(cx).host());
+                                    tooltip_hover(
+                                        tooltip_owner.clone(),
+                                        tooltip.clone(),
+                                        host,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            })
+                        })
                         .when_some(pane_drag, |el, handler| {
                             el.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                                 let (origin, w, h) = pane_cell_down.borrow().map_or(
@@ -446,34 +705,119 @@ impl RenderOnce for TabRow {
                             })
                         })
                         .when_some(pane.on_activate, |el, handler| el.on_click(handler))
-                        .when_some(pane.on_hover, move |el, handler| {
-                            el.on_hover(move |hovered, window, cx| {
-                                let bounds = *pane_cell_hover.borrow();
-                                handler(*hovered, bounds, window, cx);
-                            })
-                        })
                         .when(interactive, |el| el.child(pane_probe))
+                        .when_some(pane.container_color, |el, color| {
+                            el.child(
+                                ContainerMarker::new(color, Corners::all(radius)).orientation(
+                                    if horizontal {
+                                        ContainerMarkerOrientation::Horizontal
+                                    } else {
+                                        ContainerMarkerOrientation::Vertical
+                                    },
+                                ),
+                            )
+                        })
                         .child(render_site_icon(
                             pane.favicon,
                             icon_color,
                             IconSurface::Chrome,
                             theme.spacing.icon_size,
                         ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_color(text_color)
-                                .text_size(theme.scale_font(theme.typography.size_small))
-                                .child(pane.title),
-                        )
+                        .when(!self.icon_only, |el| {
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(text_color)
+                                    .font_family(theme.typography.family.clone())
+                                    .text_size(theme.scale_font(theme.typography.size))
+                                    .child(pane.title),
+                            )
+                        })
+                        .when(interactive && close_visible, |el| {
+                            el.group_hover(SPLIT_GROUP, |style| {
+                                style.pr(member_padding + close_size)
+                            })
+                            .child(
+                                div()
+                                    .id(("split-close-target", pane_id.get()))
+                                    .invisible()
+                                    .group_hover(SPLIT_GROUP, Styled::visible)
+                                    .absolute()
+                                    .right(member_padding)
+                                    .top((row_height - close_size) / 2.0)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        IconButton::new(
+                                            ("close-split-pane", pane_id.get()),
+                                            Icon::Close,
+                                            t!("sidebar-close-tab"),
+                                        )
+                                        .size(close_size)
+                                        .icon_size(ICON_PACKS.tab_close_size)
+                                        .color(icon_color)
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                close(cx);
+                                            },
+                                        ),
+                                    ),
+                            )
+                        })
+                        .when(!self.active && pane_idx + 1 < pane_count, |pane| {
+                            pane.child(
+                                div()
+                                    .absolute()
+                                    .right(-SPLIT_VIEW.member_separator_width / 2.0)
+                                    .top((row_height - SPLIT_VIEW.member_separator_height) / 2.0)
+                                    .w(SPLIT_VIEW.member_separator_width)
+                                    .h(SPLIT_VIEW.member_separator_height)
+                                    .bg(separator),
+                            )
+                        })
+                        .when(focus_visible, |pane| {
+                            pane.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(radius)
+                                    .border_1()
+                                    .border_color(theme.palette.text),
+                            )
+                        })
                 })
                 .collect();
 
+            let attached = self.horizontal_split.is_some_and(|strip| strip.attached);
+            let base = if self.active && !attached {
+                theme.palette.tab_active
+            } else {
+                Rgba::default()
+            };
+            let fill = retained.as_ref().map_or(base, |value| {
+                let fill = value.read(cx);
+                let target = if fill.hovered && !self.active {
+                    hover
+                } else {
+                    base
+                };
+                let duration = if theme.animations_enabled(cx) && !attached {
+                    theme.duration(theme.motion.fast_ms)
+                } else {
+                    std::time::Duration::ZERO
+                };
+                fill.motion
+                    .borrow_mut()
+                    .sample(Some(target), duration, window)
+                    .unwrap_or(target)
+            });
             div()
                 .id(("tab", raw_id))
+                .group(SPLIT_GROUP)
                 .when(interactive, |el| {
                     el.role(Role::Tab)
                         .aria_label(self.title)
@@ -486,17 +830,27 @@ impl RenderOnce for TabRow {
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(2.0))
+                .pl(split_padding + split_indent)
+                .pr(split_padding)
                 .rounded(radius)
-                .when(self.active, |el| el.bg(theme.palette.pill))
+                .bg(fill)
+                .when_some(retained, |row, fill| {
+                    row.on_hover(move |hovered, _, cx| {
+                        fill.update(cx, |state, cx| {
+                            if state.hovered != *hovered {
+                                state.hovered = *hovered;
+                                cx.notify();
+                            }
+                        });
+                    })
+                })
                 .when_some(self.on_middle_click, |el, handler| {
-                    el.on_mouse_down(MouseButton::Middle, handler)
+                    el.on_aux_click(middle_only(handler))
                 })
                 .when_some(self.on_context_menu, |el, handler| {
                     el.on_mouse_down(MouseButton::Right, handler)
                 })
                 .when(interactive, |el| el.child(bounds_probe))
-                .children(container_marker)
                 .children(pane_elements)
         } else if self.icon_only {
             let favicon = render_site_icon(
@@ -546,7 +900,7 @@ impl RenderOnce for TabRow {
                     })
                 })
                 .when_some(self.on_middle_click, |el, handler| {
-                    el.on_mouse_down(MouseButton::Middle, handler)
+                    el.on_aux_click(middle_only(handler))
                 })
                 .when_some(self.on_context_menu, |el, handler| {
                     el.on_mouse_down(MouseButton::Right, handler)
@@ -585,6 +939,7 @@ impl RenderOnce for TabRow {
                     .icon_size(ICON_PACKS.tab_close_size)
                     .color(icon_color)
                     .when(!self.active, |button| button.revealed_by(GROUP))
+                    .when(self.active, IconButton::tab_stop)
                     .when_some(self.on_close, |button, handler| {
                         // A close must not also activate or start dragging the tab underneath.
                         button.on_click(move |event, window, cx| {
@@ -608,6 +963,24 @@ impl RenderOnce for TabRow {
                             .color(icon_color),
                     )
                 });
+            let hint_progress = reset.as_ref().map_or(0.0, |(_, _, progress)| *progress);
+            let has_reset = reset.is_some();
+            let title_size = theme.scale_font(theme.typography.size);
+            let detail_size = theme.scale_font(ROW_DETAIL_SIZE);
+            let title_height = (title_size * MENU_LINE_HEIGHT).round();
+            let detail_height = (detail_size * MENU_LINE_HEIGHT).round();
+            let detail = self.detail.filter(|_| {
+                self.rename.is_none() && !has_reset && title_height + detail_height <= row_height
+            });
+            let title_height = if detail.is_some() {
+                title_height
+            } else {
+                row_height
+            };
+            let name = detail.as_ref().map_or_else(
+                || self.title.clone(),
+                |detail| SharedString::from(format!("{}, {detail}", self.title)),
+            );
             let drag_cell = Rc::clone(&row_bounds_cell);
             let hover_cell = Rc::clone(&row_bounds_cell);
             let drag_handler = on_drag_press_shared;
@@ -616,12 +989,28 @@ impl RenderOnce for TabRow {
             } else {
                 theme.spacing.tab_padding
             };
+            let reset_button = reset.map(|(handler, hover, _)| {
+                pinned_reset::button(
+                    self.id,
+                    leading_pad,
+                    row_height,
+                    icon_color,
+                    hover,
+                    handler,
+                    cx,
+                )
+            });
+            let audio = self
+                .audio
+                .zip(self.on_mute)
+                .filter(|_| interactive)
+                .map(|(audio, on_mute)| audio.row_button(self.id, icon_color, on_mute, cx));
 
             div()
                 .id(("tab", raw_id))
                 .when(interactive, |el| {
                     el.role(Role::Tab)
-                        .aria_label(self.title)
+                        .aria_label(name)
                         .aria_selected(self.active)
                         .aria_position_in_set(self.position)
                         .aria_size_of_set(self.count)
@@ -658,7 +1047,7 @@ impl RenderOnce for TabRow {
                     })
                 })
                 .when_some(self.on_middle_click, |el, handler| {
-                    el.on_mouse_down(MouseButton::Middle, handler)
+                    el.on_aux_click(middle_only(handler))
                 })
                 .when_some(self.on_context_menu, |el, handler| {
                     el.on_mouse_down(MouseButton::Right, handler)
@@ -666,43 +1055,74 @@ impl RenderOnce for TabRow {
                 .when_some(self.on_activate, |el, handler| el.on_click(handler))
                 .when(interactive, |el| el.child(bounds_probe))
                 .children(container_marker)
+                .children(reset_button)
                 .child(
                     div()
                         .flex_none()
                         .w(theme.spacing.icon_size + theme.spacing.tab_icon_gap)
+                        .when(has_reset, |icon| icon.mr(pinned_reset::TRAILING))
                         .opacity(content_opacity)
                         .child(favicon),
                 )
+                .children(audio)
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .when_some(self.rename.clone(), ParentElement::child)
                         .when(self.rename.is_none(), |title| {
-                            title.children(self.title_line.map(
-                                |(line, three_chars, four_chars)| {
-                                    FadeText::new(
-                                        line,
-                                        text_color,
-                                        theme.scale_font(theme.typography.size),
-                                        row_height,
-                                        three_chars,
-                                        four_chars,
-                                    )
-                                    .opacity(content_opacity)
-                                },
-                            ))
-                        }),
+                            title
+                                .children(self.title_line.map(|(line, three_chars, four_chars)| {
+                                    div()
+                                        .relative()
+                                        .top(pinned_reset::title_offset(hint_progress))
+                                        .child(
+                                            FadeText::new(
+                                                line,
+                                                text_color,
+                                                title_size,
+                                                title_height,
+                                                three_chars,
+                                                four_chars,
+                                            )
+                                            .opacity(content_opacity),
+                                        )
+                                }))
+                                .children(pinned_reset::hint(hint_progress))
+                        })
+                        .children(detail.map(|detail| {
+                            div()
+                                .h(detail_height)
+                                .truncate()
+                                .text_size(detail_size)
+                                .line_height(detail_height)
+                                .opacity(ROW_DETAIL_OPACITY * content_opacity)
+                                .child(detail)
+                        })),
                 )
                 .children(status_icon)
                 .child(close_wrap)
         };
+        // The list clips, so the rectangle stays inside the row.
+        let row = match self.focus {
+            Some(focus) => FocusStop::new(row, radius)
+                .inset()
+                .handle(focus)
+                .into_any_element(),
+            None => row.into_any_element(),
+        };
 
+        let gap = if horizontal {
+            px(0.0)
+        } else {
+            theme.spacing.tab_gap
+        };
         div()
             .id((if interactive { "tab-slot" } else { "tab-exit" }, raw_id))
-            .h(row_height + theme.spacing.tab_gap)
-            .pb(theme.spacing.tab_gap)
+            .h(row_height + gap)
+            .pb(gap)
             .child(row)
     }
 }

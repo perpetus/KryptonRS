@@ -581,11 +581,16 @@ fn measure_browser_menu(
             | MenuItemType::More => {
                 body_h += row_h;
                 let label_w = measure_text_width(&item.label, &font, font_size, window);
-                let accel_w = if item.accelerator.is_empty() {
+                let accel_w = if item.trailing_text().is_empty() {
                     0.0
                 } else {
                     f32::from(CONTEXT_MENU.shortcut_leading_gap)
-                        + measure_text_width(&item.accelerator, &shortcut_font, font_size, window)
+                        + measure_text_width(
+                            item.trailing_text(),
+                            &shortcut_font,
+                            font_size,
+                            window,
+                        )
                         + f32::from(CONTEXT_MENU.shortcut_trailing_gap)
                 };
                 max_row_w = max_row_w.max(row_inline_pad + icon_w + label_w + accel_w + trailing_w);
@@ -803,12 +808,12 @@ fn measure_panel_menu(
                 | MenuItemType::Submenu
                 | MenuItemType::More => {
                     let label_w = measure_text_width(&item.label, &font, small_size, window);
-                    let accel_w = if item.accelerator.is_empty() {
+                    let accel_w = if item.trailing_text().is_empty() {
                         0.0
                     } else {
                         icon_gap
                             + measure_text_width(
-                                &item.accelerator,
+                                item.trailing_text(),
                                 &shortcut_font,
                                 shortcut_size,
                                 window,
@@ -1059,12 +1064,12 @@ fn measure_panel_menu(
                 } else {
                     border_slot
                 };
-                let accel_w = if item.accelerator.is_empty() {
+                let accel_w = if item.trailing_text().is_empty() {
                     0.0
                 } else {
                     col_gap
                         + measure_text_width(
-                            &item.accelerator,
+                            item.trailing_text(),
                             &shortcut_font,
                             shortcut_size,
                             window,

@@ -11,9 +11,14 @@ use crate::{
 const RECENT_TAB_LIMIT: usize = 64;
 
 impl Store {
-    /// Inserts a tab at its browser index, then closes Library.
+    /// Inserts a tab at its browser index, then closes Library unless the tab
+    /// answers a background open from History.
     pub fn insert_tab(&mut self, index: usize, tab: Tab) -> Result<Changes> {
         self.tabs.insert(index, tab, &self.folders)?;
+        if let Some(remaining) = self.library.background_opens.checked_sub(1) {
+            self.library.background_opens = remaining;
+            return Ok(Dirty::Tabs.into());
+        }
         Ok(self.close_library() | Dirty::Tabs.into())
     }
 
@@ -57,6 +62,7 @@ impl Store {
         .remove(id)?;
         self.recent_tabs.retain(|tab| *tab != id);
         self.containers.forget_tab(id);
+        self.inbox.forget_tab(id);
         Ok(Changes::from(Dirty::Tabs)
             | self.dismiss_switcher()
             | change(
@@ -83,7 +89,7 @@ impl Store {
         let cancel_request = self
             .command_bar
             .open
-            .then(|| self.command_bar.request_id())
+            .then(|| self.command_bar.browser_request_id())
             .flatten();
         let was_open = self.command_bar.open;
         let selection_changed = self.navigation.set_active_tab(&mut self.tabs, id)?;

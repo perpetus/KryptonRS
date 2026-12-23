@@ -179,6 +179,7 @@ pub fn onboarding_artwork(id: &str) -> Option<&'static OnboardingArtwork> {
 /// - `icons/<manifest relative path>` (e.g. `icons/onboarding/...`, `icons/browsers/...`)
 /// - `browser-icons/<name>.png`
 /// - `textures/grain-bg.png`
+/// - `textures/theme-dial-grain.png`
 #[derive(Clone, Copy, Debug, Default)]
 pub struct KrAssets;
 
@@ -186,6 +187,16 @@ impl AssetSource for KrAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == "textures/grain-bg.png" {
             return Ok(Some(Cow::Borrowed(GRAIN_TEXTURE_PNG)));
+        }
+        if path == "textures/theme-dial-grain.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../../assets/textures/theme-dial-grain.png"
+            ))));
+        }
+        if path == "textures/boost-palette.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../../assets/textures/boost-palette.png"
+            ))));
         }
         if let Some(rest) = path.strip_prefix("browser-icons/")
             && let Some(stem) = rest.strip_suffix(".png")

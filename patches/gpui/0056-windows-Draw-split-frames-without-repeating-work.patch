@@ -1,0 +1,234 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:05:00 +0530
+Subject: [PATCH 56/59] windows: Draw split frames without repeating work
+
+A window split across composition surfaces drew each of them from scratch.
+The first surface without blur released the blur textures, so the next one
+created them again on every frame. Each surface's scene was rebuilt in new
+memory, and an empty surface was cleared and presented like any other.
+Keep the textures for the whole frame, reuse one scene, and skip a surface
+that is empty and already shows nothing.
+---
+ crates/gpui/src/fast/composition.rs           | 10 ++-
+ .../src/directx_renderer.rs                   |  1 +
+ crates/gpui_renderer_d3d11/src/fast/blur.rs   | 17 ++++-
+ .../src/fast/composition.rs                   | 72 +++++++++++++++++--
+ 4 files changed, 91 insertions(+), 9 deletions(-)
+
+diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
+index e6984a71..faaf596d 100644
+--- a/crates/gpui/src/fast/composition.rs
++++ b/crates/gpui/src/fast/composition.rs
+@@ -408,11 +408,19 @@ impl<'a> ComposedScene<'a> {
+     /// its own, ready to draw onto the layer's surface.
+     pub fn layer_scene(&self, layer: &ComposedSceneLayer) -> Result<Scene> {
+         let mut scene = Scene::default();
++        self.replay_layer(layer, &mut scene)?;
++        Ok(scene)
++    }
++
++    /// Replaces `scene` with the finished scene of `layer`, as
++    /// [`Self::layer_scene`] returns it, keeping the memory `scene` holds.
++    pub fn replay_layer(&self, layer: &ComposedSceneLayer, scene: &mut Scene) -> Result<()> {
++        scene.clear();
+         for range in &layer.ranges {
+             scene.replay_balanced(range.clone(), self.scene)?;
+         }
+         scene.finish();
+-        Ok(scene)
++        Ok(())
+     }
+ }
+ 
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index aaa4aab3..9b6a3f23 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -424,6 +424,7 @@ impl D3D11Renderer {
+             .swap_chain
+             .as_ref()
+             .context("offscreen renderers have no swap chain to present")?;
++        self.fast_composition.blank_base = None; // fast: composition::draw_surfaces sets it again
+         let result = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
+         if result.is_ok() {
+             self.swap_chain_presents = self.swap_chain_presents.wrapping_add(1);
+diff --git a/crates/gpui_renderer_d3d11/src/fast/blur.rs b/crates/gpui_renderer_d3d11/src/fast/blur.rs
+index 18a516ba..19f1ef64 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/blur.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/blur.rs
+@@ -53,15 +53,30 @@ pub(crate) struct Blur {
+     scratch: Option<Scratch>,
+     busy: bool,
+     failed: bool,
++    /// A frame split across composition surfaces is being drawn.
++    composed: bool,
+ }
+ 
+ impl Blur {
++    /// Releases the scratch textures once a frame has no blur.
+     pub(crate) fn begin_frame(&mut self, scene: &Scene) {
+-        if self.scratch.is_some() && !has_blur(scene) {
++        if self.scratch.is_some() && !self.composed && !has_blur(scene) {
+             self.scratch = None;
+         }
+     }
+ 
++    /// Starts a frame whose surfaces are drawn one by one. A surface without
++    /// blur then keeps the scratch textures for the one that has it.
++    pub(crate) fn begin_composed_frame(&mut self, whole: &Scene) {
++        self.composed = false;
++        self.begin_frame(whole);
++        self.composed = true;
++    }
++
++    pub(crate) fn end_composed_frame(&mut self) {
++        self.composed = false;
++    }
++
+     fn resources(&mut self, device: &ID3D11Device, region: Region) -> Result<(Pipeline, Scratch)> {
+         if self.device.as_ref() != Some(device) {
+             *self = Self {
+diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+index cf08ffc9..32c5bf19 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+@@ -26,7 +26,7 @@ use std::{
+ use anyhow::{Context as _, Result};
+ use gpui::{
+     Bounds, ComposedScene, CompositionSurfaceId, DevicePixels, PlatformCompositionSurface,
+-    PlatformCompositionSurfaceContent, PlatformSurfaceAttachment, Point,
++    PlatformCompositionSurfaceContent, PlatformSurfaceAttachment, Point, Scene,
+     WindowBackgroundAppearance,
+ };
+ use gpui_util::ResultExt;
+@@ -75,9 +75,16 @@ pub struct DirectXComposition {
+     native_surfaces: Vec<Weak<RefCell<PortalState>>>,
+     /// The visuals on the current DirectComposition device.
+     tree: Option<VisualTree>,
++    /// The color the window's own swap chain was last presented with, while it
++    /// shows nothing else.
++    pub(crate) blank_base: Option<[f32; 4]>,
++    /// The last replayed surface's scene, kept for its memory.
++    replayed: Scene,
+ }
+ 
+ struct OverlayResources {
++    /// Whether the swap chain last presented an empty surface.
++    blank: bool,
+     swap_chain: IDXGISwapChain1,
+     render_target: Option<ID3D11Texture2D>,
+     render_target_view: Option<ID3D11RenderTargetView>,
+@@ -230,6 +237,7 @@ pub(crate) fn release(renderer: &mut DirectXRenderer) {
+     let state = &mut renderer.fast_composition;
+     state.overlays.clear();
+     state.tree = None;
++    state.blank_base = None;
+ }
+ 
+ /// Forwarded to by `DirectXRenderer::handle_device_lost_impl` once it has
+@@ -312,6 +320,7 @@ pub(crate) fn recreate(renderer: &mut DirectXRenderer) -> Result<()> {
+ /// Forwarded to by `DirectXRenderer::resize` once the window's swap chain
+ /// has its new size: resizes the other GPUI surfaces' swap chains.
+ pub(crate) fn resize(renderer: &mut DirectXRenderer) -> Result<()> {
++    renderer.fast_composition.blank_base = None;
+     let devices = renderer.devices.as_ref().context("devices missing")?;
+     for resources in renderer.fast_composition.overlays.values_mut() {
+         resources.resize(devices, renderer.width, renderer.height)?;
+@@ -345,18 +354,59 @@ fn draw(
+         return Ok(());
+     }
+ 
++    renderer.fast_frame.blur.begin_composed_frame(scene.scene());
++    let mut replayed = std::mem::take(&mut renderer.fast_composition.replayed);
++    let drawn = draw_surfaces(
++        renderer,
++        &scene,
++        base_surface,
++        clear_color(background_appearance),
++        &mut replayed,
++    );
++    renderer.fast_composition.replayed = replayed;
++    renderer.fast_frame.blur.end_composed_frame();
++    drawn
++}
++
++/// Draws and presents every surface, except one that is empty and whose swap
++/// chain already shows it empty.
++fn draw_surfaces(
++    renderer: &mut DirectXRenderer,
++    scene: &ComposedScene<'_>,
++    base_surface: CompositionSurfaceId,
++    base_color: [f32; 4],
++    replayed: &mut Scene,
++) -> Result<()> {
+     let whole_scene = whole_scene_layer(scene.scene(), scene.layers());
++    let shown_blank = renderer.fast_composition.blank_base;
++    let mut base_blank = None;
++    let mut present_base = true;
++    let mut skipped = Vec::new();
+     for (layer_index, layer) in scene.layers().iter().enumerate() {
+-        let replayed_scene;
+         let surface_scene = match whole_scene {
+             Some((target_index, whole_scene)) if target_index == layer_index => whole_scene,
+             _ => {
+-                replayed_scene = scene.layer_scene(layer)?;
+-                &replayed_scene
++                scene.replay_layer(layer, replayed)?;
++                &*replayed
+             }
+         };
++        let blank = surface_scene.len() == 0;
+         if layer.surface == base_surface {
+-            renderer.render(surface_scene, clear_color(background_appearance))?;
++            base_blank = blank.then_some(base_color);
++            if blank && shown_blank == base_blank {
++                present_base = false;
++            } else {
++                renderer.render(surface_scene, base_color)?;
++            }
++            continue;
++        }
++        let overlay = renderer
++            .fast_composition
++            .overlays
++            .get_mut(&layer.surface)
++            .context("GPUI composition resources missing")?;
++        if std::mem::replace(&mut overlay.blank, blank) && blank {
++            skipped.push(layer.surface);
+             continue;
+         }
+         // `render` draws into the window's render target view, which paths
+@@ -371,8 +421,14 @@ fn draw(
+         drawn?;
+     }
+ 
+-    renderer.present().context("presenting base swap chain")?;
+-    for resources in renderer.fast_composition.overlays.values() {
++    if present_base {
++        renderer.present().context("presenting base swap chain")?;
++        renderer.fast_composition.blank_base = base_blank;
++    }
++    for (surface, resources) in &renderer.fast_composition.overlays {
++        if skipped.contains(surface) {
++            continue;
++        }
+         unsafe { resources.swap_chain.Present(0, DXGI_PRESENT(0)) }
+             .ok()
+             .context("presenting GPUI composition swap chain")?;
+@@ -788,6 +844,7 @@ impl OverlayResources {
+         let (render_target, render_target_view) =
+             create_render_target_and_its_view(Some(&swap_chain), &devices.device, width, height)?;
+         Ok(Self {
++            blank: false,
+             swap_chain,
+             render_target: Some(render_target),
+             render_target_view,
+@@ -795,6 +852,7 @@ impl OverlayResources {
+     }
+ 
+     fn resize(&mut self, devices: &DirectXRendererDevices, width: u32, height: u32) -> Result<()> {
++        self.blank = false;
+         self.render_target.take();
+         self.render_target_view.take();
+         unsafe {

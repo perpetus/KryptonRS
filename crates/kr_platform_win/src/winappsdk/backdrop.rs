@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Rgba, Window};
-use kr_ui::{ActiveTheme as _, Appearance};
+use kr_ui::Appearance;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
@@ -340,6 +340,30 @@ pub(crate) struct BackdropSurfaceHandle {
 }
 
 impl BackdropSurfaceHandle {
+    pub(super) fn attach_exit(
+        &self,
+        raw_hwnd: isize,
+    ) -> windows::core::Result<Option<Box<dyn gpui::PopupExitBackdrop>>> {
+        let (source, visual) = {
+            let inner = self.inner.borrow();
+            let state = inner
+                .target_state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(host) = state.host.as_ref().filter(|_| state.brush_applied) else {
+                return Ok(None);
+            };
+            let handles = (host.target.clone(), host.visual.clone());
+            drop(state);
+            drop(inner);
+            handles
+        };
+        let hwnd = HWND(raw_hwnd as *mut c_void);
+        let _host_backdrop = configure_dwm_popup_chrome(hwnd);
+        let lease = super::backdrop_motion::ExitBackdrop::attach(hwnd, source, visual)?;
+        Ok(Some(Box::new(lease)))
+    }
+
     pub(super) fn motion_target(&self) -> Option<super::backdrop_motion::Target> {
         let inner = self.inner.borrow();
         let state = inner
@@ -368,7 +392,9 @@ impl BackdropSurfaceHandle {
 
     pub(crate) fn set_config(&self, config: PopupBackdropConfig, cx: &mut App) {
         let needs_runtime = config.material.uses_winappsdk()
-            && !cx.theme().system.high_contrast
+            && !kr_ui::theme_for_window(self.inner.borrow().theme_owner, cx)
+                .system
+                .high_contrast
             && !runtime::is_session_fallback_solid();
         let ready = if needs_runtime {
             runtime::ensure_dispatcher_ready(cx)
@@ -428,6 +454,7 @@ impl BackdropChangeCallback {
 }
 
 pub(crate) struct BackdropSurfaceInner {
+    pub(crate) theme_owner: Option<gpui::EntityId>,
     config: PopupBackdropConfig,
     target_state: Arc<Mutex<TargetState>>,
     backdrop_target: ICompositionSupportsSystemBackdrop,
@@ -485,7 +512,9 @@ impl BackdropSurfaceInner {
             && !runtime::is_session_fallback_solid()
             && !self.has_target_failed()
             && self.config.material.uses_winappsdk()
-            && !cx.theme().system.high_contrast
+            && !kr_ui::theme_for_window(self.theme_owner, cx)
+                .system
+                .high_contrast
     }
 
     pub(crate) fn on_change_callback(&self) -> Option<BackdropChangeCallback> {
@@ -618,7 +647,7 @@ impl BackdropSurfaceInner {
         if self.closed {
             return;
         }
-        let theme = cx.theme();
+        let theme = kr_ui::theme_for_window(self.theme_owner, cx);
         let is_dark = theme.appearance == Appearance::Dark;
         let high_contrast = theme.system.high_contrast;
 
@@ -798,7 +827,9 @@ pub(crate) fn attach(
 
     let scale_factor = window.scale_factor();
     let dispatcher_ready = if config.material.uses_winappsdk()
-        && !cx.theme().system.high_contrast
+        && !kr_ui::theme_for_window(window.context_entity(), cx)
+            .system
+            .high_contrast
         && !runtime::is_session_fallback_solid()
     {
         runtime::ensure_dispatcher_ready(cx)
@@ -831,6 +862,7 @@ pub(crate) fn attach(
     .into();
 
     let mut inner = BackdropSurfaceInner {
+        theme_owner: window.context_entity(),
         config,
         target_state,
         backdrop_target,

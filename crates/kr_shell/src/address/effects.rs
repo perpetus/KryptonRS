@@ -15,15 +15,19 @@ use crate::ShellSession;
 /// Dispatches [`AddressEffects`] produced by a [`Store`] mutation outside the
 /// active entity borrow via `cx.defer`.
 pub(crate) fn dispatch_address_effects(
-    session: &ShellSession,
+    session: &mut ShellSession,
     effects: AddressEffects,
     cx: &mut Context<ShellSession>,
 ) {
+    // Accepting a row closes the bar without asking for a stop, and a closed
+    // bar never dictates.
+    if effects.stop_dictation || !session.store().command_bar().open {
+        session.stop_dictation(cx);
+    }
     let has_outbound = effects.cancel_suggestions.is_some()
         || effects.query_suggestions.is_some()
         || !matches!(effects.submit, AddressSubmitAction::None)
         || effects.notify_address_state
-        || effects.stop_dictation
         || effects.focus_page;
     if !has_outbound {
         return;
@@ -42,9 +46,6 @@ pub(crate) fn dispatch_address_effects(
     });
 
     cx.defer(move |cx| {
-        if effects.stop_dictation {
-            browser.stop_dictation(cx);
-        }
         // Accept before cancelling and before reporting the closed bar: the
         // host drops its suggestion snapshots once it sees the bar closed, so
         // a later accept finds nothing (`shell.cpp:1052-1063`).
@@ -68,6 +69,7 @@ pub(crate) fn dispatch_address_effects(
             } => {
                 browser.accept_suggestion_snapshot(request, generation, index, disposition, cx);
             }
+            AddressSubmitAction::ActivateTab(tab) => browser.activate_tab(tab, cx),
         }
         if let Some(request) = effects.cancel_suggestions {
             browser.cancel_suggestions(request, cx);
@@ -86,14 +88,17 @@ pub(crate) fn dispatch_address_effects(
 
 /// Dispatches [`AddressFocusEffects`] produced by [`Store::set_address_focused`].
 pub(crate) fn dispatch_focus_effects(
-    session: &ShellSession,
+    session: &mut ShellSession,
     effects: AddressFocusEffects,
     cx: &mut Context<ShellSession>,
 ) {
-    if !effects.notify_address_state
-        && !effects.stop_dictation
-        && !effects.begin_dictation_if_pending
-    {
+    if effects.stop_dictation {
+        session.stop_dictation(cx);
+    }
+    if effects.begin_dictation_if_pending {
+        session.begin_pending_dictation(cx);
+    }
+    if !effects.notify_address_state {
         return;
     }
 
@@ -110,12 +115,6 @@ pub(crate) fn dispatch_focus_effects(
     });
 
     cx.defer(move |cx| {
-        if effects.stop_dictation {
-            browser.stop_dictation(cx);
-        }
-        if effects.begin_dictation_if_pending {
-            browser.begin_dictation(cx);
-        }
         if let Some((flags, request, text, selection, edit_revision)) = state_snapshot {
             browser.notify_address_state(flags, request, &text, selection, edit_revision, cx);
         }

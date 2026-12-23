@@ -93,6 +93,23 @@ impl TabPreviewView {
         cx.notify();
     }
 
+    pub(super) fn play_exit(&self, window: &Window, cx: &App) {
+        let Some(session) = self.session.upgrade() else {
+            return;
+        };
+        let session = session.read(cx);
+        if session.presented() {
+            crate::chrome::anchored_exit::play(
+                window,
+                gpui::Bounds::new(gpui::Point::default(), window.viewport_size()),
+                session.store().window().right_to_left,
+                kr_core::model::appearance::MenuMaterialKind::Solid,
+                None,
+                cx,
+            );
+        }
+    }
+
     pub(super) fn sync_from_session(
         &mut self,
         card_width: f32,

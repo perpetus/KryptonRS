@@ -1,7 +1,11 @@
 use crate::{
     core::{flags::Flags, ids::ImageId},
-    layout::shell_layout::{
-        clamp_sidebar_width, next_sidebar_mode, sidebar_mode_of, with_sidebar_mode,
+    layout::{
+        page_frame::PageFrame,
+        shell_layout::{
+            ShellLayout, can_override_sidebar, clamp_sidebar_width, next_sidebar_mode,
+            sidebar_mode_of, with_sidebar_mode,
+        },
     },
     metrics::sidebar::DEFAULT_WIDTH,
     model::{
@@ -9,7 +13,9 @@ use crate::{
             LayoutFlag, LayoutPrefs, SidebarToggle, TabLayout, ToolbarLayout, browser_layout_of,
             tab_layout_of,
         },
+        multi_page::glance::GlancePhase,
         settings::LayoutEdit,
+        tabs::TabFlag,
         window::{NativeTitleBarMetrics, QuickWindowInfo, Theme, WindowFlag, WindowState},
     },
     presentation::settings::layout::edit_layout,
@@ -36,6 +42,38 @@ pub struct WindowUpdate {
 }
 
 impl Store {
+    /// How the page card meets the chrome. `content_radii` says whether the
+    /// browser can round the page's top and bottom corners apart.
+    #[must_use]
+    pub fn page_frame(&self, content_radii: bool) -> PageFrame {
+        let theme = self.window.theme;
+        let split = self
+            .tabs
+            .active()
+            .is_some_and(|tab| self.multi_page.split_for_tab(tab).is_some());
+        let glance = !matches!(self.multi_page.glance().phase(), GlancePhase::Closed);
+        PageFrame {
+            corners: self.settings.appearance().customization.corners,
+            joinable: content_radii
+                && !theme.high_contrast
+                && !theme.incognito
+                && !self.onboarding.open
+                && !split
+                && !glance,
+        }
+    }
+
+    /// Tabs shown for the active Space, Essentials included.
+    #[must_use]
+    pub fn visible_tab_count(&self) -> usize {
+        let space = self.workspaces.active();
+        self.tabs
+            .tabs()
+            .iter()
+            .filter(|tab| tab.flags.has(TabFlag::Favorite) || space.is_none() || tab.space == space)
+            .count()
+    }
+
     /// Updates the native caption insets used by shell layout.
     #[must_use]
     pub fn set_native_titlebar(&mut self, metrics: NativeTitleBarMetrics) -> Changes {
@@ -70,9 +108,10 @@ impl Store {
         let mut changes = change(Dirty::Window, state != previous);
         if !active {
             changes |= self.dismiss_switcher();
-            if was_active && self.boost.open {
-                self.boost.close();
-                changes |= Dirty::WorkspaceEditor.into();
+            if was_active {
+                changes |= self.retire_boost_draft(
+                    super::appearance_editors::AppearanceDismissalSource::WindowDeactivated,
+                );
             }
         }
         if entering_fullscreen {
@@ -153,11 +192,7 @@ impl Store {
             && tab_layout_of(prefs.flags) == TabLayout::Vertical
             && browser_layout_of(prefs.flags) != ToolbarLayout::Single
         {
-            let window = self.window.window;
-            let blocked = Flags::from(WindowFlag::Quick)
-                | WindowFlag::Fullscreen.into()
-                | WindowFlag::TabFullscreen.into();
-            if window.flags.has_any(blocked) || window.client.is_empty() {
+            if !can_override_sidebar(&self.window.window, &prefs) {
                 return SidebarToggleOutcome::Ignored;
             }
             self.window.sidebar_visibility = None;
@@ -178,6 +213,27 @@ impl Store {
             }
         };
         SidebarToggleOutcome::SetLayoutPrefs(next)
+    }
+
+    /// Shows or hides the sidebar in this window only, leaving the saved layout
+    /// alone (`shell.cpp:877-900`). `layout` is the one on screen.
+    #[must_use]
+    pub fn toggle_sidebar_visibility(&mut self, layout: &ShellLayout) -> Changes {
+        if self.workspace_editor.sidebar_creation.is_some()
+            || !can_override_sidebar(&self.window.window, self.window.prefs())
+        {
+            return Changes::EMPTY;
+        }
+        match self.window.sidebar_visibility.take() {
+            Some(shown) => {
+                if shown {
+                    self.window.sidebar_revealed = false;
+                }
+            }
+            None if layout.sidebar_overlays => self.window.sidebar_revealed = false,
+            None => self.window.sidebar_visibility = Some(!layout.sidebar_visible),
+        }
+        Dirty::Layout.into()
     }
 
     /// Updates the host's theme snapshot.

@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 18:26:09 +0530
+Subject: [PATCH 38/59] Support taller bounded Gaussian blur groups at high DPI
+
+---
+ crates/gpui_renderer_d3d11/src/fast/blur.rs   | 26 ++++++++++++-------
+ .../src/fast/rounded_clip_shader_build.rs     |  2 +-
+ 2 files changed, 17 insertions(+), 11 deletions(-)
+
+diff --git a/crates/gpui_renderer_d3d11/src/fast/blur.rs b/crates/gpui_renderer_d3d11/src/fast/blur.rs
+index 32607ef6..567c1e64 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/blur.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/blur.rs
+@@ -32,12 +32,13 @@ use crate::fast::{
+     rounded_clip,
+ };
+ 
+-// Device-pixel limits: a 10 DIP effect remains intact at up to 240% scaling.
+-const MAX_SIGMA: f32 = 24.0;
+-const MAX_KERNEL_PAIRS: usize = 36;
++// Device-pixel limits: an 18-DIP effect remains intact at 200% scaling.
++const MAX_SIGMA: f32 = 36.0;
++const MAX_KERNEL_PAIRS: usize = 54;
+ const KERNEL_WEIGHTS: usize = 2 * MAX_KERNEL_PAIRS + 2;
+ const MAX_WIDTH: u32 = 2048;
+-const MAX_HEIGHT: u32 = 512;
++const MAX_HEIGHT: u32 = 768;
++const MAX_PIXELS: u32 = MAX_WIDTH * 512;
+ 
+ #[derive(Default)]
+ pub(crate) struct Blur {
+@@ -327,12 +328,17 @@ impl Region {
+         let y = bounds.origin.y.0.floor() as i32;
+         let width = u32::try_from((bounds.right().0.ceil() as i32).saturating_sub(x)).ok()?;
+         let height = u32::try_from((bounds.bottom().0.ceil() as i32).saturating_sub(y)).ok()?;
+-        (width > 0 && height > 0 && width <= MAX_WIDTH && height <= MAX_HEIGHT).then_some(Self {
+-            x,
+-            y,
+-            width,
+-            height,
+-        })
++        (width > 0
++            && height > 0
++            && width <= MAX_WIDTH
++            && height <= MAX_HEIGHT
++            && width * height <= MAX_PIXELS)
++            .then_some(Self {
++                x,
++                y,
++                width,
++                height,
++            })
+     }
+ 
+     fn viewport(self) -> D3D11_VIEWPORT {
+diff --git a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
+index 6c65239f..3245f62f 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/rounded_clip_shader_build.rs
+@@ -131,7 +131,7 @@ cbuffer BlurParams : register(b3) {{
+     float2 blur_pad;
+     float blur_center_weight;
+     float3 blur_kernel_pad;
+-    float4 blur_pairs[36];
++    float4 blur_pairs[54];
+ }};
+ float fast_clip_coverage(float2 position) {{
+     if (fast_clip_enabled == 0) return 1.0;

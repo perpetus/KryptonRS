@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:21:23 +0530
+Subject: [PATCH 52/59] windows: Tell trackpad momentum from the fingers' own
+ scroll
+
+A trackpad scroll ends only once Direct Manipulation has finished coasting,
+up to seconds after the fingers left. A gesture that acts on release, such as
+a sideways swipe, could not know that they had. Mark the scrolls that follow
+as momentum and report the lift itself as a momentum step that moves nothing.
+---
+ crates/gpui/src/interactive.rs                |  4 ++
+ .../src/direct_manipulation.rs                | 39 ++++++++++++++++++-
+ 2 files changed, 41 insertions(+), 2 deletions(-)
+
+diff --git a/crates/gpui/src/interactive.rs b/crates/gpui/src/interactive.rs
+index e8b1e986..34fc69bc 100644
+--- a/crates/gpui/src/interactive.rs
++++ b/crates/gpui/src/interactive.rs
+@@ -568,6 +568,10 @@ pub enum ScrollSource {
+     /// A pan of a finger on a touchscreen, recognized by GPUI, including the
+     /// momentum GPUI synthesizes after the finger lifts.
+     Touch,
++    /// The momentum a platform reports after the fingers left a trackpad. The
++    /// first one may move nothing: it only says that the fingers lifted.
++    /// Platforms that cannot tell report [`ScrollSource::Pointer`] instead.
++    Momentum,
+ }
+ 
+ impl Sealed for ScrollEvent {}
+diff --git a/crates/gpui_platform_windows/src/direct_manipulation.rs b/crates/gpui_platform_windows/src/direct_manipulation.rs
+index e0d5cdbf..07a24cb5 100644
+--- a/crates/gpui_platform_windows/src/direct_manipulation.rs
++++ b/crates/gpui_platform_windows/src/direct_manipulation.rs
+@@ -151,6 +151,8 @@ struct DirectManipulationEventHandler {
+     last_x_offset: Cell<f32>,
+     last_y_offset: Cell<f32>,
+     scroll_phase: Cell<TouchPhase>,
++    /// The fingers lifted and the content coasts on.
++    coasting: Cell<bool>,
+     pending_events: Rc<RefCell<Vec<PlatformInput>>>,
+     fast_frame_request: Arc<crate::fast::frame_schedule::FrameRequest>,
+ }
+@@ -170,11 +172,39 @@ impl DirectManipulationEventHandler {
+             last_x_offset: Cell::new(0.0),
+             last_y_offset: Cell::new(0.0),
+             scroll_phase: Cell::new(TouchPhase::Started),
++            coasting: Cell::new(false),
+             pending_events,
+             fast_frame_request,
+         }
+     }
+ 
++    fn scroll_source(&self) -> ScrollSource {
++        if self.coasting.get() {
++            ScrollSource::Momentum
++        } else {
++            ScrollSource::Pointer
++        }
++    }
++
++    /// Tells the window that the fingers lifted, which it otherwise learns only
++    /// from the first step of the momentum or once the content rests.
++    fn start_coasting(&self) {
++        self.coasting.set(true);
++        if self.gesture_kind.get() == GestureKind::Scroll
++            && self.scroll_phase.get() == TouchPhase::Moved
++        {
++            self.pending_events
++                .borrow_mut()
++                .push(PlatformInput::Scroll(ScrollEvent {
++                    position: self.mouse_position(),
++                    delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
++                    modifiers: current_modifiers(),
++                    touch_phase: TouchPhase::Moved,
++                    source: ScrollSource::Momentum,
++                }));
++        }
++    }
++
+     fn end_gesture(&self) {
+         let position = self.mouse_position();
+         let modifiers = current_modifiers();
+@@ -187,7 +217,7 @@ impl DirectManipulationEventHandler {
+                         delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
+                         modifiers,
+                         touch_phase: TouchPhase::Ended,
+-                        source: ScrollSource::Pointer,
++                        source: self.scroll_source(),
+                     }));
+             }
+             GestureKind::Pinch => {
+@@ -203,6 +233,7 @@ impl DirectManipulationEventHandler {
+             GestureKind::None => {}
+         }
+         self.gesture_kind.set(GestureKind::None);
++        self.coasting.set(false);
+     }
+ 
+     fn mouse_position(&self) -> Point<Pixels> {
+@@ -233,6 +264,10 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
+             self.end_gesture();
+         }
+ 
++        if current == DIRECTMANIPULATION_INERTIA {
++            self.start_coasting();
++        }
++
+         if current == DIRECTMANIPULATION_READY {
+             self.end_gesture();
+ 
+@@ -343,7 +378,7 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
+                         delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                         modifiers,
+                         touch_phase,
+-                        source: ScrollSource::Pointer,
++                        source: self.scroll_source(),
+                     }));
+             }
+             GestureKind::Pinch => {

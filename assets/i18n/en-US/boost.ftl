@@ -19,6 +19,7 @@ boost-case = Case
 boost-zap = Zap
 boost-focus = Focus
 boost-code = Code
+boost-back = Back
 boost-share = Share
 boost-use-site-color = Use site color
 boost-name = Name

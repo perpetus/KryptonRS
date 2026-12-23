@@ -54,6 +54,7 @@ pub(crate) struct DownloadShelf {
     sidebar_motion: Option<ShelfClip>,
     entries: ShelfEntries,
     popup: Option<WindowHandle<DownloadPopup>>,
+    hidden_popup: Option<WindowHandle<DownloadPopup>>,
     popup_opening: bool,
     close: Option<Task<()>>,
     file_drag: Option<gpui::ExternalFileDragCancel>,
@@ -77,6 +78,7 @@ impl DownloadShelf {
             sidebar_motion: None,
             entries: ShelfEntries::default(),
             popup: None,
+            hidden_popup: None,
             popup_opening: false,
             close: None,
             file_drag: None,
@@ -195,6 +197,7 @@ impl DownloadShelf {
             let height = (t.entry_height * count as f32 + t.entry_gap * (count - 1) as f32)
                 .min(limit.height);
             let frame = DropdownFrame::new(size(width, height), scale, cx);
+            self.remove_hidden_popup(cx);
             self.popup_opening = true;
             let open = open_dropdown(parent, anchor, frame, false, cx, move |window, cx| {
                 let material = popup_session
@@ -206,14 +209,21 @@ impl DownloadShelf {
                     shelf,
                     frame,
                     backdrop,
+                    material: material
+                        .unwrap_or(kr_core::model::appearance::MenuMaterialKind::Default),
                 })
             });
             cx.spawn(async move |shelf, cx| {
                 let result = open.await;
                 let _registered = shelf.update(cx, |shelf, cx| {
-                    shelf.popup_opening = false;
+                    let wanted = std::mem::take(&mut shelf.popup_opening);
                     match result {
-                        Ok(popup) if shelf.button_hover => shelf.popup = Some(popup),
+                        Ok(popup) if wanted => {
+                            shelf.popup = Some(popup);
+                            // The pointer may be gone already. The popup is on
+                            // screen by now, so it leaves like any other.
+                            shelf.schedule_close(cx);
+                        }
                         Ok(popup) => {
                             let _closed = popup.update(cx, |_, window, _| window.remove_window());
                         }
@@ -250,11 +260,49 @@ impl DownloadShelf {
 
     fn close_after_hover(&mut self, cx: &mut Context<Self>) {
         if !self.sidebar_open {
-            self.hide(cx);
+            self.retire_dropdown(cx);
             return;
         }
         self.set_sidebar_open(false, cx);
         cx.notify();
+    }
+
+    fn retire_dropdown(&mut self, cx: &mut Context<Self>) {
+        let Some(popup) = self.popup.take() else {
+            return;
+        };
+        let direction = self.session.upgrade().and_then(|session| {
+            let session = session.read(cx);
+            session
+                .presented()
+                .then_some(session.store().window().right_to_left)
+        });
+        self.entries = ShelfEntries::default();
+        self.hidden_popup = Some(popup);
+        cx.defer(move |cx| {
+            let _closed = popup.update(cx, |view, window, cx| {
+                window.hide_anchored_popup();
+                if let Some(rtl) = direction {
+                    crate::chrome::anchored_exit::play(
+                        window,
+                        view.frame.card_bounds(),
+                        rtl,
+                        view.material,
+                        view.backdrop.as_deref(),
+                        cx,
+                    );
+                }
+            });
+        });
+        cx.notify();
+    }
+
+    fn remove_hidden_popup(&mut self, cx: &mut Context<Self>) {
+        if let Some(popup) = self.hidden_popup.take() {
+            cx.defer(move |cx| {
+                let _removed = popup.update(cx, |_, window, _| window.remove_window());
+            });
+        }
     }
 
     fn set_sidebar_open(&mut self, open: bool, cx: &App) {
@@ -325,6 +373,7 @@ impl DownloadShelf {
     }
 
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
+        self.remove_hidden_popup(cx);
         if let Some(drag) = self.file_drag.take() {
             drag.cancel();
         }
@@ -332,6 +381,7 @@ impl DownloadShelf {
         self.sidebar_motion = None;
         self.entries = ShelfEntries::default();
         self.sidebar_open = false;
+        self.popup_opening = false;
         self.list_hover = false;
         self.close = None;
         if let Some(popup) = self.popup.take() {
@@ -389,6 +439,7 @@ struct DownloadPopup {
     shelf: WeakEntity<DownloadShelf>,
     frame: DropdownFrame,
     backdrop: Option<Box<dyn PopupBackdropHandle>>,
+    material: kr_core::model::appearance::MenuMaterialKind,
 }
 
 impl Render for DownloadPopup {

@@ -21,7 +21,9 @@
 //! - Runs spell checks off the UI thread via [`crate::spell_checker`] once per
 //!   edit (no timers, no polling).
 
-use std::cell::RefCell;
+mod multiline;
+
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -32,8 +34,8 @@ use gpui::{
     GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Rgba, Role, ShapedLine,
     SharedString, Style, Subscription, Task, TextAlign, TextInputAction, TextInputConfiguration,
-    TextRun, UTF16Selection, UnderlineStyle, Window, WindowId, accesskit, canvas, div, fill, point,
-    px, relative, size,
+    TextInputPurpose, TextRun, UTF16Selection, UnderlineStyle, Window, WindowId, accesskit, canvas,
+    div, fill, point, px, relative, size,
 };
 
 use crate::ActiveTheme as _;
@@ -57,6 +59,8 @@ pub enum TextInputVariant {
     /// Search/address bar field using search palette and medium weight
     /// (`StyleSearchInput`, `SearchInputPadding`, `SearchInputFontSize`).
     Search { attached: bool },
+    /// Search field whose surrounding command row supplies the insets.
+    CommandBar { attached: bool },
 }
 
 /// Semantic input scope exposed to platform text services (TSF `ITfInputScope`).
@@ -201,6 +205,7 @@ enum EditKind {
 struct CachedInputLayout {
     text: SharedString,
     bounds: Bounds<Pixels>,
+    scale: f32,
     scroll_x: Pixels,
     shaped: ShapedLine,
 }
@@ -212,6 +217,7 @@ pub struct TextInput {
     value: String,
     placeholder: SharedString,
     label: SharedString,
+    label_provider: Option<fn() -> SharedString>,
     variant: TextInputVariant,
     policy: TextInputPolicy,
     read_only: bool,
@@ -223,6 +229,8 @@ pub struct TextInput {
     selection_reversed: bool,
     /// Provisional IME composition range in UTF-8 byte offsets.
     marked_range: Option<Range<usize>>,
+    /// `set_value` replaced the text, and native text services haven't heard of it.
+    value_replaced: bool,
     /// Dragging pointer selection.
     dragging: bool,
     activation_subscription: Option<(WindowId, Subscription)>,
@@ -237,6 +245,10 @@ pub struct TextInput {
     /// Cached layout geometry for pointer hit-testing and TSF `bounds_for_range`
     /// (mutated inside paint without notifying GPUI or writing globals).
     last_layout: Rc<RefCell<Option<CachedInputLayout>>>,
+    code_layout: Rc<RefCell<Option<multiline::CodeLayout>>>,
+    first_code_line: Cell<usize>,
+    last_code_caret: Cell<(usize, usize)>,
+    multiline_height: Option<Pixels>,
     /// Cached horizontal scroll offset to keep the caret in view.
     scroll_x: Rc<RefCell<Pixels>>,
     on_change: Option<TextCallback>,
@@ -263,6 +275,7 @@ impl TextInput {
             value: String::new(),
             placeholder: SharedString::default(),
             label: label.into(),
+            label_provider: None,
             variant: TextInputVariant::Bare,
             policy: TextInputPolicy::default(),
             read_only: false,
@@ -271,6 +284,7 @@ impl TextInput {
             selection: 0..0,
             selection_reversed: false,
             marked_range: None,
+            value_replaced: false,
             dragging: false,
             activation_subscription: None,
             undo_stack: Vec::new(),
@@ -280,6 +294,10 @@ impl TextInput {
             spell_revision: 0,
             spell_task: None,
             last_layout: Rc::new(RefCell::new(None)),
+            code_layout: Rc::default(),
+            first_code_line: Cell::default(),
+            last_code_caret: Cell::default(),
+            multiline_height: None,
             scroll_x: Rc::new(RefCell::new(px(0.0))),
             on_change: None,
             on_submit: None,
@@ -351,6 +369,18 @@ impl TextInput {
         }
     }
 
+    /// Resolves the accessible field label from the current locale during rendering.
+    pub fn set_label_provider(&mut self, provider: fn() -> SharedString, cx: &mut Context<Self>) {
+        self.label_provider = Some(provider);
+        cx.notify();
+    }
+
+    /// Enables newline-preserving editing in a finite, vertically scrollable field.
+    pub fn set_multiline_height(&mut self, height: Pixels, cx: &mut Context<Self>) {
+        self.multiline_height = Some(height);
+        cx.notify();
+    }
+
     /// Overrides the text and placeholder ink colours (for example when using
     /// a workspace-tinted or custom palette).
     pub fn set_ink(
@@ -377,6 +407,7 @@ impl TextInput {
         self.selection = end..end;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.value_replaced = true;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.last_edit_kind = None;
@@ -647,6 +678,18 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Keeps native text services in step with changes made without a window:
+    /// a field that lost focus keeps what was being composed as plain text, and
+    /// a focused one reports a value the app set.
+    fn settle_native_text(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.focus_handle.is_focused(window) && self.marked_range.take().is_some() {
+            self.schedule_spell_check(cx);
+        }
+        if std::mem::take(&mut self.value_replaced) {
+            window.notify_text_input_changed(&self.focus_handle);
+        }
+    }
+
     fn fire_on_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(callback) = self.on_change.take() {
             callback(&self.value, window, cx);
@@ -838,8 +881,7 @@ impl TextInput {
         if let Some(item) = cx.read_from_clipboard()
             && let Some(text) = item.text()
         {
-            let single_line = sanitize_single_line(&text);
-            self.replace_text_in_range(None, &single_line, window, cx);
+            self.replace_text_in_range(None, &text, window, cx);
         }
     }
 
@@ -939,6 +981,14 @@ impl TextInput {
         }
 
         match key {
+            "enter"
+                if self.multiline_height.is_some()
+                    && self.marked_range.is_none()
+                    && !self.read_only =>
+            {
+                self.replace_text_in_range(None, "\n", window, cx);
+                cx.stop_propagation();
+            }
             "enter" if self.marked_range.is_none() => {
                 if let Some(callback) = self.on_submit.take() {
                     callback(&self.value, window, cx);
@@ -978,12 +1028,28 @@ impl TextInput {
                 cx.stop_propagation();
             }
             "home" => {
-                self.move_caret(0, mods.shift, window);
+                let target = if self.multiline_height.is_some() {
+                    multiline::line_bounds(&self.value, self.caret()).start
+                } else {
+                    0
+                };
+                self.move_caret(target, mods.shift, window);
                 cx.notify();
                 cx.stop_propagation();
             }
             "end" => {
-                self.move_caret(self.value.len(), mods.shift, window);
+                let target = if self.multiline_height.is_some() {
+                    multiline::line_bounds(&self.value, self.caret()).end
+                } else {
+                    self.value.len()
+                };
+                self.move_caret(target, mods.shift, window);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "up" | "down" if self.multiline_height.is_some() => {
+                let target = multiline::vertical_index(&self.value, self.caret(), key == "down");
+                self.move_caret(target, mods.shift, window);
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -1019,7 +1085,15 @@ impl TextInput {
         }
     }
 
-    fn index_for_mouse_x(&self, x: Pixels) -> usize {
+    fn index_for_mouse(&self, point: Point<Pixels>) -> usize {
+        if self.multiline_height.is_some() {
+            return self
+                .code_layout
+                .borrow()
+                .as_ref()
+                .filter(|layout| layout.text.as_ref() == self.value)
+                .map_or_else(|| self.value.len(), |layout| layout.index_for_point(point));
+        }
         let layout_ref = self.last_layout.borrow();
         let Some(layout) = layout_ref.as_ref() else {
             return self.value.len();
@@ -1027,7 +1101,8 @@ impl TextInput {
         if layout.text.as_ref() != self.value {
             return self.value.len();
         }
-        let rel_x = (x - layout.bounds.origin.x + layout.scroll_x).max(px(0.0));
+        let rel_x =
+            ((point.x - layout.bounds.origin.x) / layout.scale + layout.scroll_x).max(px(0.0));
         let mut idx = layout
             .shaped
             .closest_index_for_x(rel_x)
@@ -1054,7 +1129,7 @@ impl TextInput {
             return;
         }
         if event.click_count == 2 {
-            let idx = self.index_for_mouse_x(event.position.x);
+            let idx = self.index_for_mouse(event.position);
             self.selection = self.word_range_at(idx);
             self.selection_reversed = false;
             self.dragging = false;
@@ -1062,7 +1137,7 @@ impl TextInput {
             cx.notify();
             return;
         }
-        let idx = self.index_for_mouse_x(event.position.x);
+        let idx = self.index_for_mouse(event.position);
         self.dragging = true;
         self.move_caret(idx, event.modifiers.shift, window);
         cx.notify();
@@ -1076,7 +1151,7 @@ impl TextInput {
     ) {
         window.focus(&self.focus_handle, cx);
         cx.stop_propagation();
-        let idx = self.index_for_mouse_x(event.position.x);
+        let idx = self.index_for_mouse(event.position);
         let hit_error = self
             .spell_errors
             .iter()
@@ -1245,7 +1320,7 @@ impl TextInput {
             cx.notify();
             return;
         }
-        let idx = self.index_for_mouse_x(event.position.x);
+        let idx = self.index_for_mouse(event.position);
         self.move_caret(idx, true, window);
         cx.notify();
     }
@@ -1351,7 +1426,11 @@ impl EntityInputHandler for TextInput {
         if self.read_only {
             return;
         }
-        let sanitized = sanitize_single_line(new_text);
+        let sanitized = if self.multiline_height.is_some() {
+            new_text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            sanitize_single_line(new_text)
+        };
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
@@ -1392,7 +1471,11 @@ impl EntityInputHandler for TextInput {
         if self.read_only {
             return;
         }
-        let sanitized = sanitize_single_line(new_text);
+        let sanitized = if self.multiline_height.is_some() {
+            new_text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            sanitize_single_line(new_text)
+        };
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
@@ -1433,21 +1516,28 @@ impl EntityInputHandler for TextInput {
     fn bounds_for_range(
         &mut self,
         range_utf16: Range<usize>,
-        element_bounds: Bounds<Pixels>,
+        _element_bounds: Bounds<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        let range = self.range_from_utf16(&range_utf16);
+        if self.multiline_height.is_some() {
+            let code = self.code_layout.borrow();
+            let layout = code
+                .as_ref()
+                .filter(|layout| layout.text.as_ref() == self.value)?;
+            return layout.range_bounds(range).reduce(|a, b| a.union(&b));
+        }
         let layout_ref = self.last_layout.borrow();
         let layout = layout_ref.as_ref()?;
         if layout.text.as_ref() != self.value {
             return None;
         }
-        let range = self.range_from_utf16(&range_utf16);
-        let x0 = layout.shaped.x_for_index(range.start) - layout.scroll_x;
-        let x1 = layout.shaped.x_for_index(range.end) - layout.scroll_x;
+        let x0 = (layout.shaped.x_for_index(range.start) - layout.scroll_x) * layout.scale;
+        let x1 = (layout.shaped.x_for_index(range.end) - layout.scroll_x) * layout.scale;
         Some(Bounds::from_corners(
-            point(element_bounds.left() + x0, element_bounds.top()),
-            point(element_bounds.left() + x1, element_bounds.bottom()),
+            point(layout.bounds.left() + x0, layout.bounds.top()),
+            point(layout.bounds.left() + x1, layout.bounds.bottom()),
         ))
     }
 
@@ -1458,6 +1548,17 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
+        if self.multiline_height.is_some() {
+            let code = self.code_layout.borrow();
+            return code
+                .as_ref()
+                .filter(|layout| layout.text.as_ref() == self.value)
+                .map_or_else(Vec::new, |layout| {
+                    layout
+                        .range_bounds(self.range_from_utf16(&range_utf16))
+                        .collect()
+                });
+        }
         self.bounds_for_range(range_utf16, element_bounds, window, cx)
             .into_iter()
             .collect()
@@ -1469,6 +1570,14 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
+        if self.multiline_height.is_some() {
+            let code = self.code_layout.borrow();
+            let layout = code
+                .as_ref()
+                .filter(|layout| layout.text.as_ref() == self.value)?;
+            layout.bounds.localize(&pt)?;
+            return Some(self.offset_to_utf16(layout.index_for_point(pt)));
+        }
         let layout_ref = self.last_layout.borrow();
         let layout = layout_ref.as_ref()?;
         if layout.text.as_ref() != self.value {
@@ -1477,7 +1586,7 @@ impl EntityInputHandler for TextInput {
         let local = layout.bounds.localize(&pt)?;
         let utf8 = layout
             .shaped
-            .closest_index_for_x((local.x + layout.scroll_x).max(px(0.0)))
+            .closest_index_for_x((local.x / layout.scale + layout.scroll_x).max(px(0.0)))
             .min(self.value.len());
         Some(self.offset_to_utf16(utf8))
     }
@@ -1491,15 +1600,17 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> TextInputConfiguration {
-        let input_action = match self.policy.scope {
-            TextInputScope::Search => TextInputAction::Search,
-            TextInputScope::Url => TextInputAction::Go,
-            TextInputScope::Default | TextInputScope::Number => TextInputAction::Unspecified,
+        let (input_action, input_purpose) = match self.policy.scope {
+            TextInputScope::Default => (TextInputAction::Unspecified, TextInputPurpose::Text),
+            TextInputScope::Number => (TextInputAction::Unspecified, TextInputPurpose::Number),
+            TextInputScope::Url => (TextInputAction::Go, TextInputPurpose::Url),
+            TextInputScope::Search => (TextInputAction::Search, TextInputPurpose::Search),
         };
         TextInputConfiguration {
             autocorrect: self.policy.spell_check && self.policy.scope == TextInputScope::Default,
             suggestions: self.policy.text_prediction,
             input_action,
+            input_purpose,
             ..TextInputConfiguration::default()
         }
     }
@@ -1707,9 +1818,16 @@ impl Element for TextInputElement {
         if prepaint.is_empty {
             *last_layout.borrow_mut() = None;
         } else {
+            let hit_bounds = window.visual_bounds(bounds);
+            let scale = if bounds.size.height > px(0.0) {
+                f32::from(hit_bounds.size.height) / f32::from(bounds.size.height)
+            } else {
+                1.0
+            };
             *last_layout.borrow_mut() = Some(CachedInputLayout {
                 text: prepaint.shaped.text.clone(),
-                bounds,
+                bounds: hit_bounds,
+                scale,
                 scroll_x: prepaint.scroll_x,
                 shaped: prepaint.shaped.clone(),
             });
@@ -1808,54 +1926,60 @@ impl Render for TextInput {
             });
             self.activation_subscription = Some((window_id, sub));
         }
+        self.settle_native_text(window, cx);
         let theme = cx.theme();
-        let (ink, placeholder_color, font_size, font_weight, pad_inline, pad_block) =
-            match self.variant {
-                TextInputVariant::Bare => (
-                    self.ink_override.unwrap_or(theme.chrome_ink.text),
-                    self.placeholder_override.unwrap_or(theme.chrome_ink.muted),
-                    theme.scale_font(theme.typography.size),
-                    FontWeight::NORMAL,
-                    px(0.0),
-                    px(0.0),
-                ),
-                TextInputVariant::InlineRename => (
-                    self.ink_override.unwrap_or(theme.chrome_ink.text),
-                    self.placeholder_override.unwrap_or(theme.chrome_ink.muted),
-                    theme.scale_font(theme.typography.size),
+        let (ink, placeholder_color, font_size, font_weight, pad_inline, pad_block) = match self
+            .variant
+        {
+            TextInputVariant::Bare => (
+                self.ink_override.unwrap_or(theme.chrome_ink.text),
+                self.placeholder_override.unwrap_or(theme.chrome_ink.muted),
+                theme.scale_font(theme.typography.size),
+                FontWeight::NORMAL,
+                px(0.0),
+                px(0.0),
+            ),
+            TextInputVariant::InlineRename => (
+                self.ink_override.unwrap_or(theme.chrome_ink.text),
+                self.placeholder_override.unwrap_or(theme.chrome_ink.muted),
+                theme.scale_font(theme.typography.size),
+                FontWeight::MEDIUM,
+                crate::tokens::chrome::TAB_RENAME.inline_padding,
+                crate::tokens::chrome::TAB_RENAME.inline_padding,
+            ),
+            TextInputVariant::Search { attached } | TextInputVariant::CommandBar { attached } => {
+                let row_supplies_padding =
+                    matches!(self.variant, TextInputVariant::CommandBar { .. });
+                // Exact metrics from `search_input_style.cpp:39-53`.
+                let scale = if attached {
+                    1.0
+                } else {
+                    OVERLAY.input_font_scale
+                };
+                let base: f32 = theme.typography.size.into();
+                let pad_x = if row_supplies_padding {
+                    px(0.0)
+                } else if attached {
+                    theme.spacing.field_padding
+                } else {
+                    OVERLAY.input_padding
+                };
+                let pad_y = if attached || row_supplies_padding {
+                    px(0.0)
+                } else {
+                    OVERLAY.input_padding
+                };
+                (
+                    self.ink_override.unwrap_or(theme.search.input),
+                    self.placeholder_override
+                        .unwrap_or(theme.search.description),
+                    theme.scale_font(px(base * scale)),
                     FontWeight::MEDIUM,
-                    crate::tokens::chrome::TAB_RENAME.inline_padding,
-                    crate::tokens::chrome::TAB_RENAME.inline_padding,
-                ),
-                TextInputVariant::Search { attached } => {
-                    // Exact metrics from `search_input_style.cpp:39-53`.
-                    let scale = if attached {
-                        1.0
-                    } else {
-                        OVERLAY.input_font_scale
-                    };
-                    let base: f32 = theme.typography.size.into();
-                    let pad_x = if attached {
-                        theme.spacing.field_padding
-                    } else {
-                        OVERLAY.input_padding
-                    };
-                    let pad_y = if attached {
-                        px(0.0)
-                    } else {
-                        OVERLAY.input_padding
-                    };
-                    (
-                        self.ink_override.unwrap_or(theme.search.input),
-                        self.placeholder_override
-                            .unwrap_or(theme.search.description),
-                        theme.scale_font(px(base * scale)),
-                        FontWeight::MEDIUM,
-                        pad_x,
-                        pad_y,
-                    )
-                }
-            };
+                    pad_x,
+                    pad_y,
+                )
+            }
+        };
 
         let selection_bg = theme.palette.selection;
         let squiggle_color = if theme.system.high_contrast {
@@ -1872,7 +1996,9 @@ impl Render for TextInput {
         let inner = TextInputElement {
             input: cx.entity(),
             id: (self.id.clone(), "text-field").into(),
-            label: self.label.clone(),
+            label: self
+                .label_provider
+                .map_or_else(|| self.label.clone(), |label| label()),
             placeholder: self.placeholder.clone(),
             value: SharedString::from(self.value.clone()),
             read_only: self.read_only,
@@ -1882,6 +2008,12 @@ impl Render for TextInput {
             placeholder_color,
             selection_bg,
             squiggle_color,
+        };
+
+        let inner = if self.multiline_height.is_some() {
+            multiline::CodeInputElement(inner).into_any_element()
+        } else {
+            inner.into_any_element()
         };
 
         let drag_capture = self.dragging.then(|| {
@@ -1920,6 +2052,10 @@ impl Render for TextInput {
             .w_full()
             .h_full()
             .min_h(min_h)
+            .when_some(self.multiline_height, Styled::h)
+            .when(self.multiline_height.is_some(), |input| {
+                input.on_scroll(cx.listener(Self::scroll_code))
+            })
             .flex()
             .items_center()
             .px(pad_inline)

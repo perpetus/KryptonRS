@@ -17,7 +17,7 @@ use kr_core::{
         color::Color,
         flags::Flags,
         geometry::{Point, Rect},
-        ids::{FolderId, ProfileId, SpaceId, SplitGroupId, TabId},
+        ids::{DownloadId, FolderId, LibraryItemId, ProfileId, SpaceId, SplitGroupId, TabId},
         result::{Error, ErrorCode, Result as CoreResult},
     },
     layout::shell_layout::{
@@ -25,14 +25,18 @@ use kr_core::{
     },
     model::{
         containers::{Container, ContainerCatalog, ContainerIcon},
+        downloads::DownloadCommand,
         folder::{Folder, FolderCommand, FolderCommandKind, LiveFolderProvider},
         layout::{
             CompactMode, LayoutFlag, LayoutPrefs, PageMargins, SidebarToggle, TabLayout,
             ToolbarLayout,
         },
+        library::{LibraryCommand, LibrarySection},
+        library_history::LibraryCapabilities,
         menu::{MenuItem, MenuItemType, MenuKind, MenuTree},
         multi_page::split::{SplitLayout, make_split, reduce_split},
         navigation::{Disposition, NavCommand, NavState, SecurityLevel},
+        routing::RoutingDraft,
         settings::LayoutEdit,
         space::{ProfileChoice, Space, SpaceProfile, SpaceProfileStatus},
         suggestions::{Suggestion, SuggestionKind, SuggestionTextStyle},
@@ -42,12 +46,12 @@ use kr_core::{
         workspace_theme::{ThemePoint, ThemeScheme, WorkspaceTheme},
     },
     presentation::settings::layout::edit_layout,
-    state::store::{Changes, MenuRequest},
+    state::store::{Changes, LibraryHistoryQuery, MenuRequest},
 };
 use kr_shell::{Browser, MultiPageCapabilities, MultiPageCommand, ShellSession};
 use kr_ui::{ActiveTheme as _, Appearance};
 
-use crate::fake_folders;
+use crate::{fake_folders, fake_library::FakeLibrary};
 
 /// Workspace gradient presets available in the preview controls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -275,6 +279,7 @@ pub(crate) struct FakeBrowser {
     prefs: Cell<LayoutPrefs>,
     preset: Cell<WorkspacePreset>,
     active_menu: Cell<Option<(NonZeroU32, MenuKind, u64)>>,
+    pub(crate) library: FakeLibrary,
 }
 
 impl Default for FakeBrowser {
@@ -329,6 +334,7 @@ impl Default for FakeBrowser {
             prefs: Cell::new(prefs),
             preset: Cell::new(WorkspacePreset::Default),
             active_menu: Cell::new(None),
+            library: FakeLibrary::default(),
         }
     }
 }
@@ -456,6 +462,7 @@ impl FakeBrowser {
             }
             drop(s.set_workspace_theme(active_space, ws_theme, cx));
             drop(s.set_folders(seed_folders, cx));
+            s.update_catalog_store(cx, |store| (self.library.seed(store), ()));
         });
 
         let mut split_a = None;
@@ -645,7 +652,7 @@ impl FakeBrowser {
         });
     }
 
-    fn update_session(
+    pub(crate) fn update_session(
         &self,
         cx: &mut App,
         update: impl FnOnce(&mut ShellSession, &mut Context<ShellSession>),
@@ -671,6 +678,10 @@ impl FakeBrowser {
 }
 
 impl Browser for FakeBrowser {
+    fn supports_content_radii(&self) -> bool {
+        true
+    }
+
     fn activate_tab(&self, tab: TabId, cx: &mut App) {
         self.active.set(Some(tab));
         self.update_session_fallible(cx, |s, cx| s.set_active_tab(Some(tab), cx));
@@ -1162,16 +1173,63 @@ impl Browser for FakeBrowser {
         }
     }
 
-    fn stop_dictation(&self, _cx: &mut App) {}
-
-    fn begin_dictation(&self, _cx: &mut App) {}
-
     fn request_security_menu(&self, _cx: &mut App) {
         log::info!("preview: site security clicked (Context menus land in Phase 6)");
     }
 
-    fn toggle_library(&self, _cx: &mut App) {
-        log::info!("preview: Library clicked (Library panel lands in Phase 7)");
+    fn toggle_library(&self, cx: &mut App) {
+        let Some(session) = self.session.borrow().clone() else {
+            return;
+        };
+        cx.defer(move |cx| {
+            let _toggled = session.update(cx, ShellSession::toggle_library);
+        });
+    }
+
+    fn library_capabilities(&self) -> LibraryCapabilities {
+        FakeLibrary::capabilities()
+    }
+
+    fn library_visibility_changed(&self, section: LibrarySection, visible: bool, cx: &mut App) {
+        self.library_shown(section, visible, cx);
+    }
+
+    fn library_command(
+        &self,
+        section: LibrarySection,
+        item: Option<LibraryItemId>,
+        command: LibraryCommand,
+        cx: &mut App,
+    ) {
+        self.run_library(section, item, command, cx);
+    }
+
+    fn set_library_history_query(&self, query: &LibraryHistoryQuery, cx: &mut App) -> bool {
+        self.query_library(query, cx);
+        true
+    }
+
+    fn load_more_library_history(&self, generation: u64, cx: &mut App) -> bool {
+        self.page_library(generation, cx)
+    }
+
+    fn set_library_item_enabled(
+        &self,
+        _section: LibrarySection,
+        item: LibraryItemId,
+        enabled: bool,
+        cx: &mut App,
+    ) -> bool {
+        self.switch_library_boost(item, enabled, cx);
+        true
+    }
+
+    fn save_routing_rule(&self, draft: &RoutingDraft, cx: &mut App) -> bool {
+        self.save_library_route(draft, cx)
+    }
+
+    fn download_command(&self, id: DownloadId, command: DownloadCommand, cx: &mut App) {
+        self.run_download(id, command, cx);
     }
 
     fn refresh_downloads(&self, _cx: &mut App) {
@@ -1527,6 +1585,8 @@ impl FakeBrowser {
             | MenuKind::Theme
             | MenuKind::Page
             | MenuKind::Library
+            | MenuKind::NewTab
+            | MenuKind::Inbox
             | MenuKind::SiteData
             | MenuKind::SidebarLayout
             | MenuKind::Download

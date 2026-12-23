@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:05:01 +0530
+Subject: [PATCH 59/59] windows: Leave a frame for later while the GPU is
+ behind
+
+Once the GPU falls some frames behind, the driver blocks the thread that
+presents, which is also the one that handles input. Track the frames it has
+yet to finish, and draw at a later refresh while two are pending. Animations
+follow the clock, so they only skip a step.
+---
+ crates/gpui_platform_windows/src/events.rs    |  3 +
+ .../src/fast/frame_schedule.rs                | 22 ++++++
+ crates/gpui_platform_windows/src/window.rs    |  2 +
+ .../src/directx_renderer.rs                   |  9 +++
+ .../src/fast/composition.rs                   |  1 +
+ .../src/fast/frames_in_flight.rs              | 75 +++++++++++++++++++
+ crates/gpui_renderer_d3d11/src/fast/mod.rs    |  1 +
+ 7 files changed, 113 insertions(+)
+ create mode 100644 crates/gpui_renderer_d3d11/src/fast/frames_in_flight.rs
+
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index b39985e1..59adfd58 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -335,6 +335,9 @@ impl WindowsWindowInner {
+     }
+ 
+     fn handle_paint_msg(&self, handle: HWND) -> Option<isize> {
++        if crate::fast::frame_schedule::leave_frame_to_gpu(self, handle) {
++            return Some(0);
++        }
+         self.draw_window(handle, false)
+     }
+ 
+diff --git a/crates/gpui_platform_windows/src/fast/frame_schedule.rs b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
+index cc8a3ebf..eb212c95 100644
+--- a/crates/gpui_platform_windows/src/fast/frame_schedule.rs
++++ b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
+@@ -355,6 +355,28 @@ pub(crate) fn on_visibility_change(
+     })
+ }
+ 
++/// Leaves a frame for the next refresh while the GPU is still busy with the
++/// window's last ones: drawing it now would block input until they are done.
++/// Animations follow the clock, so they only skip a step.
++pub(crate) fn leave_frame_to_gpu(window: &WindowsWindowInner, handle: HWND) -> bool {
++    /// A GPU that a page keeps busy must not stop the window from drawing.
++    const MOST_LEFT: u32 = 8;
++    let state = &window.state;
++    let left = state.fast_frames_left.get();
++    let behind = left < MOST_LEFT
++        && state
++            .renderer
++            .try_borrow_mut()
++            .is_ok_and(|mut renderer| renderer.is_gpu_behind());
++    state
++        .fast_frames_left
++        .set(if behind { left + 1 } else { 0 });
++    if behind {
++        defer_draw(window, handle);
++    }
++    behind
++}
++
+ pub(crate) fn defer_draw(window: &WindowsWindowInner, handle: HWND) {
+     // Validate nested paints now and retry at VSync instead of spinning a modal message loop.
+     validate_current_paint(handle);
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 5bc6213f..56321637 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -63,6 +63,7 @@ pub(crate) struct WindowsWindowState {
+     pub(crate) callbacks: Callbacks,
+     pub(crate) frame_signal: Arc<PlatformFrameSignal>,
+     pub(crate) fast_frame_request: Arc<crate::fast::frame_schedule::FrameRequest>,
++    pub(crate) fast_frames_left: Cell<u32>,
+     pub(crate) input_handler: Cell<Option<PlatformInputHandler>>,
+     pub(crate) ime_enabled: Cell<bool>,
+     pub(crate) pending_surrogate: Cell<Option<u16>>,
+@@ -202,6 +203,7 @@ impl WindowsWindowState {
+             callbacks,
+             frame_signal: Arc::new(PlatformFrameSignal::new()),
+             fast_frame_request,
++            fast_frames_left: Cell::new(0),
+             input_handler: Cell::new(input_handler),
+             ime_enabled: Cell::new(true),
+             pending_surrogate: Cell::new(pending_surrogate),
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index b068eb9a..28d20b65 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -122,6 +122,7 @@ pub struct D3D11Renderer {
+     pub(crate) fast_composition: crate::fast::composition::DirectXComposition,
+     pub(crate) fast_recovery: crate::fast::device_recovery::RecoveryState,
+     pub(crate) fast_partial: crate::fast::partial::Partial,
++    pub(crate) fast_frames_in_flight: crate::fast::frames_in_flight::FramesInFlight,
+ }
+ 
+ /// Direct3D objects
+@@ -313,6 +314,7 @@ impl D3D11Renderer {
+             fast_composition: crate::fast::composition::DirectXComposition::default(),
+             fast_recovery: crate::fast::device_recovery::RecoveryState::default(),
+             fast_partial,
++            fast_frames_in_flight: crate::fast::frames_in_flight::FramesInFlight::default(),
+         })
+     }
+ 
+@@ -450,6 +452,7 @@ impl D3D11Renderer {
+     fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
+         crate::fast::layers::release_tiles(self);
+         crate::fast::composition::release(self);
++        self.fast_frames_in_flight = crate::fast::frames_in_flight::FramesInFlight::default();
+         let target = self.target;
+ 
+         unsafe {
+@@ -541,6 +544,11 @@ impl D3D11Renderer {
+         Ok(())
+     }
+ 
++    /// Whether drawing now would wait for the GPU to finish earlier frames.
++    pub fn is_gpu_behind(&mut self) -> bool {
++        crate::fast::frames_in_flight::is_behind(self)
++    }
++
+     /// Renders and presents a scene unless drawing is paused after device recovery.
+     pub fn draw(
+         &mut self,
+@@ -555,6 +563,7 @@ impl D3D11Renderer {
+         if !crate::fast::partial::draw(self, scene, background_appearance)? {
+             self.render(scene, clear_color(background_appearance))?;
+         }
++        crate::fast::frames_in_flight::mark_frame(self);
+         self.present()
+     }
+ 
+diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+index 32c5bf19..1bb41455 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+@@ -421,6 +421,7 @@ fn draw_surfaces(
+         drawn?;
+     }
+ 
++    crate::fast::frames_in_flight::mark_frame(renderer);
+     if present_base {
+         renderer.present().context("presenting base swap chain")?;
+         renderer.fast_composition.blank_base = base_blank;
+diff --git a/crates/gpui_renderer_d3d11/src/fast/frames_in_flight.rs b/crates/gpui_renderer_d3d11/src/fast/frames_in_flight.rs
+new file mode 100644
+index 00000000..1abd555b
+--- /dev/null
++++ b/crates/gpui_renderer_d3d11/src/fast/frames_in_flight.rs
+@@ -0,0 +1,75 @@
++//! Counts the frames a window has presented and the GPU has yet to finish.
++//!
++//! A driver blocks the presenting thread once the GPU falls some frames
++//! behind, and that thread handles the window's input. The platform asks here
++//! first, and leaves a frame for a later refresh instead.
++
++use std::collections::VecDeque;
++
++use gpui_util::ResultExt;
++use windows::Win32::Graphics::Direct3D11::{
++    D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, ID3D11Query,
++};
++
++use crate::D3D11Renderer as DirectXRenderer;
++
++/// One frame may still be on its way at the next refresh of a busy but
++/// healthy GPU. Two mean that it can't keep up.
++const BEHIND: usize = 2;
++
++#[derive(Default)]
++pub(crate) struct FramesInFlight {
++    /// Events that the GPU reaches when it has finished a frame, oldest first.
++    pending: VecDeque<ID3D11Query>,
++    free: Vec<ID3D11Query>,
++}
++
++/// Marks the end of a frame's drawing. Presenting it afterwards submits the mark.
++pub(crate) fn mark_frame(renderer: &mut DirectXRenderer) {
++    let Some(devices) = &renderer.devices else {
++        return;
++    };
++    let frames = &mut renderer.fast_frames_in_flight;
++    let mark = frames.free.pop().or_else(|| {
++        let event = D3D11_QUERY_DESC {
++            Query: D3D11_QUERY_EVENT,
++            MiscFlags: 0,
++        };
++        let mut query = None;
++        unsafe { devices.device.CreateQuery(&event, Some(&mut query)) }.log_err()?;
++        query
++    });
++    if let Some(mark) = mark {
++        unsafe { devices.device_context.End(&mark) };
++        frames.pending.push_back(mark);
++    }
++}
++
++/// Whether the GPU has yet to finish the window's last frames.
++pub(crate) fn is_behind(renderer: &mut DirectXRenderer) -> bool {
++    let Some(devices) = &renderer.devices else {
++        return false;
++    };
++    let frames = &mut renderer.fast_frames_in_flight;
++    while let Some(mark) = frames.pending.front() {
++        let mut finished = 0i32;
++        let asked = unsafe {
++            devices.device_context.GetData(
++                mark,
++                Some((&raw mut finished).cast()),
++                size_of_val(&finished) as u32,
++                D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
++            )
++        };
++        if asked.is_err() {
++            // The device is gone, and its events with it.
++            *frames = FramesInFlight::default();
++            return false;
++        }
++        if finished == 0 {
++            break;
++        }
++        frames.free.extend(frames.pending.pop_front());
++    }
++    frames.pending.len() >= BEHIND
++}
+diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+index 47cd485c..81efef51 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+@@ -14,6 +14,7 @@ pub(crate) mod draw_state;
+ pub(crate) mod dynamic_textures;
+ pub(crate) mod edge_shimmer;
+ pub(crate) mod frame;
++pub(crate) mod frames_in_flight;
+ pub(crate) mod globals;
+ mod keyframe_motion;
+ pub(crate) mod layers;

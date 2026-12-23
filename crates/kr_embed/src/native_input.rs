@@ -4,6 +4,14 @@
 
 #[cfg(feature = "embed-shell")]
 mod download_drag;
+#[cfg(feature = "embed-shell")]
+mod flyout_press;
+#[cfg(feature = "embed-shell")]
+mod glance_prompt;
+#[cfg(feature = "embed-shell")]
+mod keyboard_focus;
+#[cfg(feature = "embed-shell")]
+pub(super) use flyout_press::set_target as set_flyout_light_dismiss;
 
 #[cfg(feature = "embed-shell")]
 use std::num::NonZeroU32;
@@ -55,7 +63,10 @@ use {
     },
     windows::Win32::{
         Foundation::RECT,
-        Graphics::{Dwm::DwmDefWindowProc, Gdi::ClientToScreen},
+        Graphics::{
+            Dwm::{DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, DwmDefWindowProc, DwmGetWindowAttribute},
+            Gdi::ClientToScreen,
+        },
         UI::{
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
             Input::KeyboardAndMouse::{
@@ -71,11 +82,11 @@ use {
                 HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE, HTHELP, HTLEFT,
                 HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTSYSMENU, HTTOP, HTTOPLEFT, HTTOPRIGHT,
                 HTTRANSPARENT, IsZoomed, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME,
-                SWP_SHOWWINDOW, USER_DEFAULT_SCREEN_DPI, WINDOW_STYLE, WINDOWPOS, WM_CREATE,
-                WM_DPICHANGED, WM_KEYUP, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_NCHITTEST,
-                WM_NCLBUTTONDBLCLK, WM_PARENTNOTIFY, WM_POINTERHWHEEL, WM_POINTERWHEEL,
-                WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_STYLECHANGED, WM_SYSKEYUP, WM_THEMECHANGED,
-                WM_WINDOWPOSCHANGED, WS_THICKFRAME,
+                SWP_SHOWWINDOW, USER_DEFAULT_SCREEN_DPI, WINDOW_STYLE, WINDOWPOS, WM_ACTIVATE,
+                WM_CLOSE, WM_CREATE, WM_DPICHANGED, WM_KEYUP, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
+                WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_PARENTNOTIFY, WM_POINTERHWHEEL,
+                WM_POINTERWHEEL, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_STYLECHANGED, WM_SYSKEYUP,
+                WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WS_THICKFRAME,
             },
         },
     },
@@ -112,6 +123,8 @@ struct Router {
     hooks: Option<HookPair>,
     frames: HashMap<HwndKey, Frame>,
     surfaces: HashMap<HwndKey, Surface>,
+    #[cfg(feature = "embed-shell")]
+    flyout_order: u64,
 }
 
 struct HookPair {
@@ -204,6 +217,8 @@ struct FrameMetrics {
     origin: POINT,
     scale: f32,
     geometry: FrameGeometry,
+    /// The border the system draws around the window, in DIPs.
+    border: f32,
 }
 
 #[cfg(feature = "embed-shell")]
@@ -233,6 +248,17 @@ impl FrameMetrics {
         let style = WINDOW_STYLE(u32::from_ne_bytes(style.to_ne_bytes()));
         // SAFETY: As above.
         let zoomed = unsafe { IsZoomed(frame) }.as_bool();
+        let mut border = 0u32;
+        // SAFETY: The slot is a writable `u32`, as the attribute asks. Failure
+        // leaves zero, which counts as one pixel.
+        let _border = unsafe {
+            DwmGetWindowAttribute(
+                frame,
+                DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+                (&raw mut border).cast(),
+                4,
+            )
+        };
         Self {
             origin,
             scale,
@@ -248,6 +274,7 @@ impl FrameMetrics {
                 resizable: style.contains(WS_THICKFRAME) && !zoomed,
                 fullscreen: false,
             },
+            border: border.max(1) as f32 / scale,
         }
     }
 
@@ -290,7 +317,32 @@ fn frame_hit(owner: &InputState, lparam: LPARAM) -> Option<FrameHit> {
             .map(|frame| frame.metrics)
     })?;
     let snapshot = snapshot.try_borrow().ok()?;
-    Some(snapshot.hit_test_frame(metrics.client_point(lparam), &metrics.geometry))
+    let point = metrics.client_point(lparam);
+    Some(snapshot.hit_test_frame(point, &metrics.geometry, metrics.border))
+}
+
+/// Whether the point is in the Library's window but beside its panel.
+#[cfg(feature = "embed-shell")]
+fn beside_library(owner: &InputState, hwnd: HWND, lparam: LPARAM) -> bool {
+    if crate::spike::library_hwnd(owner.id) != Some(hwnd) {
+        return false;
+    }
+    let point = ROUTER.with(|router| {
+        let router = router.try_borrow().ok()?;
+        let frame = router.frames.get(&owner.frame.into())?;
+        Some(frame.metrics.client_point(lparam))
+    });
+    let snapshot = owner
+        .snapshot
+        .try_borrow()
+        .ok()
+        .and_then(|slot| slot.clone());
+    let Some((point, snapshot)) = point.zip(snapshot) else {
+        return false;
+    };
+    snapshot
+        .try_borrow()
+        .is_ok_and(|snapshot| snapshot.beside_library(point))
 }
 
 #[cfg(feature = "embed-shell")]
@@ -347,25 +399,29 @@ pub(super) fn set_frame_caption_buttons(frame: HWND, bands: [Rect; 2]) {
     });
 }
 
+/// `client` less the edges that resize the window. A `joined` toolbar keeps
+/// only the border the system draws free at the top.
 #[cfg(feature = "embed-shell")]
-pub(super) fn frame_inside_resize_border(frame: HWND, client: Rect) -> Rect {
-    let geometry = ROUTER
+pub(super) fn frame_inside_resize_border(frame: HWND, client: Rect, joined: bool) -> Rect {
+    let FrameMetrics {
+        geometry, border, ..
+    } = ROUTER
         .try_with(|router| {
             router
                 .try_borrow()
                 .ok()
-                .and_then(|r| r.frames.get(&frame.into()).map(|f| f.metrics.geometry))
+                .and_then(|r| r.frames.get(&frame.into()).map(|f| f.metrics))
         })
         .ok()
         .flatten()
         .unwrap_or_default();
     if geometry.resizable {
-        client.inset_edges(
-            geometry.resize_x,
-            geometry.resize_y,
-            geometry.resize_x,
-            geometry.resize_y,
-        )
+        let top = if joined {
+            geometry.resize_y.min(border)
+        } else {
+            geometry.resize_y
+        };
+        client.inset_edges(geometry.resize_x, top, geometry.resize_x, geometry.resize_y)
     } else {
         client
     }
@@ -433,12 +489,21 @@ fn caption_button_hit(frame: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRE
 pub(super) enum SurfaceKind {
     Chrome,
     GrabbingPopup,
+    #[cfg(feature = "embed-shell")]
+    GlancePrompt,
+    /// A card that takes clicks but never focus or keys.
+    #[cfg(feature = "embed-shell")]
+    Notice,
 }
 
 struct Surface {
     owner: Weak<InputState>,
     kind: SurfaceKind,
     visible: bool,
+    #[cfg(feature = "embed-shell")]
+    boost_serial: Option<u32>,
+    #[cfg(feature = "embed-shell")]
+    flyout: Option<flyout_press::Target>,
     identity: Rc<()>,
 }
 
@@ -463,6 +528,8 @@ pub(super) struct InputState {
     pending: Cell<Option<FocusReturn>>,
     grabbing_popups: Cell<usize>,
     active: Cell<bool>,
+    #[cfg(feature = "embed-shell")]
+    window_activation: Cell<Option<bool>>,
     size_move: Cell<bool>,
     #[cfg(feature = "embed-shell")]
     sdk_move_size: Cell<bool>,
@@ -470,6 +537,8 @@ pub(super) struct InputState {
     pointer_down: Cell<bool>,
     composing: Cell<bool>,
     text_input_active: Cell<bool>,
+    #[cfg(feature = "embed-shell")]
+    chrome_text_hwnd: Cell<Option<HWND>>,
     hover_refresh_queued: Cell<bool>,
     #[cfg(feature = "embed-shell")]
     menu_dismiss_queued: Cell<bool>,
@@ -488,6 +557,11 @@ pub(super) struct InputState {
     switcher_keys: Cell<bool>,
     retracting_sidebar: Cell<bool>,
     retracting_toolbar: Cell<bool>,
+    retracting_library: Cell<bool>,
+    #[cfg(feature = "embed-shell")]
+    library_press: Cell<bool>,
+    #[cfg(feature = "embed-shell")]
+    keyboard: keyboard_focus::KeyboardFocus,
     interaction: Cell<u64>,
     host_focus: Option<HostFocus>,
     /// The shell's host-readable state, for frame hit testing.
@@ -588,6 +662,8 @@ impl InputRegistration {
                 pending: Cell::new(None),
                 grabbing_popups: Cell::new(0),
                 active: Cell::new(true),
+                #[cfg(feature = "embed-shell")]
+                window_activation: Cell::new(None),
                 size_move: Cell::new(false),
                 #[cfg(feature = "embed-shell")]
                 sdk_move_size: Cell::new(false),
@@ -595,6 +671,8 @@ impl InputRegistration {
                 pointer_down: Cell::new(false),
                 composing: Cell::new(false),
                 text_input_active: Cell::new(false),
+                #[cfg(feature = "embed-shell")]
+                chrome_text_hwnd: Cell::new(None),
                 hover_refresh_queued: Cell::new(false),
                 #[cfg(feature = "embed-shell")]
                 menu_dismiss_queued: Cell::new(false),
@@ -613,6 +691,11 @@ impl InputRegistration {
                 switcher_keys: Cell::new(false),
                 retracting_sidebar: Cell::new(false),
                 retracting_toolbar: Cell::new(false),
+                retracting_library: Cell::new(false),
+                #[cfg(feature = "embed-shell")]
+                library_press: Cell::new(false),
+                #[cfg(feature = "embed-shell")]
+                keyboard: keyboard_focus::KeyboardFocus::default(),
                 interaction: Cell::new(0),
                 host_focus,
                 #[cfg(feature = "embed-shell")]
@@ -633,6 +716,8 @@ impl InputRegistration {
         }
         state.presented.set(presented);
         #[cfg(feature = "embed-shell")]
+        state.window_activation.set(None);
+        #[cfg(feature = "embed-shell")]
         if !presented {
             state.cancel_download_drag();
         }
@@ -645,6 +730,7 @@ impl InputRegistration {
             state.pending_popup_focus.set(None);
             state.popup_focus_queued.set(false);
             state.switcher_keys.set(false);
+            state.chrome_text_hwnd.set(None);
         }
         state.pointer_down.set(false);
         #[cfg(feature = "embed-shell")]
@@ -656,6 +742,7 @@ impl InputRegistration {
         state.key_forwarded.set(false);
         state.retracting_sidebar.set(false);
         state.retracting_toolbar.set(false);
+        state.retracting_library.set(false);
         state.reset_focus();
         let prior_id = ROUTER.with_borrow_mut(|router| {
             let frame = router.frames.get_mut(&state.frame.into())?;
@@ -669,6 +756,8 @@ impl InputRegistration {
                 if let Some(prior) = prior.filter(|other| !Rc::ptr_eq(state, other)) {
                     prior.presented.set(false);
                     #[cfg(feature = "embed-shell")]
+                    prior.window_activation.set(None);
+                    #[cfg(feature = "embed-shell")]
                     prior.cancel_download_drag();
                     prior.note_interaction();
                     prior.hover_refresh_queued.set(false);
@@ -678,6 +767,7 @@ impl InputRegistration {
                         prior.pending_menu_dismiss.set(None);
                         prior.pending_popup_focus.set(None);
                         prior.popup_focus_queued.set(false);
+                        prior.chrome_text_hwnd.set(None);
                     }
                     prior.pointer_down.set(false);
                     #[cfg(feature = "embed-shell")]
@@ -689,6 +779,7 @@ impl InputRegistration {
                     prior.key_forwarded.set(false);
                     prior.retracting_sidebar.set(false);
                     prior.retracting_toolbar.set(false);
+                    prior.retracting_library.set(false);
                     prior.reset_focus();
                     return Some(prior.id);
                 }
@@ -764,6 +855,10 @@ impl SurfaceRegistration {
                     owner: Rc::downgrade(owner),
                     kind,
                     visible: initially_visible,
+                    #[cfg(feature = "embed-shell")]
+                    boost_serial: None,
+                    #[cfg(feature = "embed-shell")]
+                    flyout: None,
                     identity: Rc::clone(&identity),
                 },
             );
@@ -917,36 +1012,53 @@ pub(super) fn arm_drain_timer(frame: HWND) {
     }
 }
 
+impl Router {
+    /// A registration can claim a hidden window without routing it to the
+    /// currently presented shell. That claim must still stop the ancestry walk.
+    fn registered_route(&self, hwnd: HWND) -> Option<(&Weak<InputState>, Option<SurfaceKind>)> {
+        if let Some(surface) = self.surfaces.get(&hwnd.into()) {
+            return Some((&surface.owner, Some(surface.kind)));
+        }
+        let frame = self.frames.get(&hwnd.into())?;
+        Some((&frame.presented, None))
+    }
+}
+
+enum RegisteredRoute {
+    Unregistered,
+    Claimed(Option<Route>),
+}
+
+fn registered_route(hwnd: HWND) -> RegisteredRoute {
+    ROUTER.with_borrow(|router| match router.registered_route(hwnd) {
+        None => RegisteredRoute::Unregistered,
+        Some((owner, surface)) => RegisteredRoute::Claimed(
+            owner
+                .upgrade()
+                .filter(|owner| owner.presented.get())
+                .map(|owner| Route { owner, surface }),
+        ),
+    })
+}
+
 fn route(mut hwnd: HWND) -> Option<Route> {
     while !hwnd.is_invalid() {
+        if let RegisteredRoute::Claimed(route) = registered_route(hwnd) {
+            return route;
+        }
         // SAFETY: Ancestor lookup accepts an HWND value and returns null if it is gone.
         let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
         if root.is_invalid() {
             return None;
         }
-        loop {
-            if let Some(route) = ROUTER.with_borrow(|router| {
-                if let Some(surface) = router.surfaces.get(&hwnd.into()) {
-                    return Some(surface.owner.upgrade().map(|owner| Route {
-                        owner,
-                        surface: Some(surface.kind),
-                    }));
-                }
-                let frame = router.frames.get(&hwnd.into())?;
-                Some(frame.presented.upgrade().map(|owner| Route {
-                    owner,
-                    surface: None,
-                }))
-            }) {
-                return route.filter(|route| route.owner.presented.get());
-            }
-            if hwnd == root {
-                break;
-            }
+        while hwnd != root {
             // SAFETY: GA_PARENT walks child ancestry without substituting the top-level owner.
             hwnd = unsafe { GetAncestor(hwnd, GA_PARENT) };
             if hwnd.is_invalid() {
                 return None;
+            }
+            if let RegisteredRoute::Claimed(route) = registered_route(hwnd) {
+                return route;
             }
         }
         // SAFETY: The top-level owner continues the search for the nearest browser frame.
@@ -1044,6 +1156,9 @@ impl InputState {
             kr_shell::ChromeSurface::ToolbarReveal => {
                 self.retracting_toolbar.replace(retracting) != retracting
             }
+            kr_shell::ChromeSurface::Library => {
+                self.retracting_library.replace(retracting) != retracting
+            }
             kr_shell::ChromeSurface::Sidebar
             | kr_shell::ChromeSurface::Toolbar
             | kr_shell::ChromeSurface::Onboarding => false,
@@ -1058,6 +1173,7 @@ impl InputState {
         match surface {
             kr_shell::ChromeSurface::SidebarReveal => self.retracting_sidebar.get(),
             kr_shell::ChromeSurface::ToolbarReveal => self.retracting_toolbar.get(),
+            kr_shell::ChromeSurface::Library => self.retracting_library.get(),
             kr_shell::ChromeSurface::Sidebar
             | kr_shell::ChromeSurface::Toolbar
             | kr_shell::ChromeSurface::Onboarding => false,
@@ -1077,6 +1193,7 @@ impl InputState {
             s.presented
                 && s.menu_id.is_none()
                 && !s.command_bar_open
+                && !s.library_open
                 && !s.editor_open
                 && !s.modal_open
         })
@@ -1140,6 +1257,37 @@ impl InputState {
                     .and_then(|snapshot| snapshot.try_borrow().ok().map(|s| s.command_bar_open))
             })
             .unwrap_or(false)
+    }
+
+    #[cfg(feature = "embed-shell")]
+    fn library_shown(&self) -> bool {
+        self.snapshot
+            .try_borrow()
+            .ok()
+            .and_then(|slot| {
+                slot.as_ref()
+                    .and_then(|snapshot| snapshot.try_borrow().ok().map(|s| s.library_shown))
+            })
+            .unwrap_or(false)
+    }
+
+    /// Whether the press behind the current click already closed the Library.
+    /// Its button must not open it again.
+    #[cfg(feature = "embed-shell")]
+    pub(super) fn take_library_press(&self) -> bool {
+        self.library_press.replace(false)
+    }
+
+    #[cfg(feature = "embed-shell")]
+    fn boost_serial(&self) -> Option<u32> {
+        let slot = self.snapshot.try_borrow().ok()?;
+        slot.as_ref()?.try_borrow().ok()?.boost_serial
+    }
+
+    #[cfg(feature = "embed-shell")]
+    fn inline_rename_id(&self) -> Option<gpui::EntityId> {
+        let slot = self.snapshot.try_borrow().ok()?;
+        slot.as_ref()?.try_borrow().ok()?.inline_rename
     }
 
     #[cfg(feature = "embed-shell")]
@@ -1286,6 +1434,7 @@ impl InputState {
 
     #[cfg(feature = "embed-shell")]
     pub(super) fn enter_text_focus(&self, target_hwnd: Option<HWND>) {
+        self.chrome_text_hwnd.set(target_hwnd);
         if !self.begin_text_focus() {
             return;
         }
@@ -1301,6 +1450,7 @@ impl InputState {
     /// still be queued asynchronously, and completes Win32 focus once shown.
     #[cfg(feature = "embed-shell")]
     pub(super) fn enter_popup_text_focus(&self, popup_hwnd: Option<HWND>) {
+        self.chrome_text_hwnd.set(None);
         if !self.begin_text_focus() {
             return;
         }
@@ -1427,6 +1577,7 @@ impl InputState {
     /// the preceding text session into a pointer loan, then queues focus return.
     #[cfg(feature = "embed-shell")]
     pub(super) fn clear_text_input(&self) {
+        self.chrome_text_hwnd.set(None);
         self.pending_popup_focus.set(None);
         self.text_input_active.set(false);
         self.queue_focus_return();
@@ -1442,6 +1593,7 @@ impl InputState {
         self.pending_popup_focus.set(None);
         self.text_input_active.set(false);
         self.focus.borrow_mut().enter(FocusOwner::KeyboardChrome);
+        self.note_keyboard_in_chrome();
         if let Some(hwnd) = target_hwnd
             && !hwnd.is_invalid()
             // SAFETY: Visibility and enabled state are read-only checks on this UI thread.
@@ -1538,6 +1690,10 @@ impl InputState {
                 self.grabbing_popups.get() != 0 || snap.menu_id.is_some(),
             );
             focus.set_surface(FocusSurface::Search, snap.command_bar_open);
+            focus.set_surface(
+                FocusSurface::Library,
+                snap.library_open || self.retracting_library.get(),
+            );
             focus.set_surface(FocusSurface::Editor, snap.editor_open);
             focus.set_surface(FocusSurface::Modal, snap.modal_open);
         } else {
@@ -1619,10 +1775,18 @@ impl InputState {
 
     pub(super) fn queue_focus_return(&self) {
         self.sync_focus_surfaces();
+        if self.pending.get().is_some() {
+            return;
+        }
+        let focus = self.focus.borrow();
+        if !self.ownership_allows_return(&focus, focus.generation()) {
+            return;
+        }
+        drop(focus);
         let Some(target) = self.resolve_restore_target() else {
             return;
         };
-        if self.pending.get().is_some() || !self.can_restore(target) {
+        if !self.can_restore(target) {
             return;
         }
         let Some(message) =
@@ -1921,12 +2085,30 @@ fn dispatch_removed(message: &mut MSG) {
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_POINTERWHEEL | WM_POINTERHWHEEL => InputEvent::Wheel,
         _ => return,
     };
+    #[cfg(feature = "embed-shell")]
+    let started = crate::stats::ui_stats_enabled().then(std::time::Instant::now);
     let Some(Route { owner, surface }) = route(message.hwnd) else {
         return;
     };
+    #[cfg(feature = "embed-shell")]
+    let _timing = started.map(|started| crate::stats::InputTiming {
+        shell: owner.id,
+        started,
+        hover: false,
+    });
     let is_key_down = matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN);
     if is_key_down {
         owner.record_key_down(*message);
+        #[cfg(feature = "embed-shell")]
+        owner.library_press.set(false);
+    }
+    #[cfg(feature = "embed-shell")]
+    if matches!(event, InputEvent::Press | InputEvent::NcPress)
+        && owner.has_visible_grabbing_popup()
+        && flyout_press::dismiss(&owner, message, surface == Some(SurfaceKind::Chrome))
+    {
+        message.message = WM_NULL;
+        return;
     }
     // A press anywhere but the search bar or a popup over it dismisses the
     // search bar before the press is dispatched, without consuming it
@@ -1937,6 +2119,19 @@ fn dispatch_removed(message: &mut MSG) {
         && owner.command_bar_open()
     {
         crate::spike::dismiss_command_bar_from_input(owner.id);
+    }
+    // The Library closes the same way. Its own window routes as a chrome
+    // surface, so the press is told apart by HWND (`shell_view.cpp:1400`).
+    #[cfg(feature = "embed-shell")]
+    if matches!(event, InputEvent::Press | InputEvent::NcPress)
+        && surface != Some(SurfaceKind::GrabbingPopup)
+    {
+        let dismisses =
+            owner.library_shown() && crate::spike::library_hwnd(owner.id) != Some(message.hwnd);
+        owner.library_press.set(dismisses);
+        if dismisses {
+            crate::spike::dismiss_library_from_input(owner.id);
+        }
     }
     #[cfg(feature = "embed-shell")]
     if matches!(event, InputEvent::Press | InputEvent::NcPress)
@@ -1961,6 +2156,24 @@ fn dispatch_removed(message: &mut MSG) {
         (InputEvent::Press, Some(SurfaceKind::Chrome)) => {
             owner.note_interaction();
             owner.pointer_down.set(true);
+            #[cfg(feature = "embed-shell")]
+            if owner
+                .chrome_text_hwnd
+                .get()
+                .is_some_and(|hwnd| hwnd != message.hwnd)
+                && let Some(rename) = owner.inline_rename_id()
+            {
+                crate::spike::cancel_inline_rename_from_chrome(owner.id, rename);
+            }
+            #[cfg(feature = "embed-shell")]
+            if owner.space_creation_active()
+                && owner
+                    .chrome_text_hwnd
+                    .get()
+                    .is_some_and(|hwnd| hwnd != message.hwnd)
+            {
+                crate::spike::leave_space_creation_from_input(owner.id);
+            }
             #[cfg(feature = "embed-shell")]
             owner.pending_popup_focus.set(None);
             // SAFETY: Read-only focus query on this UI thread (`shell_view.cpp:2676-2679`).
@@ -1989,6 +2202,12 @@ fn dispatch_removed(message: &mut MSG) {
             #[cfg(feature = "embed-shell")]
             if owner.text_input_active.get() {
                 crate::spike::cancel_inline_rename_from_input(owner.id);
+            }
+            // Also while one of the form's popups has the keyboard: closing it
+            // must not take the keyboard back from the page.
+            #[cfg(feature = "embed-shell")]
+            if owner.space_creation_active() {
+                crate::spike::leave_space_creation_from_input(owner.id);
             }
             // Only chrome presses hold reveals and focus returns open
             // (`shell_view.cpp:2183`). A page press's release can land on a
@@ -2038,6 +2257,11 @@ fn dispatch_removed(message: &mut MSG) {
             }
             owner.queue_hover_refresh();
         }
+        #[cfg(feature = "embed-shell")]
+        (InputEvent::Press, Some(SurfaceKind::GlancePrompt | SurfaceKind::Notice)) => {
+            owner.note_interaction();
+            owner.queue_hover_refresh();
+        }
         (InputEvent::Press, Some(SurfaceKind::GrabbingPopup)) => {
             owner.note_interaction();
             owner.pointer_down.set(true);
@@ -2049,7 +2273,10 @@ fn dispatch_removed(message: &mut MSG) {
                 owner.sync_focus_surfaces();
                 if owner.focus.borrow().owner() != FocusOwner::Transient {
                     #[cfg(feature = "embed-shell")]
-                    owner.pending_popup_focus.set(None);
+                    {
+                        owner.pending_popup_focus.set(None);
+                        owner.note_keyboard_in_chrome();
+                    }
                     owner.page_target.set(None);
                     owner.focus.borrow_mut().enter(FocusOwner::KeyboardChrome);
                 }
@@ -2234,9 +2461,9 @@ unsafe extern "system" fn removed_message(code: i32, wparam: WPARAM, lparam: LPA
         // SAFETY: WH_GETMESSAGE passes a writable LPMSG for this nonnegative notification.
         let message = unsafe { &mut *(lparam.0 as *mut MSG) };
         #[cfg(feature = "embed-shell")]
-        if try_handle_switcher_key(message) {
+        if try_handle_switcher_key(message) || glance_prompt::try_handle_key(message) {
             message.message = WM_NULL;
-            // SAFETY: Forward consumed switcher message as WM_NULL.
+            // SAFETY: Forward the consumed native shortcut as WM_NULL.
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };
         }
         #[cfg(feature = "embed-shell")]
@@ -2335,6 +2562,14 @@ unsafe extern "system" fn focus_changed(code: i32, wparam: WPARAM, lparam: LPARA
         if let Some(from) = &from {
             if to.as_ref().is_none_or(|to| to.owner.id != from.owner.id) {
                 from.owner.note_interaction();
+            }
+            #[cfg(feature = "embed-shell")]
+            if from.surface.is_some()
+                && to
+                    .as_ref()
+                    .is_none_or(|to| to.owner.id != from.owner.id || to.surface.is_none())
+            {
+                from.owner.note_keyboard_left_chrome();
             }
             match to {
                 Some(to) if from.owner.id == to.owner.id => {
@@ -2503,6 +2738,9 @@ unsafe extern "system" fn frame_proc(
             if let Some(owner) = &owner {
                 crate::spike::refresh_titlebar_from_frame(owner.id);
                 if frame_presentation_changed(message, lparam) {
+                    if message == WM_WINDOWPOSCHANGED {
+                        crate::spike::open_surfaces_with_frame(owner.id);
+                    }
                     crate::spike::restack_surfaces(owner.id);
                 }
             }
@@ -2512,6 +2750,7 @@ unsafe extern "system" fn frame_proc(
         // starts at the top of the sibling order.
         WM_SHOWWINDOW if wparam.0 != 0 => {
             if let Some(owner) = &owner {
+                crate::spike::open_surfaces_with_frame(owner.id);
                 crate::spike::restack_surfaces(owner.id);
             }
         }
@@ -2523,6 +2762,8 @@ unsafe extern "system" fn frame_proc(
         _ => {}
     }
     if let Some(owner) = owner {
+        #[cfg(feature = "embed-shell")]
+        owner.observe_window_activation(message, wparam, lparam);
         match message {
             WM_ACTIVATEAPP => {
                 owner.note_interaction();
@@ -2603,6 +2844,104 @@ unsafe extern "system" fn frame_proc(
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
+#[cfg(feature = "embed-shell")]
+impl InputState {
+    pub(super) fn window_activation(&self) -> Option<bool> {
+        self.window_activation.get()
+    }
+
+    /// An HWND must belong to this shell all the way back to the browser frame.
+    /// In particular, a popup owned by a separate tool window does not qualify.
+    fn owns_activation_target(&self, mut hwnd: HWND) -> bool {
+        while hwnd != self.frame {
+            let registered = ROUTER.with_borrow(|router| {
+                router.surfaces.get(&hwnd.into()).is_some_and(|surface| {
+                    surface.kind == SurfaceKind::GrabbingPopup
+                        && surface
+                            .owner
+                            .upgrade()
+                            .is_some_and(|owner| owner.id == self.id)
+                })
+            });
+            if !registered {
+                return false;
+            }
+            // SAFETY: Read the owner of a live registered HWND on the UI thread.
+            let Ok(owner) = (unsafe { GetWindow(hwnd, GW_OWNER) }) else {
+                return false;
+            };
+            hwnd = owner;
+        }
+        true
+    }
+
+    fn observe_window_activation(&self, message: u32, wparam: WPARAM, lparam: LPARAM) {
+        let active = match message {
+            WM_ACTIVATE => {
+                let peer = HWND(lparam.0 as *mut c_void);
+                wparam.0 & 0xffff != 0 || self.owns_activation_target(peer)
+            }
+            // Only WM_ACTIVATE identifies the window on app activation.
+            WM_ACTIVATEAPP if wparam.0 == 0 => false,
+            _ => return,
+        };
+        if self.window_activation.replace(Some(active)) != Some(active) {
+            if let Some(serial) = self.boost_serial() {
+                log::info!(target: "krypton_ui::popup_lifecycle",
+                    "boost: serial {serial} effective activation={active}, msg={message:#x}, peer={:#x}",
+                    lparam.0);
+            }
+            crate::spike::queue_window_activation(self.id);
+        }
+    }
+}
+
+#[cfg(feature = "embed-shell")]
+pub(super) fn trace_boost_popup(hwnd: HWND, serial: Option<u32>) {
+    let tracked = ROUTER.with_borrow_mut(|router| {
+        let Some(surface) = router.surfaces.get_mut(&hwnd.into()) else {
+            return false;
+        };
+        surface.boost_serial = serial;
+        true
+    });
+    if let Some(serial) = serial {
+        log::info!(target: "krypton_ui::popup_lifecycle",
+            "boost: serial {serial} native popup hwnd={:#x}, tracked={tracked}", hwnd.0.addr());
+    }
+}
+
+#[cfg(feature = "embed-shell")]
+fn trace_boost_surface_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) {
+    if !matches!(
+        message,
+        WM_SHOWWINDOW | WM_ACTIVATE | WM_CLOSE | WM_NCDESTROY
+    ) {
+        return;
+    }
+    let serial = ROUTER.with_borrow(|router| router.surfaces.get(&hwnd.into())?.boost_serial);
+    let Some(serial) = serial else { return };
+    let hwnd = hwnd.0.addr();
+    match message {
+        WM_SHOWWINDOW => {
+            log::info!(target: "krypton_ui::popup_lifecycle",
+                "boost: serial {serial} hwnd={hwnd:#x} native shown={}, reason={}", wparam.0 != 0, lparam.0);
+        }
+        WM_ACTIVATE => {
+            log::info!(target: "krypton_ui::popup_lifecycle",
+                "boost: serial {serial} hwnd={hwnd:#x} native active={}, peer={:#x}",
+                wparam.0 & 0xffff != 0, lparam.0);
+        }
+        WM_CLOSE => {
+            log::info!(target: "krypton_ui::popup_lifecycle", "boost: serial {serial} hwnd={hwnd:#x} native close");
+        }
+        WM_NCDESTROY => {
+            log::info!(target: "krypton_ui::popup_lifecycle", "boost: serial {serial} hwnd={hwnd:#x} native destroy");
+        }
+        _ => {}
+    }
+}
+
 unsafe extern "system" fn surface_proc(
     hwnd: HWND,
     message: u32,
@@ -2611,6 +2950,19 @@ unsafe extern "system" fn surface_proc(
     _: usize,
     _: usize,
 ) -> LRESULT {
+    #[cfg(feature = "embed-shell")]
+    {
+        trace_boost_surface_message(hwnd, message, wparam, lparam);
+        if matches!(message, WM_ACTIVATE | WM_ACTIVATEAPP)
+            && let Some(Route {
+                owner,
+                surface: Some(SurfaceKind::GrabbingPopup),
+            }) = route(hwnd)
+            && owner.owns_activation_target(hwnd)
+        {
+            owner.observe_window_activation(message, wparam, lparam);
+        }
+    }
     match message {
         // Move and resize areas under a chrome surface belong to the frame
         // (`NativeFrame::IslandProcedure`, `native_frame.cpp:381-387`). A child
@@ -2621,7 +2973,8 @@ unsafe extern "system" fn surface_proc(
                 owner,
                 surface: Some(SurfaceKind::Chrome),
             }) = route(hwnd)
-                && frame_hit(&owner, lparam).is_some_and(|hit| hit != FrameHit::Client)
+                && (frame_hit(&owner, lparam).is_some_and(|hit| hit != FrameHit::Client)
+                    || beside_library(&owner, hwnd, lparam))
             {
                 return LRESULT(isize::try_from(HTTRANSPARENT).unwrap_or(-1));
             }

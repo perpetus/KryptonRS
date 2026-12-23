@@ -15,7 +15,7 @@ use kr_core::{
 };
 use kr_ui::{
     PopupShadowDepth, PopupShadowInsets, Theme,
-    tokens::{search::OVERLAY, settings::QUICK_WINDOW},
+    tokens::{motion::launcher, search::OVERLAY, settings::QUICK_WINDOW},
 };
 
 use crate::chrome::popup_backdrop::PopupBackdropRectPx;
@@ -27,9 +27,10 @@ pub(crate) struct CommandBarGeometry {
     pub(crate) address_only: bool,
     pub(crate) corner_radius_dip: f32,
     pub(crate) input_height_dip: f32,
-    pub(crate) bounded_results_dip: f32,
+    pub(crate) results_height: Pixels,
     pub(crate) card_bounds: Rect,
     pub(crate) shadow_insets: PopupShadowInsets,
+    pub(crate) launcher_headroom: Pixels,
     pub(crate) show_shadows: bool,
     pub(crate) window_bounds: Rect,
     pub(crate) backdrop_rect_px: PopupBackdropRectPx,
@@ -41,9 +42,17 @@ impl CommandBarGeometry {
     #[must_use]
     pub(crate) fn local_card_bounds(&self) -> Bounds<Pixels> {
         Bounds::new(
-            point(self.shadow_insets.left_dip(), self.shadow_insets.top_dip()),
+            point(self.shadow_insets.left_dip(), self.top_inset()),
             size(px(self.card_bounds.width), px(self.card_bounds.height)),
         )
+    }
+
+    pub(super) const fn floating(&self) -> bool {
+        !self.attached && !self.address_only
+    }
+
+    pub(super) fn top_inset(&self) -> Pixels {
+        self.shadow_insets.top_dip() + self.launcher_headroom
     }
 
     /// Computes deterministic card, shadow, and backdrop geometry from `Store`
@@ -101,59 +110,34 @@ impl CommandBarGeometry {
             f32::from(OVERLAY.input_height)
         };
 
-        let result_count = if address_only {
-            0
-        } else {
-            bar.suggestions.len() + usize::from(clipboard_row)
-        };
-        let has_results = result_count != 0;
-        let separator_h = if has_results {
-            f32::from(theme.spacing.separator_thickness) + f32::from(OVERLAY.separator_gap)
-        } else {
-            0.0
-        };
-        let measured_input = input_height_dip + separator_h;
-        let results_viewport = compute_search_results_max_height(client, measured_input);
-        let results_bottom_margin = f32::from(OVERLAY.results_bottom_margin);
-        let row_height = f32::from(OVERLAY.row_height);
-
-        // Two-pass fixed height: initial estimate places the card inside the
-        // viewport so `available` for attached mode yields `bounded_results`,
-        // then total height clamps cleanly to the actual list height.
-        let initial_results_h = if has_results {
-            ((result_count as f32) * row_height).min(results_viewport) + results_bottom_margin
-        } else {
-            0.0
-        };
-        let initial_total_h = 2.0 * border_w + measured_input + initial_results_h;
-        let root_font_size = f32::from(theme.typography.size);
-        let first_bounds = if address_only {
-            anchor
-        } else if attached {
-            compute_attached_search_box_bounds(client, anchor, initial_total_h)
-        } else {
-            compute_search_box_bounds(client, initial_total_h, root_font_size)
-        };
-
-        let available = if address_only {
-            first_bounds.height
-        } else if attached {
-            (popup_viewport(client).bottom() - first_bounds.y).max(0.0)
+        let divider = f32::from(theme.spacing.separator_thickness + OVERLAY.separator_gap);
+        let has_results = result_count(bar, clipboard_row) != 0;
+        let measured_input = input_height_dip + if has_results { divider } else { 0.0 };
+        let available = if attached {
+            (popup_viewport(client).bottom() - anchor.y).max(0.0)
         } else {
             popup_viewport(client).height
         };
-        let bounded_results_dip = if attached {
-            results_viewport
-                .min((available - measured_input - 2.0 * border_w - results_bottom_margin).max(0.0))
+        let viewport = compute_search_results_max_height(client, measured_input).min(
+            (available
+                - measured_input
+                - 2.0 * border_w
+                - f32::from(OVERLAY.results_bottom_margin))
+            .max(0.0),
+        );
+        let results_height = if address_only {
+            px(0.0)
         } else {
-            results_viewport
+            measure_results(bar, clipboard_row, px(viewport), theme)
         };
-        let actual_results_h = if has_results && bounded_results_dip > 0.0 {
-            ((result_count as f32) * row_height).min(bounded_results_dip) + results_bottom_margin
-        } else {
-            0.0
-        };
-        let total_height = 2.0 * border_w + measured_input + actual_results_h;
+        let total_height = 2.0 * border_w
+            + input_height_dip
+            + if results_height > px(0.0) {
+                divider + f32::from(results_height + OVERLAY.results_bottom_margin)
+            } else {
+                0.0
+            };
+        let root_font_size = f32::from(theme.scale_font(theme.typography.size));
         let card_bounds = if address_only {
             anchor
         } else if attached {
@@ -176,7 +160,13 @@ impl CommandBarGeometry {
         };
 
         let left_dip = f32::from(shadow_insets.left_dip());
-        let top_dip = f32::from(shadow_insets.top_dip());
+        // The native popup needs client space above the card even with shadows disabled.
+        let launcher_headroom = if attached {
+            px(0.0)
+        } else {
+            (launcher::DROP - shadow_insets.top_dip()).max(px(0.0))
+        };
+        let top_dip = f32::from(shadow_insets.top_dip() + launcher_headroom);
         let right_dip = f32::from(shadow_insets.right_dip());
         let bottom_dip = f32::from(shadow_insets.bottom_dip());
         let window_bounds = Rect {
@@ -191,7 +181,7 @@ impl CommandBarGeometry {
         )]
         let backdrop_rect_px = PopupBackdropRectPx {
             x_px: shadow_insets.left_px.cast_signed(),
-            y_px: shadow_insets.top_px.cast_signed(),
+            y_px: (top_dip * scale).round() as i32,
             width_px: ((card_bounds.width * scale).round() as i32).max(1),
             height_px: ((card_bounds.height * scale).round() as i32).max(1),
         };
@@ -201,12 +191,66 @@ impl CommandBarGeometry {
             address_only,
             corner_radius_dip,
             input_height_dip,
-            bounded_results_dip,
+            results_height,
             card_bounds,
             shadow_insets,
+            launcher_headroom,
             show_shadows,
             window_bounds,
             backdrop_rect_px,
         })
     }
+}
+
+// The WinUI minimum grows for the tallest column plus its padding and border.
+pub(super) fn row_height(rich_image: bool, clipboard: bool, theme: &Theme) -> Pixels {
+    let artwork = if rich_image {
+        OVERLAY.rich_image_size
+    } else {
+        theme.spacing.icon_size
+    };
+    let title = theme.scale_font(theme.typography.size) * OVERLAY.line_height;
+    let text = if clipboard {
+        title + theme.scale_font(theme.typography.size_small) * OVERLAY.line_height
+    } else {
+        title
+    };
+    let content = (artwork + OVERLAY.icon_padding * 2.0)
+        .max(text)
+        .max(OVERLAY.action_chip_size);
+    OVERLAY
+        .row_height
+        .max(content + (OVERLAY.row_padding_block + OVERLAY.row_border_width) * 2.0)
+}
+
+fn measure_results(bar: &CommandBar<'_>, clipboard: bool, max: Pixels, theme: &Theme) -> Pixels {
+    let prefix = if clipboard {
+        row_height(false, true, theme)
+    } else {
+        px(0.0)
+    };
+    if bar.waiting {
+        return (prefix + row_height(false, false, theme) * f32::from(launcher::PLACEHOLDER_COUNT))
+            .min(max);
+    }
+    bar.suggestions
+        .iter()
+        .try_fold(prefix, |height, row| {
+            let next = height + row_height(row.rich_image && row.icon.is_some(), false, theme);
+            (next < max).then_some(next)
+        })
+        .unwrap_or(max)
+        .min(max)
+}
+
+pub(super) fn result_count(bar: &CommandBar<'_>, clipboard_row: bool) -> usize {
+    if bar.address_only {
+        return 0;
+    }
+    let host_count = if bar.waiting {
+        usize::from(launcher::PLACEHOLDER_COUNT)
+    } else {
+        bar.suggestions.len()
+    };
+    host_count + usize::from(clipboard_row)
 }

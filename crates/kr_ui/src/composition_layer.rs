@@ -1,20 +1,11 @@
 //! Element scope for an opt-in retained compositor surface.
 
-use std::{ffi::OsStr, sync::OnceLock};
-
 use gpui::{
     AnyElement, App, Bounds, CompositionSurfaceId, Element, ElementId, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, Pixels, Window,
 };
 
-/// Whether the user enabled the system compositor probe for this process.
-#[must_use]
-pub fn system_composition_probe_enabled() -> bool {
-    static PROBE: OnceLock<bool> = OnceLock::new();
-    *PROBE.get_or_init(|| {
-        std::env::var_os("GPUI_SYSTEM_COMPOSITION_PROBE").as_deref() == Some(OsStr::new("1"))
-    })
-}
+pub use gpui::system_composition_enabled;
 
 /// Paints a child on a dedicated GPUI composition surface.
 pub struct CompositionLayer {

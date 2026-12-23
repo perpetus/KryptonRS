@@ -5,8 +5,8 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Div, Font, IntoElement, Path, PathBuilder, Pixels, Rgba,
-    Role, SharedString, TextRun, Window, canvas, div, point, px,
+    App, Bounds, ClickEvent, Div, Font, IntoElement, Path, PathBuilder, Pixels, Rgba, Role,
+    SharedString, Stateful, TextRun, Window, canvas, div, point, px,
 };
 use kr_core::{core::ids::FolderId, model::multi_page::split::MAX_SPLIT_MEMBERS};
 use kr_ui::{EllipsisCache, Icon, IconRole, IconView, Theme, tokens::tabs::HORIZONTAL_TABS};
@@ -103,7 +103,7 @@ pub(crate) fn render_folder_chip(
     caption_collector: &Rc<RefCell<CaptionControlsCollector>>,
     window: &Window,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
+) -> Stateful<Div> {
     let h = HORIZONTAL_TABS;
     let pad_in = f32::from(theme.spacing.tab_padding);
     let chev_w = f32::from(h.chevron_gap) + f32::from(h.folder_chevron_size);
@@ -191,7 +191,6 @@ pub(crate) fn render_folder_chip(
                 ),
         )
         .on_click(on_click)
-        .into_any_element()
 }
 
 /// Renders the attached active tab body (`tab_list.cpp:834-840`): top to the

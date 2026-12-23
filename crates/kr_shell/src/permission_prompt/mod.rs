@@ -89,6 +89,7 @@ impl PermissionPromptHost {
             view.prepare_hidden(window, cx);
             window.hide_anchored_popup();
             host.popup_visibility_changed(window, false);
+            view.play_exit(window, cx);
         });
         if updated.is_err() {
             self.popup = None;

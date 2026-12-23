@@ -116,7 +116,9 @@ impl ShelfEntries {
             .flatten()
             .find(|row| row.id == id)?
             .motion?;
-        (now < motion.start + motion.duration).then(|| motion.sample(now))
+        // A row that has left stays away until the last one has too.
+        let entered = motion.opening && now >= motion.start + motion.duration;
+        (!entered).then(|| motion.sample(now))
     }
 
     pub(super) fn running(&self, now: Instant) -> bool {

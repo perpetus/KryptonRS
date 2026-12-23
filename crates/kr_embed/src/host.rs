@@ -17,7 +17,7 @@ use gpui::{
     AnyWindowHandle, App, AsyncApp, Bounds, Context, IntoElement, Render, Window, WindowHandle,
     div, point, px, size,
 };
-use kr_core::core::geometry::Rect;
+use kr_core::{core::geometry::Rect, layout::window_buttons::WindowButtonTargets};
 use kr_shell::{PopupAnchorCallback, ShellHost, TextInputSurface, ToolWindowKind};
 use log::Level;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -39,7 +39,7 @@ use crate::{
     native_input::{InputState, SurfaceKind, SurfaceRegistration},
     snapshot::ShellSnapshot,
     surfaces::SteadySurfaces,
-    tool_window::{ToolWindowConfig, ToolWindowHandle},
+    tool_window::{ToolWindowConfig, ToolWindowHandle, apply_tool_titlebar_theme},
 };
 
 struct PopupAnchorView;
@@ -66,6 +66,7 @@ struct PopupAnchorState {
 pub(super) struct EmbedHost {
     id: crate::registry::ShellId,
     frame: HWND,
+    theme_owner: Cell<Option<gpui::EntityId>>,
     host: Rc<BrowserCallbacks>,
     input: Rc<InputState>,
     snapshot: Rc<RefCell<ShellSnapshot>>,
@@ -90,6 +91,7 @@ impl EmbedHost {
         Self {
             id,
             frame,
+            theme_owner: Cell::new(None),
             host,
             input,
             snapshot,
@@ -101,6 +103,10 @@ impl EmbedHost {
             alive,
             popup_anchor: Rc::new(RefCell::new(PopupAnchorState::default())),
         }
+    }
+
+    pub(super) fn bind_theme_owner(&self, owner: gpui::EntityId) {
+        self.theme_owner.set(Some(owner));
     }
 
     pub(super) fn attach_surfaces(&self, surfaces: Rc<SteadySurfaces>) {
@@ -227,6 +233,21 @@ impl EmbedHost {
         self.popup_anchor.borrow_mut().registration = None;
     }
 
+    fn update_caption_input(&self, update: impl FnOnce(&mut ShellSnapshot)) {
+        let stale = if let Ok(mut snapshot) = self.snapshot.try_borrow_mut() {
+            update(&mut snapshot);
+            snapshot.caption_input_stale()
+        } else {
+            // Snapshot borrows are short and never span a GPUI frame, so this
+            // should not happen; the controls stay stale until they change.
+            log::warn!("embed: caption controls skipped while the snapshot was borrowed");
+            false
+        };
+        if stale {
+            self.input.queue_hover_refresh();
+        }
+    }
+
     fn show_anchor_hwnd(&self, hwnd: HWND) {
         let snap = self.snapshot.borrow();
         place_and_show_anchor(hwnd, &snap, &self.popup_anchor);
@@ -274,6 +295,33 @@ fn place_and_show_anchor(
 }
 
 impl ShellHost for EmbedHost {
+    fn interaction_generation(&self) -> Option<u64> {
+        Some(self.input.interaction())
+    }
+
+    fn sync_theme_backdrops(&self, owner: gpui::EntityId, cx: &mut App) {
+        let theme = kr_ui::theme_for_window(Some(owner), cx);
+        let dark = theme.appearance == kr_ui::Appearance::Dark;
+        let high_contrast = theme.system.high_contrast;
+        let updates = {
+            let handles = self.tool_windows.borrow();
+            [
+                ToolWindowKind::Settings,
+                ToolWindowKind::TaskManager,
+                ToolWindowKind::SitePermissions,
+            ]
+            .map(|kind| {
+                handles
+                    .get(&kind)?
+                    .prepare_titlebar_theme(dark, high_contrast)
+            })
+        };
+        for (hwnd, dark) in updates.into_iter().flatten() {
+            apply_tool_titlebar_theme(hwnd, dark);
+        }
+        kr_platform_win::winappsdk::sync_window_backdrops(owner, cx);
+    }
+
     fn new_clipboard_link(&self) -> Option<String> {
         kr_platform_win::new_clipboard_link()
     }
@@ -324,15 +372,19 @@ impl ShellHost for EmbedHost {
             .then(|| self.input.download_file_drag(source))
     }
 
+    fn set_window_buttons(&self, targets: WindowButtonTargets) {
+        self.update_caption_input(|snapshot| snapshot.set_window_buttons(targets));
+    }
+
     fn set_caption_controls(&self, controls: Option<&[Rect]>) {
-        // Frame hit testing reads the snapshot on every WM_NCHITTEST, so the
-        // new controls take effect without a push to the frame.
-        if let Ok(mut snapshot) = self.snapshot.try_borrow_mut() {
-            snapshot.set_caption_controls(controls);
-        } else {
-            // Snapshot borrows are short and never span a GPUI frame, so this
-            // should not happen; the controls stay stale until they change.
-            log::warn!("embed: caption controls skipped while the snapshot was borrowed");
+        // Frame hit testing reads the snapshot on every WM_NCHITTEST. The
+        // title bar's own regions follow with the next hover refresh.
+        self.update_caption_input(|snapshot| snapshot.set_caption_controls(controls));
+    }
+
+    fn start_window_move(&self) {
+        if self.alive.get() {
+            crate::window_move::start(self.frame);
         }
     }
 
@@ -438,7 +490,11 @@ impl ShellHost for EmbedHost {
 
         let anchor_state = Rc::clone(&self.popup_anchor);
         let input_state = Rc::clone(&self.input);
+        let theme_owner = self.theme_owner.get();
         let open_window = cx.open_window(options, move |window, cx| {
+            if let Some(owner) = theme_owner {
+                window.set_context_entity(owner, cx);
+            }
             if let Some(hwnd) = native_handle(window) {
                 let mut state = anchor_state.borrow_mut();
                 state.hwnd = Some(hwnd);
@@ -506,6 +562,64 @@ impl ShellHost for EmbedHost {
 
     fn popup_visibility_changed(&self, window: &Window, open: bool) {
         self.on_popup_visibility_changed(window, open);
+    }
+
+    fn glance_prompt_visibility_changed(&self, window: &Window, open: bool) {
+        let Some(hwnd) = native_handle(window) else {
+            return;
+        };
+        let key = hwnd.0.addr();
+        if !open {
+            self.input.leave_glance_prompt(hwnd);
+            let _registration = self.popups.borrow_mut().remove(&key);
+            self.release_popup_anchor_if_idle();
+        } else if self.alive.get() && !self.popups.borrow().contains_key(&key) {
+            match SurfaceRegistration::new(hwnd, &self.input, SurfaceKind::GlancePrompt) {
+                Ok(registration) => {
+                    self.popups.borrow_mut().insert(key, registration);
+                }
+                Err(error) => log::warn!("multi-page: could not register Glance prompt: {error}"),
+            }
+        }
+    }
+
+    fn notice_visibility_changed(&self, window: &Window, open: bool) {
+        let Some(hwnd) = native_handle(window) else {
+            return;
+        };
+        let key = hwnd.0.addr();
+        if !open {
+            let _registration = self.popups.borrow_mut().remove(&key);
+            self.release_popup_anchor_if_idle();
+            self.input.queue_hover_refresh();
+        } else if self.alive.get() && !self.popups.borrow().contains_key(&key) {
+            match SurfaceRegistration::new(hwnd, &self.input, SurfaceKind::Notice) {
+                Ok(registration) => {
+                    self.popups.borrow_mut().insert(key, registration);
+                }
+                Err(error) => log::warn!("quick window: could not register a card: {error}"),
+            }
+        }
+    }
+
+    fn focus_glance_prompt(&self, window: &Window, _cx: &mut App) -> bool {
+        native_handle(window).is_some_and(|hwnd| self.input.focus_glance_prompt(hwnd))
+    }
+
+    fn trace_boost_popup(&self, window: &Window, serial: Option<u32>) {
+        if let Some(hwnd) = native_handle(window) {
+            crate::native_input::trace_boost_popup(hwnd, serial);
+        }
+    }
+
+    fn set_flyout_light_dismiss(
+        &self,
+        window: &Window,
+        target: Option<kr_shell::FlyoutLightDismiss>,
+    ) {
+        if let Some(hwnd) = native_handle(window) {
+            crate::native_input::set_flyout_light_dismiss(hwnd, target);
+        }
     }
 
     fn configure_passive_popup(&self, window: &Window) {

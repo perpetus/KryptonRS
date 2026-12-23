@@ -3,6 +3,7 @@
 //! (ported from `chrome_header.cpp` and `top_chrome.cpp`).
 
 pub(crate) mod address_pill;
+pub(crate) mod quick_bar;
 pub(crate) mod seamless_motion;
 pub(crate) mod tab_closing;
 pub(crate) mod tab_icon_slot;
@@ -10,6 +11,7 @@ pub(crate) mod tab_motion;
 pub(crate) mod tab_strip;
 pub(crate) mod tab_strip_shapes;
 pub(crate) mod top_chrome;
+mod window_buttons;
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -28,7 +30,7 @@ use kr_core::{
         layout::{SidebarToggle, TabLayout, ToolbarLayout},
         menu::MenuKind,
         navigation::{NavCommand, NavState},
-        window::Element,
+        window::{AnchorTarget, Element},
     },
     presentation::{
         address::{AddressDisplayText, present_address},
@@ -45,11 +47,12 @@ use crate::{
     Browser, ShellSession,
     address::progress::AddressProgressState,
     chrome::{
-        backdrop::core_color_to_rgba,
+        backdrop::{core_color_to_rgba, rgba_to_core_color},
         caption_controls::{
             CaptionControlsCollector, address_anchor_probe, app_menu_anchor_probe,
-            security_anchor_probe, sidebar_control_probe,
+            security_anchor_probe, sidebar_control_probe, toolbar_control_probe,
         },
+        host_anchors::host_anchor_probe,
     },
     header::address_pill::{AddressPill, AddressPillColors},
     toolbar::ActionStrip,
@@ -64,6 +67,7 @@ pub(crate) struct ToolbarColors {
     pub(crate) muted: Rgba,
     pub(crate) field: Rgba,
     pub(crate) hover: Rgba,
+    pub(crate) pressed: Rgba,
     pub(crate) surface: IconSurface,
 }
 
@@ -83,17 +87,17 @@ impl ToolbarColors {
     }
 
     /// Resolves either the page-matched seamless toolbar palette or the theme's
-    /// default chrome ink.
+    /// default chrome ink. A page that reports no colour counts as the theme's
+    /// page background, which is what the band shows then.
     #[must_use]
     pub(crate) fn resolve(
         theme: &Theme,
         seamless_page_color: Option<Color>,
         seamless_active: bool,
     ) -> Self {
-        if seamless_active
-            && !theme.system.high_contrast
-            && let Some(page_color) = seamless_page_color
-        {
+        if seamless_active && !theme.system.high_contrast {
+            let page_color = seamless_page_color
+                .unwrap_or_else(|| rgba_to_core_color(theme.palette.page_background));
             let pal = page_toolbar_palette(page_color);
             let ink = core_color_to_rgba(pal.ink);
             return Self {
@@ -102,6 +106,7 @@ impl ToolbarColors {
                 muted: Rgba { a: 0.72, ..ink },
                 field: core_color_to_rgba(pal.field),
                 hover: core_color_to_rgba(pal.hover),
+                pressed: core_color_to_rgba(pal.pressed),
                 surface: IconSurface::Toolbar,
             };
         }
@@ -111,6 +116,7 @@ impl ToolbarColors {
             muted: theme.chrome_ink.muted,
             field: theme.chrome_ink.pill,
             hover: theme.palette.tab_hover,
+            pressed: theme.palette.button_pressed,
             surface: IconSurface::Chrome,
         }
     }
@@ -123,7 +129,8 @@ pub(crate) fn render_navigation_buttons(
     nav: &NavState,
     colors: ToolbarColors,
     theme: &Theme,
-    probe: Option<AnyElement>,
+    collector: &Rc<RefCell<CaptionControlsCollector>>,
+    single_sidebar: bool,
 ) -> AnyElement {
     let high_contrast = theme.system.high_contrast;
     let nav_btn = |id: &'static str,
@@ -131,7 +138,8 @@ pub(crate) fn render_navigation_buttons(
                    artwork: IconArtwork,
                    label: SharedString,
                    enabled: bool,
-                   command: NavCommand| {
+                   command: NavCommand,
+                   element: Element| {
         let browser = Rc::clone(browser);
         let color = if !enabled && high_contrast {
             colors.muted
@@ -139,6 +147,7 @@ pub(crate) fn render_navigation_buttons(
             colors.icon
         };
         let btn = IconButton::new(id, Icon::Role(role), label)
+            .tab_stop()
             .artwork(artwork)
             .size(theme.spacing.button_size)
             .icon_size(theme.spacing.icon_size)
@@ -150,11 +159,17 @@ pub(crate) fn render_navigation_buttons(
                 cx.defer(move |cx| browser.nav_command(command, cx));
             });
         div()
+            .relative()
             .flex_none()
             .mx(theme.spacing.button_margin)
             .when(!enabled && !high_contrast, |el| {
                 el.opacity(ADDRESS_CONTROLS.navigation_disabled_opacity)
             })
+            .child(host_anchor_probe(
+                Rc::clone(collector),
+                single_sidebar,
+                AnchorTarget::Element(element),
+            ))
             .child(btn)
     };
 
@@ -168,12 +183,17 @@ pub(crate) fn render_navigation_buttons(
         )
     };
 
+    let probe = if single_sidebar {
+        sidebar_control_probe(Rc::clone(collector))
+    } else {
+        toolbar_control_probe(Rc::clone(collector))
+    };
     div()
         .relative()
         .flex_none()
         .flex()
         .items_center()
-        .children(probe)
+        .child(probe)
         .child(nav_btn(
             "nav-back",
             IconRole::Back,
@@ -181,6 +201,7 @@ pub(crate) fn render_navigation_buttons(
             t!("navigation-back"),
             nav.can_go_back,
             NavCommand::Back,
+            Element::Back,
         ))
         .child(nav_btn(
             "nav-forward",
@@ -189,6 +210,7 @@ pub(crate) fn render_navigation_buttons(
             t!("navigation-forward"),
             nav.can_go_forward,
             NavCommand::Forward,
+            Element::Forward,
         ))
         .child(nav_btn(
             "nav-reload",
@@ -197,6 +219,7 @@ pub(crate) fn render_navigation_buttons(
             reload_label,
             true,
             reload_cmd,
+            Element::Reload,
         ))
         .into_any_element()
 }
@@ -223,6 +246,7 @@ pub(crate) fn render_sidebar_toggle(
         Icon::Role(IconRole::Sidebar),
         label,
     )
+    .tab_stop()
     .size(theme.spacing.button_size)
     .icon_size(theme.spacing.icon_size)
     .color(colors.icon)
@@ -259,6 +283,7 @@ pub(crate) fn render_app_menu_button(
         Icon::Role(IconRole::More),
         t!("menu-app-menu"),
     )
+    .tab_stop()
     .artwork(IconArtwork::FixedFluent)
     .size(theme.spacing.button_size)
     .icon_size(theme.spacing.icon_size)
@@ -533,11 +558,7 @@ pub(crate) fn render_single_sidebar_header(
                         )),
                 )
                 .child(render_navigation_buttons(
-                    browser,
-                    nav,
-                    colors,
-                    theme,
-                    Some(sidebar_control_probe(Rc::clone(collector))),
+                    browser, nav, colors, theme, collector, true,
                 )),
         )
         .children(pill)

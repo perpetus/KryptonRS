@@ -12,14 +12,14 @@ use gpui::{
 };
 use kr_core::{
     core::{color::Color, ids::ActionId},
-    model::{actions::ActionKind, menu::MenuKind},
+    model::{actions::ActionKind, menu::MenuKind, window::AnchorTarget},
     presentation::{
         actions::{ActionGlyph, ActionItem},
         menus::icons::host_menu_glyph_role,
     },
 };
 use kr_ui::{
-    ActiveTheme as _, Icon, IconRole, IconView, Sprite, SpriteIcon, Theme,
+    ActiveTheme as _, FocusStop, Icon, IconRole, IconView, Sprite, SpriteIcon, Theme,
     tokens::{
         chrome::{ACTION_BADGE, ADDRESS_CONTROLS},
         menus::TRANSLATION,
@@ -35,6 +35,7 @@ use crate::{
         caption_controls::{
             CaptionControlsCollector, sidebar_control_probe, toolbar_control_probe,
         },
+        host_anchors::host_anchor_probe,
         tooltip::{tooltip_dismiss, tooltip_hover, tooltip_leave},
     },
     header::ToolbarColors,
@@ -318,9 +319,13 @@ impl RenderOnce for ActionTile {
         let translation_chip = self.kind == ActionKind::Translate && !self.badge.is_empty();
         let size = theme.spacing.button_size;
         let margin = theme.spacing.button_margin;
+        let radius = theme.resolve_radius(theme.radii.button);
         let color = self.colors;
         let pressed = theme.palette.button_pressed;
         let active = theme.palette.tab_active;
+        let anchor = self.collector.as_ref().map(|collector| {
+            host_anchor_probe(Rc::clone(collector), sidebar, AnchorTarget::Action(id))
+        });
         let probe = self.collector.map(|collector| {
             if sidebar {
                 sidebar_control_probe(collector)
@@ -368,7 +373,7 @@ impl RenderOnce for ActionTile {
             .items_center()
             .justify_center()
             .text_color(color.icon)
-            .rounded(theme.resolve_radius(theme.radii.button))
+            .rounded(radius)
             .when(
                 self.active
                     && !matches!(
@@ -459,6 +464,7 @@ impl RenderOnce for ActionTile {
                 .on_any_mouse_down(|_, _, cx| tooltip_dismiss(cx))
             })
             .children(probe)
+            .children(anchor)
             .child(
                 canvas(
                     {
@@ -482,11 +488,16 @@ impl RenderOnce for ActionTile {
                 .inset_0(),
             )
             .child(content);
+        let tile = if enabled {
+            FocusStop::new(tile, radius).into_any_element()
+        } else {
+            tile.into_any_element()
+        };
         // The lifted tile paints above its siblings (`Canvas.ZIndex + 1`).
         if visual.lifted {
             deferred(tile).with_priority(1).into_any_element()
         } else {
-            tile.into_any_element()
+            tile
         }
     }
 }

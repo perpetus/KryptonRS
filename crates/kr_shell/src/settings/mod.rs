@@ -3,16 +3,16 @@
 
 mod actions;
 mod appearance;
-mod appearance_options;
+pub(crate) mod appearance_options;
 mod browser_icon;
 mod browser_pages;
 mod browser_rows;
 mod containers;
-mod dropdown;
+pub(crate) mod dropdown;
 mod general;
 mod links;
 mod local_models;
-mod privacy;
+pub(crate) mod privacy;
 mod search;
 mod shortcuts;
 pub(crate) mod style;
@@ -179,6 +179,9 @@ impl SettingsHost {
         let host = Rc::clone(&self.host);
         let allow_close = Rc::clone(&self.allow_close);
         let open_task = cx.open_window(options, move |window, cx| {
+            if let Some(session) = session_clone.upgrade() {
+                window.set_context_entity(session.entity_id(), cx);
+            }
             let view = cx.new(|cx| {
                 SettingsView::new(
                     session_clone,
@@ -946,6 +949,7 @@ impl Render for SettingsView {
                         open_dropdown,
                         on_toggle_dropdown: on_toggle_dd,
                         on_appearance_edit,
+                        on_browser_setting,
                         on_interface_font,
                         on_layout_choice,
                         on_layout_edit,
@@ -1054,6 +1058,7 @@ impl Render for SettingsView {
                                     feature,
                                     style,
                                     Rc::clone(&on_privacy_confirm),
+                                    None,
                                     cx,
                                 ),
                             )

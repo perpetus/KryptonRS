@@ -60,6 +60,37 @@ impl PartialEq for SplitGroup {
 }
 
 impl SplitGroup {
+    /// Validates a published revision and preserves its pane weights.
+    pub fn from_publication(
+        id: SplitGroupId,
+        space: Option<SpaceId>,
+        revision: u64,
+        layout: SplitLayout,
+        tabs: &[TabId],
+        active: TabId,
+        weights: [f32; MAX_SPLIT_DIVIDERS],
+    ) -> Result<Self, MultiPageError> {
+        if !(2..=MAX_SPLIT_MEMBERS).contains(&tabs.len()) {
+            return Err(MultiPageError::InvalidGroup);
+        }
+        let mut members = [active; MAX_SPLIT_MEMBERS];
+        members.split_at_mut(tabs.len()).0.copy_from_slice(tabs);
+        let group = Self {
+            id,
+            space,
+            revision,
+            layout,
+            count: tabs.len(),
+            members,
+            active,
+            weights,
+        };
+        group
+            .is_valid()
+            .then_some(group)
+            .ok_or(MultiPageError::InvalidGroup)
+    }
+
     /// Members in display order.
     #[must_use]
     pub fn tabs(&self) -> &[TabId] {
@@ -115,29 +146,17 @@ pub fn make_split(
     active: TabId,
     layout: SplitLayout,
 ) -> Result<SplitGroup, MultiPageError> {
-    if !(2..=MAX_SPLIT_MEMBERS).contains(&tabs.len()) {
-        return Err(MultiPageError::InvalidGroup);
-    }
-    let mut group = SplitGroup {
+    let mut group = SplitGroup::from_publication(
         id,
         space,
-        revision: 1,
+        1,
         layout,
-        count: tabs.len(),
-        members: [active; MAX_SPLIT_MEMBERS],
+        tabs,
         active,
-        weights: [0.5; MAX_SPLIT_DIVIDERS],
-    };
-    group
-        .members
-        .split_at_mut(group.count)
-        .0
-        .copy_from_slice(tabs);
+        [0.5; MAX_SPLIT_DIVIDERS],
+    )?;
     reset_weights(&mut group);
-    group
-        .is_valid()
-        .then_some(group)
-        .ok_or(MultiPageError::InvalidGroup)
+    Ok(group)
 }
 
 /// Returns a revised split or dissolves it without closing any tabs.
@@ -242,6 +261,14 @@ pub struct SplitCopyPlan {
     pub pinned: bool,
 }
 
+/// Only the publication fields that affect the split copy rule.
+#[derive(Clone, Copy, Debug)]
+pub struct SplitCopyTab {
+    pub id: TabId,
+    pub space: Option<SpaceId>,
+    pub flags: crate::core::flags::Flags<TabFlag>,
+}
+
 impl SplitCopyPlan {
     /// The sources requested for the new split.
     #[must_use]
@@ -252,7 +279,7 @@ impl SplitCopyPlan {
 
 /// Essential tabs and pins from a mixed group produce regular copies.
 pub fn plan_split_copies(
-    selected: &[Tab],
+    selected: &[SplitCopyTab],
     space: Option<SpaceId>,
 ) -> Result<SplitCopyPlan, MultiPageError> {
     let [first, _, ..] = selected else {

@@ -10,9 +10,9 @@ use crate::model::{
     library::{
         LIBRARY_SECTION_COUNT, LibraryConfirmation, LibraryItem, LibrarySection, LibrarySectionFlag,
     },
-    library_history::{DownloadFileGroup, LibraryCapabilities, LibraryHistoryState, LibraryWhen},
+    library_history::{DownloadGroupSet, LibraryCapabilities, LibraryHistoryState, LibraryWhen},
     media::{MediaFlag, MediaSession},
-    routing::RoutingEditorState,
+    routing::{RoutingDraft, RoutingEditorState},
 };
 
 const SECTIONS: [LibrarySection; LIBRARY_SECTION_COUNT] = [
@@ -48,12 +48,18 @@ pub struct LibraryState {
     pub capabilities: LibraryCapabilities,
     pub history: LibraryHistoryState,
     pub when: [LibraryWhen; LIBRARY_SECTION_COUNT],
-    pub download_group: Option<DownloadFileGroup>,
+    pub download_groups: DownloadGroupSet,
     pub media_folder: String,
     pub confirmation: Option<LibraryConfirmation>,
     pub confirmation_serial: u64,
     pub routing_editor: RoutingEditorState,
     pub download_start_serial: u64,
+    /// The section the browser was last told to observe.
+    pub(crate) reported: Option<LibrarySection>,
+    /// Background opens whose new tabs must not close the Library.
+    pub(crate) background_opens: u8,
+    /// Sections the user took out of this window's rail.
+    rail_hidden: [bool; LIBRARY_SECTION_COUNT],
 }
 
 impl Default for LibraryState {
@@ -77,12 +83,15 @@ impl Default for LibraryState {
             capabilities: LibraryCapabilities::default(),
             history: LibraryHistoryState::default(),
             when: [LibraryWhen::AnyTime; LIBRARY_SECTION_COUNT],
-            download_group: None,
+            download_groups: DownloadGroupSet::default(),
             media_folder: String::new(),
             confirmation: None,
             confirmation_serial: 0,
             routing_editor: RoutingEditorState::default(),
             download_start_serial: 0,
+            reported: None,
+            background_opens: 0,
+            rail_hidden: [false; LIBRARY_SECTION_COUNT],
         }
     }
 }
@@ -333,10 +342,76 @@ impl LibraryState {
     pub fn close(&mut self) {
         if self.open {
             self.open = false;
+            self.background_opens = 0;
             self.confirmation = None;
             self.routing_editor.open = false;
             self.changed();
         }
+    }
+
+    /// Whether the user took this section out of the rail.
+    #[must_use]
+    pub fn rail_hidden(&self, section: LibrarySection) -> bool {
+        self.rail_hidden
+            .get(section.index())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Updates the rail while keeping at least one available section in it.
+    pub(crate) fn set_rail_section(&mut self, section: LibrarySection, shown: bool) -> bool {
+        let last = !shown
+            && !SECTIONS
+                .into_iter()
+                .any(|other| other != section && !self.hidden(other) && !self.rail_hidden(other));
+        let Some(hidden) = self.rail_hidden.get_mut(section.index()) else {
+            return false;
+        };
+        if last || *hidden != shown {
+            return false;
+        }
+        *hidden = !shown;
+        self.changed();
+        true
+    }
+
+    /// Search text kept for one section.
+    #[must_use]
+    pub fn query(&self, section: LibrarySection) -> &str {
+        self.queries.get(section.index()).map_or("", String::as_str)
+    }
+
+    pub(crate) fn set_query(&mut self, section: LibrarySection, query: &str) {
+        if let Some(value) = self.queries.get_mut(section.index()) {
+            query.clone_into(value);
+            self.changed();
+        }
+    }
+
+    /// Date filter kept for one section.
+    #[must_use]
+    pub fn when(&self, section: LibrarySection) -> LibraryWhen {
+        self.when.get(section.index()).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn set_when(&mut self, section: LibrarySection, when: LibraryWhen) {
+        if let Some(value) = self.when.get_mut(section.index()) {
+            *value = when;
+        }
+    }
+
+    pub(crate) fn edit_route(&mut self, draft: RoutingDraft) {
+        self.routing_editor = RoutingEditorState {
+            open: true,
+            error: false,
+            draft,
+        };
+    }
+
+    pub(crate) fn finish_route(&mut self, saved: bool) {
+        self.routing_editor.open = !saved;
+        self.routing_editor.error = !saved;
+        self.changed();
     }
 
     fn changed(&mut self) {

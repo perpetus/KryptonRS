@@ -88,8 +88,11 @@ impl Default for WorkspaceTheme {
 pub enum ThemeEdit {
     MovePrimary(Point),
     AddPoint(Point),
+    CustomPoint(Color),
     RemovePoint(usize),
     CycleHarmony,
+    Mode(ThemeColorMode),
+    Lightness(f32),
     Scheme(ThemeScheme),
     Opacity(f32),
     Texture(f32),

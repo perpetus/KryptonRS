@@ -35,10 +35,12 @@ pub enum ThemeChange {
 /// The current workspace appearance draft and the preset page it displays.
 #[derive(Debug)]
 pub struct ThemeEditorState {
+    pub generation: u64,
     pub space: Option<SpaceId>,
     pub value: WorkspaceTheme,
     pub page: usize,
     pub edited: bool,
+    original: WorkspaceTheme,
 }
 
 /// Browser-saved workspace themes and the local editor session.
@@ -46,6 +48,7 @@ pub struct ThemeEditorState {
 pub struct WorkspaceThemesState {
     themes: HashMap<Option<SpaceId>, WorkspaceTheme>,
     editor: Option<ThemeEditorState>,
+    generation: u64,
 }
 
 impl WorkspaceThemesState {
@@ -72,9 +75,11 @@ impl WorkspaceThemesState {
         }
         let change = if let Some(editor) = &mut self.editor
             && editor.space == space
+            && !editor.edited
             && editor.value != theme
         {
             editor.value = theme.clone();
+            editor.original = theme.clone();
             ThemeChange::WindowAndEditor
         } else {
             ThemeChange::Window
@@ -108,6 +113,7 @@ impl WorkspaceThemesState {
         accent: Color,
         onboarding: &OnboardingState,
     ) {
+        self.generation = self.generation.wrapping_add(1);
         let current = self.theme_for(space, onboarding);
         let value = current
             .filter(|theme| theme.customized)
@@ -123,11 +129,28 @@ impl WorkspaceThemesState {
                 )
             });
         self.editor = Some(ThemeEditorState {
+            generation: self.generation,
             space,
             value,
             page: 0,
             edited: false,
+            original: current.cloned().unwrap_or_default(),
         });
+    }
+
+    /// Takes the closing value, restoring the pre-edit appearance on cancellation.
+    pub fn finish(&mut self, commit: bool) -> Option<(Option<SpaceId>, WorkspaceTheme)> {
+        let editor = self.editor.take()?;
+        if !editor.edited {
+            return None;
+        }
+        let value = if commit {
+            editor.value
+        } else {
+            editor.original
+        };
+        self.themes.insert(editor.space, value.clone());
+        Some((editor.space, value))
     }
 
     /// Closes the editor and removes its window preview.
@@ -150,8 +173,11 @@ impl WorkspaceThemesState {
             ),
             ThemeEdit::MovePrimary(_)
             | ThemeEdit::AddPoint(_)
+            | ThemeEdit::CustomPoint(_)
             | ThemeEdit::RemovePoint(_)
             | ThemeEdit::CycleHarmony
+            | ThemeEdit::Mode(_)
+            | ThemeEdit::Lightness(_)
             | ThemeEdit::Scheme(_)
             | ThemeEdit::Opacity(_)
             | ThemeEdit::Texture(_)
@@ -288,6 +314,9 @@ pub fn edit_workspace_theme(
         return false;
     }
     draft.point_count = draft.point_count.min(1);
+    if matches!(edit, ThemeEdit::CustomPoint(_)) {
+        draft.point_count = 0;
+    }
     draft.harmony = ThemeHarmony::Floating;
     if !apply_edit(&mut draft, edit) {
         return false;
@@ -337,6 +366,16 @@ fn apply_edit(theme: &mut WorkspaceTheme, edit: ThemeEdit) -> bool {
                 ThemeHarmony::SplitComplementary
             };
         }
+        ThemeEdit::CustomPoint(color) => {
+            let Some(target) = theme.points.get_mut(theme.point_count) else {
+                return false;
+            };
+            let [mut point, ..] = theme_from_accent(color, theme.scheme).points;
+            point.color = color;
+            *target = point;
+            theme.point_count += 1;
+            theme.harmony = ThemeHarmony::Floating;
+        }
         ThemeEdit::RemovePoint(_) if theme.point_count > 0 => {
             theme.point_count -= 1;
             theme.harmony = if theme.point_count < 2 {
@@ -367,6 +406,10 @@ fn apply_edit(theme: &mut WorkspaceTheme, edit: ThemeEdit) -> bool {
             };
         }
         ThemeEdit::Scheme(scheme) => theme.scheme = scheme,
+        ThemeEdit::Mode(mode) => theme.mode = mode,
+        ThemeEdit::Lightness(value) if value.is_finite() => {
+            theme.lightness = value.clamp(0.0, 100.0);
+        }
         ThemeEdit::Opacity(value) if value.is_finite() => {
             theme.opacity = value.clamp(MIN_OPACITY, MAX_OPACITY);
         }
@@ -391,6 +434,7 @@ fn apply_edit(theme: &mut WorkspaceTheme, edit: ThemeEdit) -> bool {
         ThemeEdit::AddPoint(_)
         | ThemeEdit::RemovePoint(_)
         | ThemeEdit::CycleHarmony
+        | ThemeEdit::Lightness(_)
         | ThemeEdit::Opacity(_)
         | ThemeEdit::Texture(_)
         | ThemeEdit::PreviousPage
@@ -400,7 +444,10 @@ fn apply_edit(theme: &mut WorkspaceTheme, edit: ThemeEdit) -> bool {
     theme.customized = true;
     if !matches!(
         edit,
-        ThemeEdit::Scheme(_) | ThemeEdit::Opacity(_) | ThemeEdit::Texture(_)
+        ThemeEdit::Scheme(_)
+            | ThemeEdit::Opacity(_)
+            | ThemeEdit::Texture(_)
+            | ThemeEdit::CustomPoint(_)
     ) {
         harmonize(theme);
     }
