@@ -72,6 +72,7 @@ pub enum LayoutEdit {
     PinTop(bool),
     PinSidebar(bool),
     WorkspaceSwipe(bool),
+    NewTabsAtTop(bool),
     MiddleClickSleep(bool),
     QuickWindowForExternalLinks(bool),
     QuickWindowGlobalShortcut(bool),

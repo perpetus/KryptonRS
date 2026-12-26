@@ -44,7 +44,6 @@ pub enum TextInputSurface {
 pub enum ToolWindowKind {
     Settings,
     TaskManager,
-    SitePermissions,
 }
 
 /// Host-pushed edge-hover trigger state for compact mode reveals.

@@ -3,6 +3,9 @@ use crate::core::{
     ids::{ProfileId, SpaceId},
 };
 
+/// The Space every catalog has. It can be moved but not removed.
+pub const DEFAULT_SPACE: u64 = 1;
+
 /// A saved workspace or a draft awaiting a browser-assigned ID.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Space {
@@ -10,6 +13,14 @@ pub struct Space {
     pub name: String,
     pub glyph: String,
     pub color: Color,
+}
+
+impl Space {
+    /// Whether the browser lets this Space be removed.
+    #[must_use]
+    pub fn removable(&self) -> bool {
+        self.id.is_some_and(|id| id.get() != DEFAULT_SPACE)
+    }
 }
 
 /// A persistent profile. Several spaces can share one.

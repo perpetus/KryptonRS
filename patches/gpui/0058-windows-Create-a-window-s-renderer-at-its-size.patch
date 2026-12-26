@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 17:05:01 +0530
-Subject: [PATCH 58/62] windows: Create a window's renderer at its size
+Subject: [PATCH 58/66] windows: Create a window's renderer at its size
 
 Every window began with a swap chain of one pixel and replaced it at the
 first WM_SIZE, which arrives while the window is still being created.

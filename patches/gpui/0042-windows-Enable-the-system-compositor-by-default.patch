@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 07:12:42 +0530
-Subject: [PATCH 42/62] windows: Enable the system compositor by default
+Subject: [PATCH 42/66] windows: Enable the system compositor by default
 
 ---
  crates/gpui/src/fast/composition.rs           | 11 +++++

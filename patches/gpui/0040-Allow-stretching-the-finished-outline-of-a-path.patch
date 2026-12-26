@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 18:56:15 +0530
-Subject: [PATCH 40/62] Allow stretching the finished outline of a path
+Subject: [PATCH 40/66] Allow stretching the finished outline of a path
 
 ---
  crates/gpui/src/path_builder.rs | 25 ++++++++++++++++++++++++-

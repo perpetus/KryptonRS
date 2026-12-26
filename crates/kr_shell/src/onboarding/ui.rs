@@ -32,8 +32,6 @@ pub(super) struct Ui<'a, 'b> {
     pub session: &'a ShellSession,
     pub clock: Clock,
     pub right_to_left: bool,
-    /// Width of the card between its paddings.
-    pub inner: Pixels,
     pub window: &'a Window,
     pub cx: &'a Context<'b, OnboardingView>,
 }

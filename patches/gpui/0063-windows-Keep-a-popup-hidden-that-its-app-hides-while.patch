@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:59:52 +0530
+Subject: [PATCH 63/66] windows: Keep a popup hidden that its app hides while
+ it is showing
+
+Showing an anchored popup moves its window, draws a frame and then calls ShowWindow, and app code runs during each step. A hide in that time found the window invisible and did nothing, so ShowWindow put the popup back on screen with its previous picture, and nothing hid it again. A show in progress now notices the hide. A popup that never appeared doesn't play an exit either.
+---
+ crates/gpui_platform_windows/src/fast/mod.rs  |  1 +
+ .../src/fast/popup_exit.rs                    |  2 +
+ .../src/fast/popup_presence.rs                | 74 +++++++++++++++++++
+ crates/gpui_platform_windows/src/window.rs    | 19 ++++-
+ .../src/window/anchored_popup.rs              |  2 +
+ 5 files changed, 97 insertions(+), 1 deletion(-)
+ create mode 100644 crates/gpui_platform_windows/src/fast/popup_presence.rs
+
+diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
+index 3549c69d0..8fdf02cd1 100644
+--- a/crates/gpui_platform_windows/src/fast/mod.rs
++++ b/crates/gpui_platform_windows/src/fast/mod.rs
+@@ -30,6 +30,7 @@ pub(crate) mod page_wheel;
+ pub(crate) mod pointer_exit;
+ pub(crate) mod popup_exit;
+ pub(crate) mod popup_host;
++pub(crate) mod popup_presence;
+ pub(crate) mod synthetic_italic;
+ pub(crate) mod teardown;
+ pub(crate) mod text_services;
+diff --git a/crates/gpui_platform_windows/src/fast/popup_exit.rs b/crates/gpui_platform_windows/src/fast/popup_exit.rs
+index d88eb4e3b..36e629e00 100644
+--- a/crates/gpui_platform_windows/src/fast/popup_exit.rs
++++ b/crates/gpui_platform_windows/src/fast/popup_exit.rs
+@@ -173,6 +173,8 @@ pub(crate) fn play(
+     platform.popup_exits.cancel();
+     let owner = unsafe { GetAncestor(popup.owner_hwnd.get(), GA_ROOTOWNER) };
+     if inner.destroyed.get()
++        // A popup hidden before it appeared has no picture to fade out.
++        || !popup.fast_presence.left_screen()
+         || unsafe { IsWindowVisible(inner.hwnd) }.as_bool()
+         || owner.is_invalid()
+         || !unsafe { IsWindowVisible(owner) }.as_bool()
+diff --git a/crates/gpui_platform_windows/src/fast/popup_presence.rs b/crates/gpui_platform_windows/src/fast/popup_presence.rs
+new file mode 100644
+index 000000000..65a6e4eca
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/popup_presence.rs
+@@ -0,0 +1,74 @@
++//! Keeps an anchored popup hidden once its app has hidden it.
++//!
++//! Showing a popup moves its window, draws a frame and then calls
++//! `ShowWindow`. App code runs during each step, and may hide the popup again.
++//! A hide has nothing to do while the window isn't visible yet, so the
++//! `ShowWindow` that followed put the popup back on screen. It then stayed
++//! there, with whatever it had drawn last, because its app took it for hidden.
++
++use std::cell::Cell;
++
++use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_HIDE, ShowWindow};
++
++use crate::WindowsWindowInner;
++
++#[derive(Default)]
++pub(crate) struct PopupPresence {
++    /// Counts the hides, so that a show in progress notices one.
++    hides: Cell<u32>,
++    /// Whether the last hide took the popup off the screen.
++    left_screen: Cell<bool>,
++}
++
++impl PopupPresence {
++    /// The app wants the popup on screen.
++    pub(crate) fn show(&self) {
++        self.left_screen.set(false);
++    }
++
++    /// The app no longer wants the popup, whose window may not have appeared yet.
++    pub(crate) fn hide(&self, visible: bool) {
++        self.withdraw();
++        self.left_screen.set(self.left_screen.get() || visible);
++    }
++
++    /// Ends a show in progress without hiding a popup that is already there.
++    pub(crate) fn withdraw(&self) {
++        self.hides.set(self.hides.get().wrapping_add(1));
++    }
++
++    /// Whether there was a picture on screen that can still fade out.
++    pub(crate) fn left_screen(&self) -> bool {
++        self.left_screen.get()
++    }
++}
++
++/// How often the popup has been hidden. Taken before a show, for [`hidden_since`].
++pub(crate) fn hides(window: &WindowsWindowInner) -> u32 {
++    window
++        .anchored_popup
++        .as_ref()
++        .map_or(0, |popup| popup.fast_presence.hides.get())
++}
++
++pub(crate) fn hidden_since(window: &WindowsWindowInner, hides: u32) -> bool {
++    self::hides(window) != hides
++}
++
++/// Hides a popup again that its app hid while `ShowWindow` was showing it.
++pub(crate) fn finish_show(window: &WindowsWindowInner, hides: u32) {
++    let Some(popup) = window.anchored_popup.as_ref() else {
++        return;
++    };
++    if !hidden_since(window, hides) {
++        return;
++    }
++    // The app's hide came before the popup took any focus to hand back.
++    popup.focus_returned.set(false);
++    window.return_popup_focus_once();
++    unsafe {
++        if IsWindowVisible(window.hwnd).as_bool() {
++            let _ = ShowWindow(window.hwnd, SW_HIDE);
++        }
++    }
++}
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 563216374..e8b71d03e 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -520,6 +520,7 @@ impl WindowsWindowInner {
+                 crate::util::set_window_long(self.hwnd, GWLP_HWNDPARENT, owner.0 as isize);
+             }
+         }
++        let hides = crate::fast::popup_presence::hides(self);
+         // Position, resize, and raise to `HWND_TOP` before presenting without
+         // activating yet (`SWP_NOACTIVATE`). Synchronous `WM_SIZE` resizes the
+         // renderer and notifies GPUI bounds observers so the frame drawn and
+@@ -537,10 +538,14 @@ impl WindowsWindowInner {
+                 SWP_NOACTIVATE,
+             );
+         }
++        if crate::fast::popup_presence::hidden_since(self, hides) {
++            return;
++        }
+         self.present_pending_show(pending.show);
+     }
+ 
+     fn present_pending_show(&self, show: SHOW_WINDOW_CMD) {
++        let hides = crate::fast::popup_presence::hides(self);
+         if let Some(mut request_frame) = self.state.callbacks.request_frame.take() {
+             request_frame(RequestFrameOptions {
+                 require_presentation: true,
+@@ -548,6 +553,9 @@ impl WindowsWindowInner {
+             });
+             self.state.callbacks.request_frame.set(Some(request_frame));
+         }
++        if crate::fast::popup_presence::hidden_since(self, hides) {
++            return;
++        }
+         let popup_platform = if self.is_grabbing_popup() && show == SW_SHOW {
+             self.platform.upgrade()
+         } else {
+@@ -562,6 +570,7 @@ impl WindowsWindowInner {
+         if let Some(platform) = popup_platform {
+             platform.popup_focus.set_activating_popup(None);
+         }
++        crate::fast::popup_presence::finish_show(self, hides);
+     }
+ 
+     pub(crate) fn system_settings(&self) -> &WindowsSystemSettings {
+@@ -1519,9 +1528,15 @@ impl PlatformWindow for WindowsWindow {
+     }
+ 
+     fn hide_anchored_popup(&self) {
+-        if self.inner.anchored_popup.is_none() || self.inner.destroyed.get() {
++        let Some(popup) = self.inner.anchored_popup.as_ref() else {
++            return;
++        };
++        if self.inner.destroyed.get() {
+             return;
+         }
++        popup
++            .fast_presence
++            .hide(unsafe { IsWindowVisible(self.inner.hwnd) }.as_bool());
+         self.state.pending_show.take();
+         self.state.pending_anchored_show.take();
+         // Hand focus back before `SW_HIDE` so hiding an active popup never
+@@ -1543,6 +1558,7 @@ impl PlatformWindow for WindowsWindow {
+         }
+         self.state.pending_show.take();
+         self.state.pending_anchored_show.take();
++        popup.fast_presence.withdraw();
+         popup.hit_bounds.set(Some(Bounds::default()));
+         self.inner.return_popup_focus_once();
+         // A later focus generation can forbid the hand-back. In that case
+@@ -1569,6 +1585,7 @@ impl PlatformWindow for WindowsWindow {
+         if self.inner.destroyed.get() {
+             return;
+         }
++        popup.fast_presence.show();
+         if let Some(platform) = self.inner.platform.upgrade() {
+             platform.popup_exits.cancel();
+         }
+diff --git a/crates/gpui_platform_windows/src/window/anchored_popup.rs b/crates/gpui_platform_windows/src/window/anchored_popup.rs
+index aafa73e9f..8a12ce124 100644
+--- a/crates/gpui_platform_windows/src/window/anchored_popup.rs
++++ b/crates/gpui_platform_windows/src/window/anchored_popup.rs
+@@ -133,6 +133,7 @@ pub(crate) struct AnchoredPopupState {
+     pub(crate) activated_generation: Cell<Option<u64>>,
+     /// Ensures focus is handed back to the owner at most once.
+     pub(crate) focus_returned: Cell<bool>,
++    pub(crate) fast_presence: crate::fast::popup_presence::PopupPresence,
+ }
+ 
+ impl AnchoredPopupState {
+@@ -144,6 +145,7 @@ impl AnchoredPopupState {
+             anchor_bounds: Cell::new(anchor_bounds),
+             activated_generation: Cell::new(None),
+             focus_returned: Cell::new(false),
++            fast_presence: Default::default(),
+         }
+     }
+ 

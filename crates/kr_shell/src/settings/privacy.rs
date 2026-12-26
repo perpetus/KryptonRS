@@ -32,11 +32,13 @@ pub(crate) type PrivacyToggleHandler = Rc<dyn Fn(PrivacyFeatureId, bool, &mut Wi
 pub(crate) type PrivacyConfirmHandler = Rc<dyn Fn(PrivacyFeatureId, bool, &mut Window, &mut App)>;
 pub(crate) type PrivacyManageHandler = Rc<dyn Fn(PrivacyFeatureId, &mut Window, &mut App)>;
 pub(crate) type PrivacyRelaunchHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type SiteSettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Callbacks for the Privacy Settings page.
 #[derive(Clone)]
 pub(crate) struct PrivacyCallbacks {
     pub on_action: SettingsActionHandler,
+    pub on_site_settings: SiteSettingsHandler,
     pub on_toggle_expand: PrivacyExpandHandler,
     pub on_toggle_feature: PrivacyToggleHandler,
     pub on_manage: PrivacyManageHandler,
@@ -384,6 +386,21 @@ pub(crate) fn render_privacy(
             move |act, window, cx| on_action(act, window, cx),
             cx,
         ));
+        if action == SettingsAction::Security && panel.state.capabilities.permissions_available {
+            let on_site_settings = Rc::clone(&cb.on_site_settings);
+            action_rows.push(browser_rows::page_row(
+                "settings-act-site-settings",
+                SettingsLabel::Settings(SettingsText::SettingsSitePermissions),
+                Some(SettingsLabel::Settings(
+                    SettingsText::SettingsOpenBrowserHelp,
+                )),
+                true,
+                false,
+                style,
+                move |window, cx| on_site_settings(window, cx),
+                cx,
+            ));
+        }
     }
     if !action_rows.is_empty() {
         sections.push(

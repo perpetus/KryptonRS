@@ -2,7 +2,8 @@
 
 Krypton's browser UI in Rust, drawn with [Longbridge's gpui-fast](https://github.com/longbridge/gpui-fast).
 
-KryptonRS is experimental. It replaces the current C++ UI only if it measures faster.
+It is Krypton's default interface, `ui.dll`, from version 0.23.4.1. The previous C++
+interface ships beside it as `ui_legacy.dll`, and Settings switches between them.
 
 ## Layout
 
@@ -12,6 +13,8 @@ KryptonRS is experimental. It replaces the current C++ UI only if it measures fa
 | `crates/kr_ui` | Theme and reusable elements |
 | `crates/kr_i18n` | Translatable text |
 | `crates/kr_shell` | The UI, drawn with GPUI |
+| `crates/kr_embed` | The module the browser loads, built as `ui.dll` |
+| `crates/kr_abi_types` | Types generated from the browser's C interface |
 | `crates/kr_platform_win` | Windows-only system integration: colours, high contrast, animation settings |
 | `crates/kr_preview` | A standalone window fed by a fake browser |
 | `crates/kr_gpui_patches` | Reads the GPUI patch series and whether it is applied |
@@ -26,6 +29,12 @@ KryptonRS is experimental. It replaces the current C++ UI only if it measures fa
 git submodule update --init
 cargo xtask gpui apply
 cargo run -p kr_preview
+```
+
+The release module is `target/release/ui.dll`:
+
+```sh
+cargo build -p kr_embed --release --features embed-shell
 ```
 
 `cargo xtask gpui check` shows whether the GPUI patches are applied.

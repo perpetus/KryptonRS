@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 18:10:40 +0530
-Subject: [PATCH 05/62] gpui: Gate the idle-frame query counter import to its
+Subject: [PATCH 05/66] gpui: Gate the idle-frame query counter import to its
  callers
 
 ---

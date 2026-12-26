@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 13:21:04 +0530
-Subject: [PATCH 02/62] windows: Implement WindowKind::AnchoredPopup as owned
+Subject: [PATCH 02/66] windows: Implement WindowKind::AnchoredPopup as owned
  WS_POPUP windows
 
 Previously WindowResources::open rejected WindowKind::AnchoredPopup with PopupNotSupportedError, forcing Windows callers to fall back to in-window popovers clipped to the host window's bounds.

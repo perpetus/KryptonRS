@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 10:30:18 +0530
-Subject: [PATCH 34/62] windows: retire anchored popups into a passive
+Subject: [PATCH 34/66] windows: retire anchored popups into a passive
  compositor target
 
 ---

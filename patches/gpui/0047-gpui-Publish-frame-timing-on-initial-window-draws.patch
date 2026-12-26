@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 15:07:27 +0530
-Subject: [PATCH 47/62] gpui: Publish frame timing on initial window draws
+Subject: [PATCH 47/66] gpui: Publish frame timing on initial window draws
 
 ---
  crates/gpui/src/app.rs | 5 ++++-

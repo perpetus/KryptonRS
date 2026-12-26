@@ -1,9 +1,6 @@
 use crate::{
-    core::{
-        ids::{PermissionId, TaskId},
-        result::Result,
-    },
-    model::browser_tools::{BrowserTask, PermissionPrompt, SitePermission},
+    core::{ids::TaskId, result::Result},
+    model::browser_tools::{BrowserTask, PermissionPrompt},
     state::store::{Changes, Dirty, MenuUpdate, Store, change},
 };
 
@@ -17,22 +14,6 @@ impl Store {
     /// Removes an individual browser task and any selection of it.
     pub fn remove_task(&mut self, id: TaskId) -> Result<Changes> {
         self.tasks.remove(id)?;
-        Ok(Dirty::BrowserTools.into())
-    }
-
-    /// Publishes one site's permission.
-    pub fn upsert_site_permission(&mut self, item: SitePermission) -> Result<Changes> {
-        let fill_origin = self.permissions.open && self.permissions.origin.is_empty();
-        if fill_origin {
-            self.permissions.origin.clone_from(&item.origin);
-        }
-        self.permissions.upsert(item)?;
-        Ok(Dirty::BrowserTools.into())
-    }
-
-    /// Removes one site permission.
-    pub fn remove_site_permission(&mut self, id: PermissionId) -> Result<Changes> {
-        self.permissions.remove(id)?;
         Ok(Dirty::BrowserTools.into())
     }
 
@@ -120,42 +101,6 @@ impl Store {
         }
         self.tasks.error = error;
         self.tasks.revision = self.tasks.revision.wrapping_add(1);
-        Dirty::BrowserTools.into()
-    }
-
-    /// Opens the Site Permissions tool window for `origin` (empty shows all).
-    #[must_use]
-    pub fn open_site_permissions(&mut self, origin: String) -> Changes {
-        self.permissions.open(origin);
-        Dirty::BrowserTools.into()
-    }
-
-    /// Closes the Site Permissions tool window.
-    #[must_use]
-    pub fn close_site_permissions(&mut self) -> Changes {
-        let was_open = self.permissions.open;
-        self.permissions.close();
-        change(Dirty::BrowserTools, was_open)
-    }
-
-    /// Updates the Site Permissions search query.
-    #[must_use]
-    pub fn set_permission_search(&mut self, query: String) -> Changes {
-        if self.permissions.search == query {
-            return Changes::EMPTY;
-        }
-        self.permissions.set_search(query);
-        Dirty::BrowserTools.into()
-    }
-
-    /// Stores a Site Permissions error message (empty clears it).
-    #[must_use]
-    pub fn set_permission_error(&mut self, error: String) -> Changes {
-        if self.permissions.error == error {
-            return Changes::EMPTY;
-        }
-        self.permissions.error = error;
-        self.permissions.revision = self.permissions.revision.wrapping_add(1);
         Dirty::BrowserTools.into()
     }
 }

@@ -12,7 +12,6 @@ use kr_core::{
     core::geometry::Rect,
     layout::shell_layout::ShellLayout,
     model::{
-        layout::LayoutPrefs,
         onboarding::{ImportPhase, OnboardingStep},
         ui_text::onboarding::OnboardingText,
     },
@@ -77,11 +76,6 @@ impl Widths {
             first: (client.width * ONBOARDING.ignition_max_width).clamp(card, card.max(room)),
             height: (client.height - margin).max(0.0),
         }
-    }
-
-    /// The card's width between its paddings.
-    pub(super) fn inner(self) -> Pixels {
-        (px(self.card) - INLINE * 2.0).max(Pixels::ZERO)
     }
 }
 
@@ -328,7 +322,6 @@ pub(super) fn first_screen(
 /// What the card draws besides the step itself.
 pub(super) struct CardParts<'a> {
     pub stage: &'a Stage,
-    pub prefs: &'a LayoutPrefs,
     pub expanded: &'a Expanded,
     pub widths: Widths,
     /// Where the pieces are once the card's surface has left them.
@@ -459,13 +452,12 @@ fn step_panel(
         .body
         .pose(now)
         .apply(ui.aligned(ui.style.body(words(body))).w_full());
-    let controls =
-        steps::controls(ui, panel.step, vm, parts.prefs, parts.expanded).map(|controls| {
-            panel
-                .controls
-                .pose(now)
-                .apply(div().w_full().child(controls))
-        });
+    let controls = steps::controls(ui, panel.step, vm, parts.expanded).map(|controls| {
+        panel
+            .controls
+            .pose(now)
+            .apply(div().w_full().child(controls))
+    });
     div()
         .flex()
         .flex_col()

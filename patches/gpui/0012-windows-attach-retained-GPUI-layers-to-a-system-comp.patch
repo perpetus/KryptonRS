@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 17:06:20 +0530
-Subject: [PATCH 12/62] windows: attach retained GPUI layers to a system
+Subject: [PATCH 12/66] windows: attach retained GPUI layers to a system
  compositor target
 
 Keep the existing swap chains and composition surface order, and expose updates that do not redraw the GPUI scene. Preserve the legacy presentation path when system composition is unavailable.

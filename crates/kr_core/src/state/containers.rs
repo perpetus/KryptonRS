@@ -231,6 +231,14 @@ impl ContainerState {
         (key.profile == profile && self.find(profile, &key.id).is_some()).then_some(key.id.as_str())
     }
 
+    /// The container a tab is open in, from the catalog or its retained identity.
+    #[must_use]
+    pub fn tab_container(&self, tab: TabId) -> Option<&Container> {
+        let key = self.bindings.get(&tab)?;
+        self.find(key.profile, &key.id)
+            .or_else(|| self.runtime.get(key))
+    }
+
     /// Resolves one marker from catalog data or a retained runtime identity.
     #[must_use]
     pub fn marker(&self, tab: TabId, space: Option<SpaceId>, hide_default: bool) -> Color {
@@ -242,8 +250,7 @@ impl ContainerState {
         {
             return Color::default();
         }
-        self.find(key.profile, &key.id)
-            .or_else(|| self.runtime.get(key))
+        self.tab_container(tab)
             .map_or_else(Color::default, |entry| entry.color)
     }
 

@@ -1,18 +1,14 @@
-use crate::model::browser_tools::{PermissionSetting, TaskColumn, TaskFilter};
+use crate::model::browser_tools::{TaskColumn, TaskFilter};
 
 /// Labels and formatting messages for Browser Tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowserToolsText {
     TaskColumn(TaskColumn),
     TaskFilter(TaskFilter),
-    PermissionSetting(PermissionSetting),
     TaskManager,
-    SitePermissions,
     CloseSiteInfo,
     SearchTasks,
-    SearchPermissions,
     EndProcess,
-    ResetPermissions,
     PermissionPromptTitle,
     AllowOnce,
     AllowAlways,
@@ -20,12 +16,10 @@ pub enum BrowserToolsText {
     TaskCategory,
     BrowserTasks,
     NoTasks,
-    NoPermissions,
     ClosePermissionPrompt,
     EmbeddedOrigin,
     TaskStatus,
     TaskStatusWithProfile,
-    PermissionStatus,
     Byte,
     Kibibyte,
     Mebibyte,
@@ -50,20 +44,10 @@ impl BrowserToolsText {
             }
             Self::TaskFilter(TaskFilter::Browser) => "browser-tools-filter-browser",
             Self::TaskFilter(TaskFilter::All) => "browser-tools-filter-all",
-            Self::PermissionSetting(PermissionSetting::Default) => "browser-tools-use-default",
-            Self::PermissionSetting(PermissionSetting::Allow) => "browser-tools-allow",
-            Self::PermissionSetting(PermissionSetting::Block) => "browser-tools-block",
-            Self::PermissionSetting(PermissionSetting::Ask) => "browser-tools-ask",
-            Self::PermissionSetting(PermissionSetting::Session) => {
-                "browser-tools-allow-for-session"
-            }
             Self::TaskManager => "browser-tools-task-manager",
-            Self::SitePermissions => "browser-tools-site-permissions",
             Self::CloseSiteInfo => "browser-tools-close-site-information",
             Self::SearchTasks => "browser-tools-search-tasks",
-            Self::SearchPermissions => "browser-tools-search-permissions",
             Self::EndProcess => "browser-tools-end-process",
-            Self::ResetPermissions => "browser-tools-reset-permissions",
             Self::PermissionPromptTitle => "browser-tools-permission-prompt-title",
             Self::AllowOnce => "browser-tools-allow-once",
             Self::AllowAlways => "browser-tools-allow-always",
@@ -71,12 +55,10 @@ impl BrowserToolsText {
             Self::TaskCategory => "browser-tools-task-category",
             Self::BrowserTasks => "browser-tools-browser-tasks",
             Self::NoTasks => "browser-tools-no-matching-tasks",
-            Self::NoPermissions => "browser-tools-no-matching-permissions",
             Self::ClosePermissionPrompt => "browser-tools-close-permission-request",
             Self::EmbeddedOrigin => "browser-tools-embedded-origin",
             Self::TaskStatus => "browser-tools-task-status",
             Self::TaskStatusWithProfile => "browser-tools-task-status-with-profile",
-            Self::PermissionStatus => "browser-tools-permission-status",
             Self::Byte => "browser-tools-byte",
             Self::Kibibyte => "browser-tools-kibibyte",
             Self::Mebibyte => "browser-tools-mebibyte",

@@ -101,3 +101,9 @@ submodule under the Apache-2.0 license. [Source](https://github.com/longbridge/g
 
 - Copyright 2022 - 2025 Zed Industries, Inc.
 - Copyright 2026 Longbridge.
+
+## Rust crates
+
+The crates compiled into `ui.dll`, with their versions, sources and license
+texts, are listed in [licenses/rust-crates.txt](licenses/rust-crates.txt).
+`tools/gen_crate_licenses.py` writes it from `Cargo.lock`.

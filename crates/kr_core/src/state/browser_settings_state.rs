@@ -13,9 +13,9 @@ use crate::model::{
     settings::ShortcutCommand,
 };
 
-const SETTING_COUNT: usize = BrowserSetting::InboxPreviews as usize + 1;
-const CONTROL_MASK: u32 = (1 << (SettingsControl::InboxPreviews as u32 + 1)) - 1;
-const ACTION_MASK: u32 = (1 << (SettingsAction::LocalModels as u32 + 1)) - 1;
+const SETTING_COUNT: usize = BrowserSetting::LegacyInterface as usize + 1;
+const CONTROL_MASK: u32 = (1 << (SettingsControl::LegacyInterface as u32 + 1)) - 1;
+const ACTION_MASK: u32 = (1 << (SettingsAction::Restart as u32 + 1)) - 1;
 
 /// A pending operation tied to the settings window that submitted it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,5 +200,6 @@ fn setting_for(value: BrowserSettingValue) -> BrowserSetting {
         BrowserSettingValue::ReleaseNotes(_) => BrowserSetting::ReleaseNotes,
         BrowserSettingValue::ArchiveInactiveTabs(_) => BrowserSetting::ArchiveInactiveTabs,
         BrowserSettingValue::InboxPreviews(_) => BrowserSetting::InboxPreviews,
+        BrowserSettingValue::LegacyInterface(_) => BrowserSetting::LegacyInterface,
     }
 }

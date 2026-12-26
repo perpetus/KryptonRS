@@ -9,7 +9,7 @@ mod shape;
 
 use gpui::AnyElement;
 use kr_core::{
-    model::{layout::LayoutPrefs, onboarding::OnboardingStep, settings::LayoutChoice},
+    model::{onboarding::OnboardingStep, settings::LayoutChoice},
     presentation::{onboarding::Onboarding, settings::layout::SETTINGS_LAYOUTS},
 };
 
@@ -24,12 +24,11 @@ pub(super) fn controls(
     ui: &mut Ui<'_, '_>,
     step: OnboardingStep,
     vm: &Onboarding<'_>,
-    prefs: &LayoutPrefs,
     expanded: &super::Expanded,
 ) -> Option<AnyElement> {
     match step {
         OnboardingStep::Ignition => None,
-        OnboardingStep::Shape => Some(shape::controls(ui, vm, prefs)),
+        OnboardingStep::Shape => Some(shape::controls(ui, vm)),
         OnboardingStep::Color => Some(color::controls(ui, vm)),
         OnboardingStep::Import => Some(import::controls(ui, vm)),
         OnboardingStep::Search => Some(search::controls(ui, vm)),

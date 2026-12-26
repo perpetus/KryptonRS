@@ -32,7 +32,6 @@ impl ShellSession {
             cx.defer(move |cx| browser.privacy_features_visibility_changed(false, cx));
         }
         self.dismiss_task_manager(cx);
-        self.dismiss_site_permissions(cx);
         self.refuse_permission_prompt(cx);
         let _menus = self.set_presented(false, cx);
     }

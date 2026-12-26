@@ -8,7 +8,7 @@ use kr_core::{
         flags::Flags,
         geometry::Rect,
         ids::{
-            ActionId, DownloadId, ImportSourceId, LibraryItemId, MediaId, PermissionId, ProfileId,
+            ActionId, DownloadId, ImportSourceId, LibraryItemId, MediaId, ProfileId,
             SearchEngineId, SpaceId, SplitGroupId, TabId, TaskId,
         },
         result::{Error, ErrorCode, Result as CoreResult},
@@ -16,7 +16,7 @@ use kr_core::{
     model::{
         address::{AddressFlag, AddressSelection},
         address_key::{AddressKey, AddressModifier},
-        browser_tools::{PermissionDecision, PermissionSetting},
+        browser_tools::PermissionDecision,
         downloads::DownloadCommand,
         folder::FolderCommand,
         inbox::InboxCommand,
@@ -580,29 +580,14 @@ pub trait Browser: 'static {
         Err(Error::new(ErrorCode::Unsupported, "end_tasks unsupported"))
     }
 
-    /// Notifies the host when the Site Permissions window opens or hides.
-    fn site_permissions_visibility_changed(&self, _origin: &str, _visible: bool, _cx: &mut App) {}
-
-    /// Updates one site permission setting.
-    fn set_site_permission(
-        &self,
-        _id: PermissionId,
-        _setting: PermissionSetting,
-        _cx: &mut App,
-    ) -> CoreResult {
-        Err(Error::new(
-            ErrorCode::Unsupported,
-            "set_site_permission unsupported",
-        ))
+    /// Whether the browser can open its Site settings page.
+    fn can_open_site_settings(&self) -> bool {
+        false
     }
 
-    /// Resets all permissions for `origin`.
-    fn reset_site_permissions(&self, _origin: &str, _cx: &mut App) -> CoreResult {
-        Err(Error::new(
-            ErrorCode::Unsupported,
-            "reset_site_permissions unsupported",
-        ))
-    }
+    /// Opens the browser's Site settings page for `origin`, or for all sites
+    /// when it's empty.
+    fn open_site_settings(&self, _origin: &str, _cx: &mut App) {}
 
     /// Whether a quick window can be promoted to a full main window.
     fn can_promote_quick_window(&self) -> bool {

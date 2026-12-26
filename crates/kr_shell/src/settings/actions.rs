@@ -34,6 +34,7 @@ impl SettingsView {
         }
         self.containers_ui.cancel_drag();
         self.containers_ui.close_dialog();
+        self.cancel_space_drag(cx);
         self.workspace_dialog = None;
         self.open_dropdown = None;
         self.search_open = false;

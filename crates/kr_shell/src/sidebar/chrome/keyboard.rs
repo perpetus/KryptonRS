@@ -91,7 +91,7 @@ impl SidebarChrome {
         cx.notify();
     }
 
-    fn show_row(&self, key: DragSlotKey) {
+    pub(super) fn show_row(&self, key: DragSlotKey) {
         if let Some(index) = self
             .displayed_rows
             .iter()

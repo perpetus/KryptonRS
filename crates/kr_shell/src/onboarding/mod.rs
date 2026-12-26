@@ -731,7 +731,6 @@ impl OnboardingView {
             layout.card
         };
         let widths = Widths::new(client);
-        let prefs = session.layout_prefs();
         let theme = cx.theme();
         let shadows = theme.customization.show_shadows;
         let ghost_radius = theme.resolve_radius(Radii::KRYPTON.card);
@@ -741,7 +740,6 @@ impl OnboardingView {
             session,
             clock,
             right_to_left: session.store().window().right_to_left,
-            inner: widths.inner(),
             window,
             cx,
         };
@@ -806,7 +804,6 @@ impl OnboardingView {
             if stage.panel.is_some() || stage.leaving.is_some() {
                 let parts = CardParts {
                     stage,
-                    prefs: &prefs,
                     expanded: &self.expanded,
                     widths,
                     lifted,

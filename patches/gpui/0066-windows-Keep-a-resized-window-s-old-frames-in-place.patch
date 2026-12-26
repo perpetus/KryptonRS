@@ -1,0 +1,246 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 22:27:01 +0530
+Subject: [PATCH 66/66] windows: Keep a resized window's old frames in place
+
+The system compositor's brush fits a surface into its visual, centred and in
+proportion, unless told otherwise. A window that had its new size and still
+showed a frame of the old one scaled that frame, so narrowing a window also
+shrank its contents vertically until the next frame.
+
+Frames now keep their own size and sit at the window's top left. A hosted
+child whose right edge stays in place while it resizes keeps them at that
+edge instead.
+---
+ crates/gpui_platform_windows/src/events.rs    |  3 ++
+ .../src/fast/composition.rs                   |  9 +++-
+ .../src/fast/hosted_child.rs                  | 45 +++++++++++++++++--
+ .../src/fast/composition.rs                   |  8 ++++
+ .../src/fast/system_composition.rs            | 39 ++++++++++++++--
+ 5 files changed, 95 insertions(+), 9 deletions(-)
+
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index d9f15dd3f..528a1b9e6 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -123,6 +123,9 @@ impl WindowsWindowInner {
+             WM_NCACTIVATE => self.handle_ncactivate_msg(handle, wparam, lparam),
+             WM_ACTIVATE => self.handle_activate_msg(wparam, lparam),
+             WM_CREATE => self.handle_create_msg(handle),
++            WM_WINDOWPOSCHANGING => {
++                crate::fast::hosted_child::position_changing(self, handle, lparam)
++            }
+             WM_MOVE => self.handle_move_msg(handle, lparam),
+             WM_SIZE => self.handle_size_msg(wparam, lparam),
+             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
+diff --git a/crates/gpui_platform_windows/src/fast/composition.rs b/crates/gpui_platform_windows/src/fast/composition.rs
+index 4601a3f10..42ee1b006 100644
+--- a/crates/gpui_platform_windows/src/fast/composition.rs
++++ b/crates/gpui_platform_windows/src/fast/composition.rs
+@@ -10,8 +10,8 @@ use windows::{
+     core::{HSTRING, IUnknown, Interface as _, PCWSTR},
+ };
+ 
+-use crate::WindowsWindow;
+ use crate::graphics::GraphicsRenderer;
++use crate::{WindowsWindow, WindowsWindowInner};
+ 
+ /// Set up a topmost popup before its backdrop or first draw.
+ pub(crate) fn prepare_popup_compositor(renderer: &mut GraphicsRenderer) {
+@@ -69,6 +69,13 @@ pub(crate) fn enable_system_composition(window: &WindowsWindow) -> Result<()> {
+     request_system_composition(&mut window.state.renderer.borrow_mut())
+ }
+ 
++/// Keeps the frames on screen at the window's right edge while it resizes.
++pub(crate) fn hold_right_edge(window: &WindowsWindowInner, hold: bool) {
++    if let Ok(mut renderer) = window.state.renderer.try_borrow_mut() {
++        gpui_renderer_d3d11::fast::composition::hold_right_edge(&mut renderer, hold);
++    }
++}
++
+ pub(crate) fn update_system_visual(
+     window: &WindowsWindow,
+     surface: gpui::CompositionSurfaceId,
+diff --git a/crates/gpui_platform_windows/src/fast/hosted_child.rs b/crates/gpui_platform_windows/src/fast/hosted_child.rs
+index c5381d7aa..f460b7df1 100644
+--- a/crates/gpui_platform_windows/src/fast/hosted_child.rs
++++ b/crates/gpui_platform_windows/src/fast/hosted_child.rs
+@@ -5,19 +5,20 @@ use std::num::NonZeroIsize;
+ use anyhow::{Context as _, Result, ensure};
+ use gpui::{Bounds, DevicePixels, WindowBounds};
+ use windows::Win32::{
+-    Foundation::HWND,
+-    Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
++    Foundation::{HWND, LPARAM, POINT, RECT},
++    Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ScreenToClient},
+     System::Threading::GetCurrentThreadId,
+     UI::{
+         HiDpi::GetDpiForWindow,
+         Input::KeyboardAndMouse::GetActiveWindow,
+         WindowsAndMessaging::{
+-            GA_ROOT, GA_ROOTOWNER, GetAncestor, GetWindowThreadProcessId, USER_DEFAULT_SCREEN_DPI,
++            GA_PARENT, GA_ROOT, GA_ROOTOWNER, GetAncestor, GetWindowRect, GetWindowThreadProcessId,
++            SWP_NOMOVE, SWP_NOSIZE, USER_DEFAULT_SCREEN_DPI, WINDOWPOS,
+         },
+     },
+ };
+ 
+-use crate::display::WindowsDisplay;
++use crate::{WindowsWindowInner, display::WindowsDisplay};
+ 
+ /// Whether a press on the hosted child `window` leaves activation alone.
+ ///
+@@ -34,6 +35,42 @@ pub(crate) fn keeps_activation(window: HWND) -> bool {
+     active == host || unsafe { GetAncestor(active, GA_ROOTOWNER) } == host
+ }
+ 
++/// Forwarded to by `WindowsWindowInner::handle_msg` for `WM_WINDOWPOSCHANGING`:
++/// finds the side edge of a child that stays in place while it resizes, so its
++/// frames of the old size keep that edge too.
++pub(crate) fn position_changing(
++    window: &WindowsWindowInner,
++    handle: HWND,
++    lparam: LPARAM,
++) -> Option<isize> {
++    if window.hosted_child && !window.state.fast_teardown.destroyed() {
++        // `WM_WINDOWPOSCHANGING` carries a live `WINDOWPOS` for the call.
++        let next = unsafe { (lparam.0 as *const WINDOWPOS).as_ref() }?;
++        if !next.flags.contains(SWP_NOSIZE)
++            && let Some((left, right)) = side_edges(handle)
++        {
++            let holds_right =
++                !next.flags.contains(SWP_NOMOVE) && next.x != left && next.x + next.cx == right;
++            super::composition::hold_right_edge(window, holds_right);
++        }
++    }
++    None
++}
++
++/// The left and right edges of a child window in its parent's client area.
++fn side_edges(window: HWND) -> Option<(i32, i32)> {
++    let mut frame = RECT::default();
++    unsafe { GetWindowRect(window, &mut frame) }.ok()?;
++    let mut origin = POINT {
++        x: frame.left,
++        y: frame.top,
++    };
++    let parent = unsafe { GetAncestor(window, GA_PARENT) };
++    unsafe { ScreenToClient(parent, &mut origin) }
++        .as_bool()
++        .then_some((origin.x, origin.x + frame.right - frame.left))
++}
++
+ pub(crate) struct HostedChild {
+     pub parent: HWND,
+     pub display: WindowsDisplay,
+diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+index 5ba5c84f2..d5902fb9f 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+@@ -331,6 +331,14 @@ pub(crate) fn resize(renderer: &mut DirectXRenderer) -> Result<()> {
+     Ok(())
+ }
+ 
++/// Pins frames of an older size to the right edge of a window that keeps that
++/// edge while it resizes, and to the left edge of any other.
++pub fn hold_right_edge(renderer: &mut DirectXRenderer, hold: bool) {
++    if let Some(composition) = renderer.system_composition.as_mut() {
++        composition.hold_right_edge(hold).log_err();
++    }
++}
++
+ fn ensure_enabled(renderer: &DirectXRenderer) -> Result<()> {
+     anyhow::ensure!(
+         crate::fast::composes(renderer),
+diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+index c384ea374..c685c26a6 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+@@ -9,8 +9,8 @@ use windows::{
+     Foundation::TimeSpan,
+     System::DispatcherQueue,
+     UI::Composition::{
+-        CompositionSurfaceBrush, Compositor, ContainerVisual, Desktop::DesktopWindowTarget,
+-        SpriteVisual, Visual,
++        CompositionStretch, CompositionSurfaceBrush, Compositor, ContainerVisual,
++        Desktop::DesktopWindowTarget, SpriteVisual, Visual,
+     },
+     Win32::{
+         Foundation::HWND,
+@@ -37,6 +37,8 @@ pub(crate) struct SystemComposition {
+     window_motion: Option<KeyframeMotion>,
+     base: Layer,
+     layers: FxHashMap<CompositionSurfaceId, Layer>,
++    /// Whether the window keeps its right edge while it resizes.
++    holds_right_edge: bool,
+     compositor: Compositor,
+ }
+ 
+@@ -92,6 +94,7 @@ impl SystemComposition {
+             window_motion: None,
+             base,
+             layers: FxHashMap::default(),
++            holds_right_edge: false,
+             compositor,
+         };
+         composition.size_to_swap_chain(swap_chain)?;
+@@ -107,6 +110,20 @@ impl SystemComposition {
+         Ok(())
+     }
+ 
++    /// Pins the frames on screen to the edge that a resize leaves in place.
++    /// Until the first frame at the new size, the window shows an older one.
++    pub(super) fn hold_right_edge(&mut self, hold: bool) -> Result<()> {
++        if self.holds_right_edge == hold {
++            return Ok(());
++        }
++        self.base.pin(hold)?;
++        for layer in self.layers.values() {
++            layer.pin(hold)?;
++        }
++        self.holds_right_edge = hold;
++        Ok(())
++    }
++
+     fn fade_window(&mut self, from: f32, to: f32, duration: Duration) -> Result<()> {
+         let animation = self.compositor.CreateScalarKeyFrameAnimation()?;
+         let linear = self.compositor.CreateLinearEasingFunction()?;
+@@ -202,8 +219,9 @@ impl SystemComposition {
+         if let Some(layer) = self.layers.get(&id) {
+             layer.set_swap_chain(&self.compositor, swap_chain)?;
+         } else {
+-            self.layers
+-                .insert(id, Layer::new(&self.compositor, swap_chain)?);
++            let layer = Layer::new(&self.compositor, swap_chain)?;
++            layer.pin(self.holds_right_edge)?;
++            self.layers.insert(id, layer);
+         }
+         Ok(())
+     }
+@@ -445,6 +463,12 @@ impl Layer {
+         nested.SetRelativeSizeAdjustment(fill)?;
+         sprite.SetRelativeSizeAdjustment(fill)?;
+         let brush = compositor.CreateSurfaceBrush()?;
++        // By default a brush fits its surface into the visual, centred and in
++        // proportion. A window that has a new width and still shows a frame of
++        // the old one would then shrink that frame vertically too.
++        brush.SetStretch(CompositionStretch::None)?;
++        brush.SetVerticalAlignmentRatio(0.0)?;
++        brush.SetHorizontalAlignmentRatio(0.0)?;
+         sprite.SetBrush(&brush)?;
+         content.Children()?.InsertAtBottom(&sprite)?;
+         content.Children()?.InsertAtTop(&nested)?;
+@@ -465,6 +489,13 @@ impl Layer {
+         Ok(layer)
+     }
+ 
++    /// Keeps the surface at the visual's left or right edge.
++    fn pin(&self, right: bool) -> Result<()> {
++        self.brush
++            .SetHorizontalAlignmentRatio(if right { 1.0 } else { 0.0 })?;
++        Ok(())
++    }
++
+     fn set_swap_chain(&self, compositor: &Compositor, swap_chain: &IDXGISwapChain1) -> Result<()> {
+         let interop = compositor.cast::<ICompositorInterop>()?;
+         // The brush and swap chain live on the same window renderer.

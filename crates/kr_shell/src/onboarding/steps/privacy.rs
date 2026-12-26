@@ -45,6 +45,7 @@ fn callbacks(view: &WeakEntity<OnboardingView>) -> PrivacyCallbacks {
     PrivacyCallbacks {
         // Settings' links to browser pages are not part of setup.
         on_action: Rc::new(|_, _, _| {}),
+        on_site_settings: Rc::new(|_, _| {}),
         on_toggle_expand: Rc::new(move |id, _, cx| {
             drop(expand.update(cx, |view, cx| view.expand(id, cx)));
         }),

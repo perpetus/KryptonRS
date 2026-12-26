@@ -305,12 +305,7 @@ impl ShellHost for EmbedHost {
         let high_contrast = theme.system.high_contrast;
         let updates = {
             let handles = self.tool_windows.borrow();
-            [
-                ToolWindowKind::Settings,
-                ToolWindowKind::TaskManager,
-                ToolWindowKind::SitePermissions,
-            ]
-            .map(|kind| {
+            [ToolWindowKind::Settings, ToolWindowKind::TaskManager].map(|kind| {
                 handles
                     .get(&kind)?
                     .prepare_titlebar_theme(dark, high_contrast)

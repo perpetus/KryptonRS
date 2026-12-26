@@ -6,7 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [lib]
-name = "krypton_ui"
+name = "ui"
 crate-type = ["cdylib"]
 
 [[bin]]

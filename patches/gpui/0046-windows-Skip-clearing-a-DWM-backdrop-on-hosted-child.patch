@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 07:24:55 +0530
-Subject: [PATCH 46/62] windows: Skip clearing a DWM backdrop on hosted
+Subject: [PATCH 46/66] windows: Skip clearing a DWM backdrop on hosted
  children
 
 ---

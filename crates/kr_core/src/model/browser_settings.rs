@@ -9,6 +9,8 @@ pub enum BrowserSetting {
     ReleaseNotes = 2,
     ArchiveInactiveTabs = 3,
     InboxPreviews = 4,
+    /// Which interface module the next start loads.
+    LegacyInterface = 5,
 }
 
 /// Intent advertised by the browser settings host.
@@ -39,6 +41,8 @@ pub enum SettingsAction {
     License = 21,
     BrowserSettings = 22,
     LocalModels = 23,
+    /// Offered only while a change needs a restart.
+    Restart = 24,
 }
 
 impl Flag for SettingsAction {
@@ -61,6 +65,7 @@ pub enum SettingsControl {
     ReleaseNotes = 7,
     ArchiveInactiveTabs = 8,
     InboxPreviews = 9,
+    LegacyInterface = 10,
 }
 
 impl Flag for SettingsControl {
@@ -79,6 +84,7 @@ impl BrowserSetting {
             Self::ReleaseNotes => SettingsControl::ReleaseNotes,
             Self::ArchiveInactiveTabs => SettingsControl::ArchiveInactiveTabs,
             Self::InboxPreviews => SettingsControl::InboxPreviews,
+            Self::LegacyInterface => SettingsControl::LegacyInterface,
         }
     }
 }
@@ -115,6 +121,7 @@ pub struct BrowserSettingsSnapshot {
     pub show_release_notes: bool,
     pub archive_inactive_tabs: u32,
     pub inbox_previews: bool,
+    pub legacy_interface: bool,
 }
 
 impl Default for BrowserSettingsSnapshot {
@@ -139,6 +146,7 @@ impl Default for BrowserSettingsSnapshot {
             show_release_notes: true,
             archive_inactive_tabs: 0,
             inbox_previews: false,
+            legacy_interface: false,
         }
     }
 }
@@ -151,6 +159,7 @@ pub enum BrowserSettingValue {
     ReleaseNotes(bool),
     ArchiveInactiveTabs(u32),
     InboxPreviews(bool),
+    LegacyInterface(bool),
 }
 
 impl BrowserSettingsSnapshot {
@@ -170,6 +179,9 @@ impl BrowserSettingsSnapshot {
             }
             BrowserSetting::InboxPreviews => {
                 BrowserSettingValue::InboxPreviews(self.inbox_previews)
+            }
+            BrowserSetting::LegacyInterface => {
+                BrowserSettingValue::LegacyInterface(self.legacy_interface)
             }
         }
     }

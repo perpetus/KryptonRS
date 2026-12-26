@@ -312,6 +312,11 @@ unsafe extern "C" fn set_tab_container(
         let Some(id) = (unsafe { owned(id) }) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
+        log::debug!(
+            target: "krypton_ui::containers",
+            "tab {tab} in a container: {}",
+            !id.is_empty()
+        );
         #[cfg(feature = "embed-shell")]
         {
             if let Some(()) = shell.try_mutate_session(|store, _| {

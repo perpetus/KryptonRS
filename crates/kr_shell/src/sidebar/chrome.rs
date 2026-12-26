@@ -5,6 +5,7 @@
 //! `favorites_grid.cpp`, and `workspace_gesture.cpp`).
 
 mod keyboard;
+mod selection;
 
 use std::{
     cell::{Cell, RefCell},
@@ -121,6 +122,7 @@ pub(crate) struct SidebarChrome {
     row_motion_space: Option<SpaceId>,
     swipe: WorkspaceSwipeController,
     list_scroll: UniformListScrollHandle,
+    shown_selection: selection::ShownSelection,
     list_keys: ListKeys,
     space_strip: Entity<SpaceStrip>,
     library_sprite: Entity<SpriteIcon>,
@@ -190,6 +192,7 @@ impl SidebarChrome {
             row_motion_space: None,
             swipe: WorkspaceSwipeController::default(),
             list_scroll: UniformListScrollHandle::new(),
+            shown_selection: selection::ShownSelection::default(),
             list_keys: ListKeys::new(cx),
             space_strip,
             library_sprite,
@@ -418,6 +421,7 @@ impl SidebarChrome {
             self.transfer = None;
         }
         self.row_motion_space = active_space;
+        self.show_new_selection(session_entity.read(cx));
 
         self.drag
             .recorder

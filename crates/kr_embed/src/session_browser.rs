@@ -25,13 +25,13 @@ use kr_core::{
     core::{
         flags::Flags,
         geometry::Rect,
-        ids::{ActionId, DownloadId, LibraryItemId, MediaId, PermissionId, SpaceId, TabId, TaskId},
+        ids::{ActionId, DownloadId, LibraryItemId, MediaId, SpaceId, TabId, TaskId},
         result::{Error, ErrorCode, Result as CoreResult},
     },
     model::{
         address::{AddressFlag, AddressSelection},
         address_key::{AddressKey, AddressModifier},
-        browser_tools::{PermissionDecision, PermissionSetting},
+        browser_tools::PermissionDecision,
         downloads::DownloadCommand,
         folder::FolderCommand,
         inbox::InboxCommand,
@@ -793,24 +793,13 @@ impl Browser for EmbedBrowser {
         self.host.end_tasks(cx, &ids)
     }
 
-    fn site_permissions_visibility_changed(&self, origin: &str, visible: bool, cx: &mut App) {
+    fn can_open_site_settings(&self) -> bool {
+        self.host.can_open_site_settings()
+    }
+
+    fn open_site_settings(&self, origin: &str, cx: &mut App) {
         let owned = origin.to_owned();
-        self.defer_host(cx, move |host, cx| {
-            host.site_permissions_visibility_changed(cx, &owned, visible);
-        });
-    }
-
-    fn set_site_permission(
-        &self,
-        id: PermissionId,
-        setting: PermissionSetting,
-        cx: &mut App,
-    ) -> CoreResult {
-        self.host.set_site_permission(cx, id.get(), setting as u32)
-    }
-
-    fn reset_site_permissions(&self, origin: &str, cx: &mut App) -> CoreResult {
-        self.host.reset_site_permissions(cx, origin)
+        self.defer_host(cx, move |host, cx| host.open_site_settings(cx, &owned));
     }
 
     fn can_respond_to_permission_prompt(&self) -> bool {

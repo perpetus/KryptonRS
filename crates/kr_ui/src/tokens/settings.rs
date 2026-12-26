@@ -261,7 +261,7 @@ pub const APPEARANCE_CONTROLS: AppearanceControlsTokens = AppearanceControlsToke
     default_opacity_percent: 80,
 };
 
-/// Task manager, site permissions, and permission prompt tokens (`browserTools`).
+/// Task manager and permission prompt tokens (`browserTools`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BrowserToolsTokens {
     pub width: Pixels,
@@ -272,13 +272,11 @@ pub struct BrowserToolsTokens {
     pub gap: Pixels,
     pub title_size: Pixels,
     pub row_height: Pixels,
-    pub permission_row_height: Pixels,
     pub name_min_width: Pixels,
     pub memory_width: Pixels,
     pub cpu_width: Pixels,
     pub network_width: Pixels,
     pub process_width: Pixels,
-    pub permission_choice_width: Pixels,
     pub permission_icon_width: Pixels,
     pub prompt_width: Pixels,
     pub prompt_padding: Pixels,
@@ -296,13 +294,11 @@ pub const BROWSER_TOOLS: BrowserToolsTokens = BrowserToolsTokens {
     gap: px(12.0),
     title_size: px(24.0),
     row_height: px(42.0),
-    permission_row_height: px(84.0),
     name_min_width: px(220.0),
     memory_width: px(144.0),
     cpu_width: px(80.0),
     network_width: px(120.0),
     process_width: px(96.0),
-    permission_choice_width: px(196.0),
     permission_icon_width: px(40.0),
     prompt_width: px(360.0),
     prompt_padding: px(16.0),

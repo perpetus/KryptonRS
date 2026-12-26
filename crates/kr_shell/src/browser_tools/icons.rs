@@ -1,5 +1,5 @@
-//! Shared icon role mapping for permission prompts, Task Manager, and Site
-//! Permissions (`browser_tools_icons.hpp:7-38`).
+//! Shared icon role mapping for permission prompts and Task Manager
+//! (`browser_tools_icons.hpp:7-38`).
 
 use kr_core::model::browser_tools::{PermissionKind, TaskCategory};
 use kr_ui::IconRole;

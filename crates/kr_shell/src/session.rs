@@ -1136,35 +1136,11 @@ impl ShellSession {
         self.apply_changes(changes, cx);
     }
 
-    /// Opens the Site Permissions window for `origin` and notifies the host.
-    pub fn show_site_permissions(&mut self, origin: String, cx: &mut Context<Self>) {
-        let changes = self.store.open_site_permissions(origin.clone());
-        self.apply_changes(changes, cx);
+    /// Opens the browser's Site settings page for `origin`, or for all sites
+    /// when it's empty.
+    pub fn open_site_settings(&self, origin: String, cx: &mut Context<Self>) {
         let browser = Rc::clone(&self.browser);
-        cx.defer(move |cx| browser.site_permissions_visibility_changed(&origin, true, cx));
-    }
-
-    /// Dismisses the Site Permissions window and notifies the host.
-    pub fn dismiss_site_permissions(&mut self, cx: &mut Context<Self>) {
-        let origin = self.store.permissions().origin.clone();
-        let changes = self.store.close_site_permissions();
-        self.apply_changes(changes, cx);
-        if !changes.is_empty() {
-            let browser = Rc::clone(&self.browser);
-            cx.defer(move |cx| browser.site_permissions_visibility_changed(&origin, false, cx));
-        }
-    }
-
-    /// Updates the Site Permissions search query.
-    pub fn set_permission_search(&mut self, query: String, cx: &mut Context<Self>) {
-        let changes = self.store.set_permission_search(query);
-        self.apply_changes(changes, cx);
-    }
-
-    /// Sets or clears the Site Permissions error message.
-    pub fn set_permission_error(&mut self, error: String, cx: &mut Context<Self>) {
-        let changes = self.store.set_permission_error(error);
-        self.apply_changes(changes, cx);
+        cx.defer(move |cx| browser.open_site_settings(&origin, cx));
     }
 
     /// Whether the compact sidebar reveal should currently be open.
@@ -3661,7 +3637,7 @@ impl ShellSession {
                 workspace_editable: self.browser.can_edit_workspaces(),
                 search_editable: self.browser.can_choose_search(),
                 default_editable: self.browser.can_set_default_browser(),
-                permissions_available: self.store.settings().capabilities.permissions_available,
+                permissions_available: self.browser.can_open_site_settings(),
             },
         };
         let cap_changes = self.store.sync_settings_capabilities(caps);

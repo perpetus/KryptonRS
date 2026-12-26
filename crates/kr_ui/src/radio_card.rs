@@ -170,6 +170,9 @@ impl RenderOnce for RadioCard {
         let hover_bg = theme.palette.button_hover;
 
         let enabled = self.enabled;
+        // A card without a fixed height grows with its label and lines its
+        // preview up with the cards beside it.
+        let grows = self.height.is_none();
         let on_click = self.on_select.clone();
         let on_key = self.on_select;
 
@@ -189,7 +192,7 @@ impl RenderOnce for RadioCard {
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
+            .when(!grows, Styled::justify_center)
             .gap(APPEARANCE_CONTROLS.card_gap)
             .when(!enabled, |el| el.opacity(0.45))
             .when(enabled, |el| {
@@ -214,8 +217,9 @@ impl RenderOnce for RadioCard {
             .child(
                 div()
                     .max_w_full()
-                    .overflow_hidden()
-                    .text_ellipsis()
+                    .when_else(grows, Styled::text_center, |label| {
+                        label.overflow_hidden().text_ellipsis()
+                    })
                     .text_size(theme.scale_font(SETTINGS.body_size))
                     .font_weight(if self.selected {
                         FontWeight::SEMIBOLD

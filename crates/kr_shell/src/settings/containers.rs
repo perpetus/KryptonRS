@@ -24,7 +24,12 @@ use kr_ui::{
 
 use crate::chrome::backdrop::core_color_to_rgba;
 
-use super::{appearance_options::toggle_row, general::AppearanceEditHandler, style::SettingsStyle};
+use super::{
+    appearance_options::toggle_row,
+    general::AppearanceEditHandler,
+    reorder::{drag_grip, drop_line},
+    style::SettingsStyle,
+};
 
 const CONTAINER_COLORS: [(u32, &str); 8] = [
     (0xFF37_ADFF, "containers-container-blue"),
@@ -188,10 +193,16 @@ pub(crate) fn render_containers(
     let move_up_label = kr_i18n::t!("containers-container-move-up");
     let move_down_label = kr_i18n::t!("containers-container-move-down");
 
+    let dragging_from = ui
+        .dragging_id
+        .as_ref()
+        .and_then(|id| entries.iter().position(|entry| entry.id == *id));
     let mut rows: Vec<AnyElement> = Vec::with_capacity(len);
     for (idx, entry) in entries.iter().enumerate() {
         let is_dragging = ui.dragging_id.as_deref() == Some(entry.id.as_str());
-        let show_drop_before = ui.dragging_id.is_some() && ui.drop_index == Some(idx);
+        let line = dragging_from
+            .zip(ui.drop_index)
+            .and_then(|(from, to)| drop_line(idx, from, to, style));
         let swatch_ink = if style.high_contrast {
             style.foreground
         } else if settings_accent_uses_dark_text(entry.color) {
@@ -223,34 +234,21 @@ pub(crate) fn render_containers(
 
         let drag_id = entry.id.clone();
         let on_drag_start = Rc::clone(&cb.on_drag_start);
-        let drag_handle = div()
-            .id(SharedString::from(format!("container-drag-{}", entry.id)))
-            .flex_none()
-            .w(px(20.0))
-            .h(CONTAINERS.swatch_size)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(style.secondary)
-            .when(can_edit, |el| {
-                el.cursor_grab().on_mouse_down(
-                    MouseButton::Left,
-                    move |event: &MouseDownEvent, window, cx| {
-                        on_drag_start(
-                            drag_id.clone(),
-                            idx,
-                            f32::from(event.position.y),
-                            window,
-                            cx,
-                        );
-                    },
-                )
-            })
-            .child(
-                IconView::new(Icon::Role(IconRole::LayoutRows))
-                    .size(px(12.0))
-                    .color(style.secondary),
-            );
+        let drag_id_key = SharedString::from(format!("container-drag-{}", entry.id));
+        let drag_handle = drag_grip(drag_id_key, style).when(can_edit, |el| {
+            el.cursor_grab().on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, window, cx| {
+                    on_drag_start(
+                        drag_id.clone(),
+                        idx,
+                        f32::from(event.position.y),
+                        window,
+                        cx,
+                    );
+                },
+            )
+        });
 
         let entry_edit = entry.clone();
         let on_edit = Rc::clone(&cb.on_open_editor);
@@ -326,17 +324,7 @@ pub(crate) fn render_containers(
             .items_center()
             .gap(CONTAINERS.row_gap)
             .when(is_dragging, |el| el.opacity(0.5))
-            .when(show_drop_before, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(SETTINGS.row_inset)
-                        .right(SETTINGS.row_inset)
-                        .h(px(2.0))
-                        .bg(style.accent),
-                )
-            })
+            .children(line)
             .when(dragging_active, |el| {
                 el.on_mouse_move(move |_: &MouseMoveEvent, window, cx| {
                     on_hover_row(idx, window, cx);

@@ -32,6 +32,8 @@ pub enum LayoutFlag {
     FramelessMode = 1 << 24,
     MinimalMargins = 1 << 25,
     SeamlessToolbar = 1 << 26,
+    /// Unset opens new tabs at the top of a vertical list.
+    NewTabsAtEnd = 1 << 27,
 }
 
 impl Flag for LayoutFlag {

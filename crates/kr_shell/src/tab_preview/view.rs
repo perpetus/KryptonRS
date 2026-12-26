@@ -4,8 +4,8 @@ use std::{cell::Cell, sync::Arc, time::Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, ImageSource, ObjectFit, Render, RenderImage, SharedString, WeakEntity, Window,
-    canvas, div, img, px,
+    App, Context, ImageSource, ObjectFit, Pixels, Render, RenderImage, Rgba, SharedString,
+    WeakEntity, Window, canvas, div, img, px,
 };
 use kr_core::{
     model::ui_text::tab_preview::TabPreviewText,
@@ -24,9 +24,13 @@ use crate::{
     chrome::backdrop::{core_color_to_rgba, rgba_to_core_color},
 };
 
+const CONTAINER_DOT_SIZE: Pixels = px(8.0);
+
 struct PreviewSnapshot {
     title: SharedString,
     domain: SharedString,
+    /// The name and color of the container the tab is open in.
+    container: Option<(SharedString, Rgba)>,
     favicon: Option<Arc<RenderImage>>,
     thumbnail: Option<Arc<RenderImage>>,
     show_image: bool,
@@ -152,9 +156,20 @@ impl TabPreviewView {
             PreviewStatus::Provided(text) => text.to_owned(),
             PreviewStatus::Localized(parts) => format_status(parts),
         };
+        let container = store
+            .containers()
+            .tab_container(preview.tab)
+            .filter(|container| !container.name.is_empty())
+            .map(|container| {
+                (
+                    SharedString::from(container.name.clone()),
+                    core_color_to_rgba(container.color),
+                )
+            });
         self.snapshot = Some(PreviewSnapshot {
             title: SharedString::from(preview.title.to_owned()),
             domain: SharedString::from(preview.domain.to_owned()),
+            container,
             favicon: preview.favicon.and_then(|id| guard.resolve_image(id)),
             thumbnail: preview.thumbnail.and_then(|id| guard.resolve_image(id)),
             show_image: preview.show_image,
@@ -231,6 +246,7 @@ impl Render for TabPreviewView {
         } else {
             bg
         };
+        let high_contrast = theme.system.high_contrast;
         let text_color = theme.palette.text;
         let muted_color = theme.palette.text_muted;
         let footer_bg = theme.palette.overlay;
@@ -296,6 +312,30 @@ impl Render for TabPreviewView {
                                 .text_size(detail_size)
                                 .text_color(muted_color)
                                 .child(snap.domain.clone()),
+                        )
+                    })
+                    .when_some(snap.container.clone(), |el, (name, color)| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(TAB_HOVER.status_gap)
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .size(CONTAINER_DOT_SIZE)
+                                        .rounded_full()
+                                        .bg(if high_contrast { text_color } else { color }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .text_size(detail_size)
+                                        .text_color(text_color)
+                                        .child(name),
+                                ),
                         )
                     }),
             )

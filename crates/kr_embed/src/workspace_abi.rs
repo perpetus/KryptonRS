@@ -8,7 +8,7 @@ use std::{
 };
 
 use kr_abi_types::{
-    KR_PROFILE_CURRENT, KR_SPACE_PROFILE_IN_USE, KrProfileChoice, KrResult,
+    KR_DEFAULT_SPACE, KR_PROFILE_CURRENT, KR_SPACE_PROFILE_IN_USE, KrProfileChoice, KrResult,
     KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_ERR_UNSUPPORTED, KrShellUI, KrSpace,
     KrSpaceProfile, KrWorkspaceTheme,
 };
@@ -25,7 +25,7 @@ use kr_core::{
         ids::{ProfileId, SpaceId},
     },
     model::{
-        space::{ProfileChoice, Space, SpaceProfile, SpaceProfileStatus},
+        space::{DEFAULT_SPACE, ProfileChoice, Space, SpaceProfile, SpaceProfileStatus},
         workspace_theme::{ThemeColorMode, ThemeHarmony, ThemePoint, ThemeScheme, WorkspaceTheme},
     },
 };
@@ -34,6 +34,8 @@ use crate::{
     abi_input::{Record, field, owned, records, status, variant},
     spike::{with_result, with_shell},
 };
+
+const _: () = assert!(DEFAULT_SPACE == 1 && KR_DEFAULT_SPACE == 1);
 
 pub(super) fn install(table: &mut KrShellUI) {
     table.set_spaces = Some(set_spaces);

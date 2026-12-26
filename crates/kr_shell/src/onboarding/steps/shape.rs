@@ -4,10 +4,7 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{AnyElement, div, px};
-use kr_core::{
-    model::layout::LayoutPrefs,
-    presentation::{onboarding::Onboarding, settings::layout::SETTINGS_LAYOUTS},
-};
+use kr_core::presentation::{onboarding::Onboarding, settings::layout::SETTINGS_LAYOUTS};
 use kr_i18n::t;
 use kr_ui::{LayoutPreview, ToggleSwitch, tokens::settings::SETTINGS_LAYOUT_PREVIEW};
 
@@ -18,36 +15,22 @@ use crate::{
         style::{GAP, HALF_GAP},
         ui::Ui,
     },
-    settings::appearance_options::build_layout_preview_spec,
+    settings::layout_diagram::layout_diagram,
 };
 
 const COLUMNS: u16 = 3;
-/// A card's borders, radio mark and the gap after it.
-const CARD_CHROME: f32 = 2.0 + 20.0;
 /// WinUI's `ToggleSwitch` header and content gaps.
 const HEADER_GAP: f32 = 4.0;
 const STATE_GAP: f32 = 10.0;
 
-pub(super) fn controls(
-    ui: &mut Ui<'_, '_>,
-    vm: &Onboarding<'_>,
-    prefs: &LayoutPrefs,
-) -> AnyElement {
-    let columns = f32::from(COLUMNS);
-    let (inner, half) = (f32::from(ui.inner), f32::from(HALF_GAP));
-    let card = half.mul_add(-(columns - 1.0), inner) / columns;
-    let width = half
-        .mul_add(-3.0, card - CARD_CHROME)
-        .clamp(1.0, f32::from(SETTINGS_LAYOUT_PREVIEW.diagram_width));
-    let height = (width * SETTINGS_LAYOUT_PREVIEW.height / SETTINGS_LAYOUT_PREVIEW.width)
-        .min(f32::from(SETTINGS_LAYOUT_PREVIEW.onboarding_max_height));
+pub(super) fn controls(ui: &mut Ui<'_, '_>, vm: &Onboarding<'_>) -> AnyElement {
     let group: Rc<[Control]> = super::layouts().map(Control::Layout).collect();
     let (surface, ink) = (ui.style.card, ui.style.text);
     let cards: Vec<_> = SETTINGS_LAYOUTS
         .iter()
         .map(|item| {
-            let diagram = LayoutPreview::new(build_layout_preview_spec(prefs, item.choice))
-                .size(px(width), px(height))
+            let diagram = LayoutPreview::new(layout_diagram(item.choice))
+                .max_height(SETTINGS_LAYOUT_PREVIEW.onboarding_max_height)
                 .colors(surface, ink);
             ui.choice(ChoiceSpec {
                 control: Control::Layout(item.choice),

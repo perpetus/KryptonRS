@@ -27,6 +27,33 @@ pub(crate) fn action_row(
     on_invoke: impl Fn(SettingsAction, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
+    page_row(
+        id,
+        label,
+        description,
+        enabled,
+        pending,
+        style,
+        move |window, cx| on_invoke(action, window, cx),
+        cx,
+    )
+}
+
+/// Renders a row whose button opens one of the browser's own pages.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a row's text, state, style and one handler"
+)]
+pub(crate) fn page_row(
+    id: impl Into<SharedString>,
+    label: SettingsLabel,
+    description: Option<SettingsLabel>,
+    enabled: bool,
+    pending: bool,
+    style: SettingsStyle,
+    on_open: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
     let id_str: SharedString = id.into();
     let title = kr_i18n::text(label.fluent_id());
     let desc = if pending {
@@ -34,12 +61,45 @@ pub(crate) fn action_row(
     } else {
         description.map(|d| kr_i18n::text(d.fluent_id()))
     };
-    let btn_label = kr_i18n::t!("settings-browser-settings");
+    let button = row_button(
+        RowButton {
+            id: SharedString::from(format!("{id_str}-btn")),
+            name: title.clone(),
+            label: kr_i18n::t!("settings-browser-settings"),
+            enabled: enabled && !pending,
+        },
+        style,
+        on_open,
+        cx,
+    );
+
+    SettingsRow::new(title, style.foreground, style.secondary)
+        .when_some(desc, SettingsRow::description)
+        .control(button)
+        .into_any_element()
+}
+
+/// Text and state of a row's trailing button.
+pub(crate) struct RowButton {
+    pub id: SharedString,
+    /// What a screen reader announces.
+    pub name: SharedString,
+    pub label: SharedString,
+    pub enabled: bool,
+}
+
+/// Renders the outlined button at the end of a Settings row.
+pub(crate) fn row_button(
+    button: RowButton,
+    style: SettingsStyle,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
     let hover_bg = cx.theme().palette.button_hover;
-    let button = div()
-        .id(SharedString::from(format!("{id_str}-btn")))
+    div()
+        .id(button.id)
         .role(Role::Button)
-        .aria_label(title.clone())
+        .aria_label(button.name)
         .flex_none()
         .min_h(SETTINGS.button_min_height)
         .px(SETTINGS.button_padding_inline)
@@ -53,20 +113,16 @@ pub(crate) fn action_row(
         .justify_center()
         .text_size(cx.theme().scale_font(SETTINGS.body_size))
         .text_color(style.foreground)
-        .when(!enabled || pending, |el| el.opacity(0.45))
-        .when(enabled && !pending, |el| {
+        .when(!button.enabled, |el| el.opacity(0.45))
+        .when(button.enabled, |el| {
             el.cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .active(move |s| s.opacity(0.85))
                 .on_click(move |_: &ClickEvent, window, cx| {
-                    on_invoke(action, window, cx);
+                    on_click(window, cx);
                 })
         })
-        .child(btn_label);
-
-    SettingsRow::new(title, style.foreground, style.secondary)
-        .when_some(desc, SettingsRow::description)
-        .control(button)
+        .child(button.label)
         .into_any_element()
 }
 

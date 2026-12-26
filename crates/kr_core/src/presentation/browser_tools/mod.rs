@@ -1,4 +1,3 @@
-//! Task Manager and site permissions presentation.
+//! Task Manager presentation.
 
-pub mod permissions;
 pub mod tasks;

@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:59:52 +0530
+Subject: [PATCH 64/66] windows: Count only the frames that are presented
+
+A frame whose surfaces were all blank already was marked for the GPU but never presented, so nothing submitted the mark. The window then took the GPU for busy and left up to eight refreshes out before each of its next frames.
+---
+ crates/gpui_renderer_d3d11/src/fast/composition.rs | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+index 1bb414554..5ba5c84f2 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+@@ -421,7 +421,11 @@ fn draw_surfaces(
+         drawn?;
+     }
+ 
+-    crate::fast::frames_in_flight::mark_frame(renderer);
++    // Presenting submits the mark. Without one it would look like a frame that
++    // the GPU never finishes.
++    if present_base || renderer.fast_composition.overlays.len() > skipped.len() {
++        crate::fast::frames_in_flight::mark_frame(renderer);
++    }
+     if present_base {
+         renderer.present().context("presenting base swap chain")?;
+         renderer.fast_composition.blank_base = base_blank;

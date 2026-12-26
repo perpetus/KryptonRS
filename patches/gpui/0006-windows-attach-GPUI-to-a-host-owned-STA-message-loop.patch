@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 19:03:58 +0530
-Subject: [PATCH 06/62] windows: attach GPUI to a host-owned STA message loop
+Subject: [PATCH 06/66] windows: attach GPUI to a host-owned STA message loop
 
 ---
  crates/gpui_platform/src/gpui_platform.rs     |  8 +++

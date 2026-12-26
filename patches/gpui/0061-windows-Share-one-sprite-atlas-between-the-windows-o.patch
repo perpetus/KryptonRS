@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 19:40:41 +0530
-Subject: [PATCH 61/62] windows: Share one sprite atlas between the windows on
+Subject: [PATCH 61/66] windows: Share one sprite atlas between the windows on
  a device
 
 Every window filled textures of its own with the same glyphs and icons, 1 to 9 MB for each window that drew any, on a device they all share. They now draw from one atlas. A window still removes only its own use of a tile: the tile goes with the last window that used it, or when that window closes. Software adapters keep an atlas per window, because partial redraw and overdraw culling there follow one window's uploads.

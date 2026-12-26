@@ -1,18 +1,20 @@
 //! Miniature browser-layout diagram for Settings and Onboarding cards
-//! (ported from `layout_preview.cpp:15-245`).
+//! (`layout_preview.cpp:20-38, 206-245`).
 //!
-//! `kr_ui` stays free of `kr_core`: callers supply pre-computed preview
-//! rectangles (`LayoutPreviewSpec`, built in `kr_shell` from `kr_core`'s
-//! `compute_layout` & `horizontal_tab_widths_for`), and this element paints
-//! them scaled uniformly inside the requested diagram box using exact
-//! `SETTINGS_LAYOUT_PREVIEW` tokens.
+//! `kr_ui` stays free of `kr_core`: callers supply the shapes
+//! (`LayoutPreviewSpec`, built in `kr_shell` from the shared layout rules),
+//! and this element paints them, shrinking the whole picture to the width it
+//! gets.
 
 use gpui::prelude::*;
-use gpui::{App, IntoElement, Pixels, RenderOnce, Rgba, Window, div, px};
+use gpui::{
+    App, BorderStyle, Bounds, Hsla, IntoElement, Pixels, RenderOnce, Rgba, Window, canvas, point,
+    px, quad, size, transparent_black,
+};
 
 use crate::color::with_opacity;
 use crate::tokens::settings::SETTINGS_LAYOUT_PREVIEW;
-use crate::{ActiveTheme as _, Theme};
+use crate::{ActiveTheme as _, CornerStyle, Theme};
 
 /// Design-space rectangle (in `860×460` preview units from
 /// `SETTINGS_LAYOUT_PREVIEW`).
@@ -117,44 +119,40 @@ pub struct LayoutPreviewSpec {
     pub blocks: Vec<PreviewBlock>,
 }
 
-/// Uniformly scaled miniature browser-layout diagram (`MakeLayoutPreview` in
-/// `layout_preview.cpp:232-245`).
+/// Miniature browser window that scales as one picture (`MakeLayoutPreview`
+/// in `layout_preview.cpp:232-245`).
 #[derive(IntoElement)]
 pub struct LayoutPreview {
     spec: LayoutPreviewSpec,
-    width: Pixels,
-    height: Pixels,
+    max_height: Pixels,
     surface: Option<Rgba>,
     ink: Option<Rgba>,
 }
 
 impl LayoutPreview {
-    /// Creates a preview diagram using default card diagram dimensions
-    /// (`SETTINGS_LAYOUT_PREVIEW.diagram_width × diagram_height`).
+    /// Creates a diagram that fills its parent's width, up to the size a
+    /// layout card gives it.
     #[must_use]
-    pub fn new(spec: LayoutPreviewSpec) -> Self {
+    pub const fn new(spec: LayoutPreviewSpec) -> Self {
         Self {
             spec,
-            width: SETTINGS_LAYOUT_PREVIEW.diagram_width,
-            height: SETTINGS_LAYOUT_PREVIEW.diagram_height,
+            max_height: SETTINGS_LAYOUT_PREVIEW.diagram_height,
             surface: None,
             ink: None,
         }
     }
 
-    /// Sets the target bounding box in DIPs; the `860×460` design canvas is
-    /// scaled uniformly and centered inside it.
+    /// Lowers the height the diagram may grow to.
     #[must_use]
-    pub fn size(mut self, width: Pixels, height: Pixels) -> Self {
-        self.width = width;
-        self.height = height;
+    pub const fn max_height(mut self, height: Pixels) -> Self {
+        self.max_height = height;
         self
     }
 
     /// Overrides the card surface and ink colours (defaults to
     /// `theme.settings.surface` and `theme.settings.foreground`).
     #[must_use]
-    pub fn colors(mut self, surface: Rgba, ink: Rgba) -> Self {
+    pub const fn colors(mut self, surface: Rgba, ink: Rgba) -> Self {
         self.surface = Some(surface);
         self.ink = Some(ink);
         self
@@ -166,40 +164,88 @@ impl RenderOnce for LayoutPreview {
         let theme = cx.theme();
         let surface = self.surface.unwrap_or(theme.settings.surface);
         let ink = self.ink.unwrap_or(theme.settings.foreground);
-        let palette = LayoutPreviewPalette::resolve(theme, surface, ink);
+        let painter = Painter {
+            palette: LayoutPreviewPalette::resolve(theme, surface, ink),
+            corners: theme.customization.corners,
+            soften: !theme.system.high_contrast,
+        };
+        let ratio = SETTINGS_LAYOUT_PREVIEW.width / SETTINGS_LAYOUT_PREVIEW.height;
+        let max_width = SETTINGS_LAYOUT_PREVIEW
+            .diagram_width
+            .min(self.max_height * ratio);
 
-        let design_w = SETTINGS_LAYOUT_PREVIEW.width;
-        let design_h = SETTINGS_LAYOUT_PREVIEW.height;
-        let box_w: f32 = self.width.into();
-        let box_h: f32 = self.height.into();
-        let scale = (box_w / design_w).min(box_h / design_h).max(0.0);
-        let scaled_w = design_w * scale;
-        let scaled_h = design_h * scale;
-        let origin_x = (box_w - scaled_w) * 0.5;
-        let origin_y = (box_h - scaled_h) * 0.5;
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| painter.paint(&self.spec.blocks, bounds, window),
+        )
+        .flex_none()
+        .w_full()
+        .min_w_0()
+        .min_h_0()
+        .max_w(max_width)
+        .aspect_ratio(ratio)
+    }
+}
 
-        let mut container = div().relative().flex_none().w(self.width).h(self.height);
+/// How the shapes of one diagram are drawn.
+#[derive(Clone, Copy)]
+struct Painter {
+    palette: LayoutPreviewPalette,
+    corners: CornerStyle,
+    /// Whether outlines thinner than a pixel fade instead of staying solid.
+    soften: bool,
+}
 
-        for block in self.spec.blocks {
-            let radius = theme.resolve_radius(px(block.radius * scale));
-            let stroke = px(
-                (block.stroke_width * scale).max(if block.stroke_width > 0.0 { 0.75 } else { 0.0 }),
-            );
-            container = container.child(
-                div()
-                    .absolute()
-                    .left(px(origin_x + block.rect.x * scale))
-                    .top(px(origin_y + block.rect.y * scale))
-                    .w(px(block.rect.width * scale))
-                    .h(px(block.rect.height * scale))
-                    .rounded(radius)
-                    .when_some(palette.resolve_fill(block.fill), Styled::bg)
-                    .when(block.stroke_width > 0.0, |el| {
-                        el.border(stroke).border_color(palette.frame)
-                    }),
-            );
+impl Painter {
+    fn paint(self, blocks: &[PreviewBlock], bounds: Bounds<Pixels>, window: &mut Window) {
+        let design = size(
+            SETTINGS_LAYOUT_PREVIEW.width,
+            SETTINGS_LAYOUT_PREVIEW.height,
+        );
+        let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let scale = (width / design.width).min(height / design.height);
+        if !scale.is_finite() || scale <= 0.0 {
+            return;
         }
-
-        container
+        let device = window.scale_factor();
+        let origin = bounds.origin
+            + point(
+                px(design.width.mul_add(-scale, width) / 2.0),
+                px(design.height.mul_add(-scale, height) / 2.0),
+            );
+        for block in blocks {
+            let rect = block.rect;
+            let stroke = block.stroke_width * scale;
+            // Icons and text lines are a few pixels wide. Whole pixels keep
+            // those of one size alike wherever they land.
+            let extent = |length: f32| {
+                let length = length * scale;
+                px(if block.stroke_width > 0.0 {
+                    length
+                } else {
+                    (length * device).round().max(1.0) / device
+                })
+            };
+            // The window draws every outline at least a pixel wide.
+            let coverage = if self.soften {
+                (stroke * device).min(1.0)
+            } else {
+                1.0
+            };
+            let frame = self.palette.frame;
+            window.paint_quad(quad(
+                Bounds::new(
+                    origin + point(px(rect.x * scale), px(rect.y * scale)),
+                    size(extent(rect.width), extent(rect.height)),
+                ),
+                self.corners.resolve(px(block.radius)) * scale,
+                self.palette
+                    .resolve_fill(block.fill)
+                    .map_or_else(transparent_black, Hsla::from),
+                px(stroke),
+                with_opacity(frame, frame.a * coverage),
+                BorderStyle::Solid,
+            ));
+        }
     }
 }

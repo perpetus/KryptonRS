@@ -44,7 +44,6 @@ define_ids! {
     ImageId,
     SearchEngineId,
     TaskId,
-    PermissionId,
     PrivacyFeatureId,
     ImportSourceId,
     DownloadId,

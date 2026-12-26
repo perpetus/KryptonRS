@@ -1,7 +1,6 @@
 use crate::core::{
-    flags::{Flag, Flags},
     geometry::Rect,
-    ids::{ImageId, PermissionId, TaskId},
+    ids::{ImageId, TaskId},
 };
 
 /// Category of a browser task.
@@ -52,7 +51,7 @@ pub struct BrowserTask {
     pub can_end: bool,
 }
 
-/// Kind of capability covered by a site permission.
+/// Kind of capability a site can ask for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
 pub enum PermissionKind {
@@ -71,24 +70,6 @@ pub enum PermissionKind {
     Serial,
 }
 
-/// A persisted permission setting.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u32)]
-pub enum PermissionSetting {
-    #[default]
-    Default,
-    Allow,
-    Block,
-    Ask,
-    Session,
-}
-
-impl Flag for PermissionSetting {
-    fn bits(self) -> u32 {
-        1 << self as u32
-    }
-}
-
 /// The response to an open browser permission prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -97,19 +78,6 @@ pub enum PermissionDecision {
     AllowAlways,
     Block,
     Dismiss,
-}
-
-/// One site's current permission and the settings eligible for editing.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SitePermission {
-    pub id: PermissionId,
-    pub origin: String,
-    pub label: String,
-    pub description: String,
-    pub kind: PermissionKind,
-    pub setting: PermissionSetting,
-    pub allowed_settings: Flags<PermissionSetting>,
-    pub managed: bool,
 }
 
 /// A requested capability shown in a browser permission prompt.

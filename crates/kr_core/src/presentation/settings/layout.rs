@@ -73,6 +73,7 @@ pub enum LayoutOption {
     PinSidebar,
     PinTop,
     PageMargins,
+    NewTabsAtTop,
     MiddleClickSleep,
     QuickWindowForExternalLinks,
     QuickWindowGlobalShortcut,
@@ -220,6 +221,7 @@ pub fn edit_layout(mut prefs: LayoutPrefs, edit: LayoutEdit) -> LayoutPrefs {
             flags.set(LayoutFlag::CompactHideSidebar, !on);
         }
         LayoutEdit::WorkspaceSwipe(on) => flags.set(LayoutFlag::WorkspaceSwipe, on),
+        LayoutEdit::NewTabsAtTop(on) => flags.set(LayoutFlag::NewTabsAtEnd, !on),
         LayoutEdit::MiddleClickSleep(on) => flags.set(LayoutFlag::MiddleClickSleep, on),
         LayoutEdit::QuickWindowForExternalLinks(on) => {
             flags.set(LayoutFlag::ExternalLinksInMain, !on);
@@ -254,6 +256,7 @@ pub fn layout_option_value(prefs: &LayoutPrefs, option: LayoutOption) -> Option<
             })
         }
         LayoutOption::PageMargins => return None,
+        LayoutOption::NewTabsAtTop => !flags.has(LayoutFlag::NewTabsAtEnd),
         LayoutOption::MiddleClickSleep => flags.has(LayoutFlag::MiddleClickSleep),
         LayoutOption::QuickWindowForExternalLinks => !flags.has(LayoutFlag::ExternalLinksInMain),
         LayoutOption::QuickWindowGlobalShortcut => {
@@ -282,7 +285,7 @@ pub fn layout_option_available(prefs: &LayoutPrefs, option: LayoutOption) -> boo
                     CompactMode::HideToolbar | CompactMode::HideBoth
                 )
         }
-        LayoutOption::SidebarRight => vertical,
+        LayoutOption::SidebarRight | LayoutOption::NewTabsAtTop => vertical,
         LayoutOption::NarrowSidebarRail => vertical && toolbar == ToolbarLayout::Collapsed,
         LayoutOption::PinSidebar => vertical && compact,
         LayoutOption::CenteredAddress => {

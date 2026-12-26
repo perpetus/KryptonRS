@@ -35,6 +35,7 @@ use super::{
         AppearanceCallbacks, flag_on, render_corners_section, render_icons_section,
         render_interface_section, render_layout_section, toggle_row,
     },
+    interface_switch::interface_switch_rows,
     style::SettingsStyle,
 };
 
@@ -248,7 +249,8 @@ pub(crate) fn render_appearance(
         }
 
         // 4. Interface & Font
-        if panel.interface_font.is_some() || advanced {
+        let switch_rows = interface_switch_rows(panel, style, cb, cx);
+        if panel.interface_font.is_some() || advanced || !switch_rows.is_empty() {
             sections.push(render_interface_section(
                 panel.interface_font,
                 prefs.customization.font_size,
@@ -256,6 +258,7 @@ pub(crate) fn render_appearance(
                 prefs.customization.reduce_motion,
                 prefs.customization.animation_speed,
                 advanced,
+                switch_rows,
                 style,
                 cb,
                 cx,

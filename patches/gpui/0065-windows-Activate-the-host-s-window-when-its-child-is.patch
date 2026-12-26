@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:24:09 +0530
+Subject: [PATCH 65/66] windows: Activate the host's window when its child is
+ pressed
+
+A hosted child refused activation on every press. With another window active,
+a press on it left that window without the keyboard and activated nothing, so
+typing went nowhere until a press on the host's own content. The press now
+activates the host's window, unless that window is already active itself or
+through a popup it owns.
+---
+ crates/gpui_platform_windows/src/events.rs    |  3 ++-
+ .../src/fast/hosted_child.rs                  | 22 +++++++++++++++++--
+ 2 files changed, 22 insertions(+), 3 deletions(-)
+
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index 59adfd586..d9f15dd3f 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -112,7 +112,8 @@ impl WindowsWindowInner {
+             // press, `DefWindowProc` never sees it, so the window is never activated at all.
+             // So, let's eagerly activate the window.
+             WM_MOUSEACTIVATE => {
+-                let passive = self.hosted_child
++                let passive = (self.hosted_child
++                    && crate::fast::hosted_child::keeps_activation(handle))
+                     || self
+                         .anchored_popup
+                         .as_ref()
+diff --git a/crates/gpui_platform_windows/src/fast/hosted_child.rs b/crates/gpui_platform_windows/src/fast/hosted_child.rs
+index 565f76def..c5381d7aa 100644
+--- a/crates/gpui_platform_windows/src/fast/hosted_child.rs
++++ b/crates/gpui_platform_windows/src/fast/hosted_child.rs
+@@ -1,4 +1,4 @@
+-//! Native child geometry for an attached Windows platform.
++//! Native child geometry and activation for an attached Windows platform.
+ 
+ use std::num::NonZeroIsize;
+ 
+@@ -10,12 +10,30 @@ use windows::Win32::{
+     System::Threading::GetCurrentThreadId,
+     UI::{
+         HiDpi::GetDpiForWindow,
+-        WindowsAndMessaging::{GetWindowThreadProcessId, USER_DEFAULT_SCREEN_DPI},
++        Input::KeyboardAndMouse::GetActiveWindow,
++        WindowsAndMessaging::{
++            GA_ROOT, GA_ROOTOWNER, GetAncestor, GetWindowThreadProcessId, USER_DEFAULT_SCREEN_DPI,
++        },
+     },
+ };
+ 
+ use crate::display::WindowsDisplay;
+ 
++/// Whether a press on the hosted child `window` leaves activation alone.
++///
++/// The host's window already has it when it's active itself or through a popup
++/// it owns, and a press must not take it from such a popup. In every other case
++/// the press activates the host's window, as a press on any child window does.
++/// Otherwise the window that was active loses the keyboard and none gets it.
++pub(crate) fn keeps_activation(window: HWND) -> bool {
++    let active = unsafe { GetActiveWindow() };
++    if active.is_invalid() {
++        return false;
++    }
++    let host = unsafe { GetAncestor(window, GA_ROOT) };
++    active == host || unsafe { GetAncestor(active, GA_ROOTOWNER) } == host
++}
++
+ pub(crate) struct HostedChild {
+     pub parent: HWND,
+     pub display: WindowsDisplay,

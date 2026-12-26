@@ -342,7 +342,7 @@ pub fn is_xaml_dll_loaded() -> bool {
     }
 }
 
-/// The directory holding this binary (`krypton_ui.dll` when embedded), where
+/// The directory holding this binary (`ui.dll` when embedded), where
 /// its runtime files such as `fonts/` sit.
 #[cfg(windows)]
 #[must_use]

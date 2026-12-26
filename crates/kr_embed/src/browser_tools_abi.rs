@@ -10,24 +10,19 @@ use std::{
     mem::{offset_of, size_of},
 };
 
-#[cfg(not(feature = "embed-shell"))]
-use kr_abi_types::KrResult_KR_ERR_UNSUPPORTED;
 #[cfg(feature = "embed-shell")]
 use kr_abi_types::KrResult_KR_OK;
 use kr_abi_types::{
     KrBrowserTask, KrPermissionPrompt, KrPermissionRequest, KrResult,
-    KrResult_KR_ERR_INVALID_ARGUMENT, KrShellUI, KrSitePermission, KrStr,
+    KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_ERR_UNSUPPORTED, KrShellUI, KrSitePermission,
+    KrStr,
 };
 #[cfg(feature = "embed-shell")]
 use kr_core::state::store::Changes;
 use kr_core::{
-    core::{
-        flags::Flags,
-        ids::{ImageId, PermissionId, TaskId},
-    },
+    core::ids::{ImageId, TaskId},
     model::browser_tools::{
-        BrowserTask, PermissionKind, PermissionPrompt, PermissionRequest, PermissionSetting,
-        SitePermission, TaskCategory,
+        BrowserTask, PermissionKind, PermissionPrompt, PermissionRequest, TaskCategory,
     },
     state::browser_tools::PermissionsState,
 };
@@ -66,6 +61,8 @@ extern "C" fn show_task_manager(handle: *mut c_void) -> KrResult {
     })
 }
 
+/// The browser's own Site settings page takes the place of a permission window
+/// here, so the request goes back to the browser as an open request.
 extern "C" fn show_site_permissions(handle: *mut c_void, origin: KrStr) -> KrResult {
     with_result(handle, |shell| {
         // SAFETY: The browser owns the origin during this call.
@@ -76,7 +73,7 @@ extern "C" fn show_site_permissions(handle: *mut c_void, origin: KrStr) -> KrRes
         {
             let owned = value.to_owned();
             shell.defer_session(move |session, cx| {
-                session.show_site_permissions(owned, cx);
+                session.open_site_settings(owned, cx);
             });
             KrResult_KR_OK
         }
@@ -88,16 +85,8 @@ extern "C" fn show_site_permissions(handle: *mut c_void, origin: KrStr) -> KrRes
     })
 }
 
-extern "C" fn dismiss_site_permissions(handle: *mut c_void) {
-    with_shell(handle, (), |shell| {
-        #[cfg(feature = "embed-shell")]
-        shell.defer_session(|session, cx| {
-            session.dismiss_site_permissions(cx);
-        });
-        #[cfg(not(feature = "embed-shell"))]
-        let _unused = shell;
-    });
-}
+/// Nothing to close: this interface has no permission window.
+extern "C" fn dismiss_site_permissions(_handle: *mut c_void) {}
 
 unsafe extern "C" fn upsert_task(handle: *mut c_void, input: *const KrBrowserTask) -> KrResult {
     with_result(handle, |shell| {
@@ -181,63 +170,12 @@ extern "C" fn remove_task(handle: *mut c_void, id: u64) -> KrResult {
     })
 }
 
+/// The browser requires this entry, but nothing here lists site permissions.
 unsafe extern "C" fn upsert_site_permission(
-    handle: *mut c_void,
-    input: *const KrSitePermission,
+    _handle: *mut c_void,
+    _input: *const KrSitePermission,
 ) -> KrResult {
-    with_result(handle, |shell| {
-        // SAFETY: The permission record and its strings are call-scoped.
-        let Some(value) = (unsafe { read_permission(input) }) else {
-            return KrResult_KR_ERR_INVALID_ARGUMENT;
-        };
-        #[cfg(feature = "embed-shell")]
-        {
-            let deferred_value = value.clone();
-            if let Some(result) =
-                shell.try_mutate_session(|store, _| match store.upsert_site_permission(value) {
-                    Ok(changes) => (changes, Ok(())),
-                    Err(error) => (Changes::EMPTY, Err(error)),
-                })
-            {
-                return status(result);
-            }
-            shell.mutate_session_changes(move |store| {
-                store
-                    .upsert_site_permission(deferred_value)
-                    .unwrap_or(Changes::EMPTY)
-            });
-            KrResult_KR_OK
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().upsert_site_permission(value))
-    })
-}
-
-unsafe fn read_permission(input: *const KrSitePermission) -> Option<SitePermission> {
-    // SAFETY: The host provides a readable size prefix.
-    let row = unsafe { Record::new(input) }?;
-    Some(SitePermission {
-        id: PermissionId::from_raw(field!(row, KrSitePermission, id)?)?,
-        // SAFETY: The host keeps the origin live through conversion.
-        origin: unsafe { owned(field!(row, KrSitePermission, origin)?) }?,
-        // SAFETY: The host keeps the label live through conversion.
-        label: unsafe { owned(field!(row, KrSitePermission, label)?) }?,
-        // SAFETY: The host keeps the description live through conversion.
-        description: unsafe { owned(field!(row, KrSitePermission, description)?) }?,
-        kind: permission_kind(field!(row, KrSitePermission, kind)?)?,
-        setting: variant(
-            field!(row, KrSitePermission, setting)?,
-            &[
-                PermissionSetting::Default,
-                PermissionSetting::Allow,
-                PermissionSetting::Block,
-                PermissionSetting::Ask,
-                PermissionSetting::Session,
-            ],
-        )?,
-        allowed_settings: Flags::from_bits(field!(row, KrSitePermission, allowed_settings)?),
-        managed: field!(row, KrSitePermission, managed)?,
-    })
+    KrResult_KR_ERR_UNSUPPORTED
 }
 
 fn permission_kind(raw: u32) -> Option<PermissionKind> {
@@ -261,29 +199,9 @@ fn permission_kind(raw: u32) -> Option<PermissionKind> {
     )
 }
 
-extern "C" fn remove_site_permission(handle: *mut c_void, id: u64) -> KrResult {
-    with_result(handle, |shell| {
-        let Some(id) = PermissionId::from_raw(id) else {
-            return KrResult_KR_ERR_INVALID_ARGUMENT;
-        };
-        #[cfg(feature = "embed-shell")]
-        {
-            if let Some(result) =
-                shell.try_mutate_session(move |store, _| match store.remove_site_permission(id) {
-                    Ok(changes) => (changes, Ok(())),
-                    Err(error) => (Changes::EMPTY, Err(error)),
-                })
-            {
-                return status(result);
-            }
-            shell.mutate_session_changes(move |store| {
-                store.remove_site_permission(id).unwrap_or(Changes::EMPTY)
-            });
-            KrResult_KR_OK
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().remove_site_permission(id))
-    })
+/// The browser requires this entry, but nothing here lists site permissions.
+extern "C" fn remove_site_permission(_handle: *mut c_void, _id: u64) -> KrResult {
+    KrResult_KR_ERR_UNSUPPORTED
 }
 
 unsafe extern "C" fn show_permission_prompt(

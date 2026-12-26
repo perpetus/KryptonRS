@@ -12,7 +12,7 @@ use crate::model::{
 };
 use crate::presentation::settings::{
     entries::{SETTINGS_ENTRIES, SettingsEntry, SettingsEntryKind},
-    layout::{SETTINGS_LAYOUT_OPTIONS, layout_option_available, selected_layout},
+    layout::{LayoutOption, SETTINGS_LAYOUT_OPTIONS, layout_option_available, selected_layout},
     sections::{SETTINGS_SECTIONS, SettingsSectionItem},
     text::SettingsLabel,
 };
@@ -117,7 +117,8 @@ fn entry_visible(
                     | SettingsControl::Version
                     | SettingsControl::ReleaseNotes
                     | SettingsControl::ArchiveInactiveTabs
-                    | SettingsControl::InboxPreviews => true,
+                    | SettingsControl::InboxPreviews
+                    | SettingsControl::LegacyInterface => true,
                 }
         }
         SettingsEntryKind::Action(action) => source.browser.supports_action(action),
@@ -138,6 +139,8 @@ fn entry_visible(
             source.settings.layout_editable
                 && (entry.label != SettingsLabel::Tabs(TabsText::MiddleClickPinned)
                     || source.browser.sleep_available)
+                && (entry.label != SettingsLabel::Tabs(TabsText::NewTabsAtTop)
+                    || layout_option_available(source.layout, LayoutOption::NewTabsAtTop))
                 && (entry.label != SettingsLabel::Settings(SettingsText::SettingsSidebarWidth)
                     || tab_layout_of(source.layout.flags) == TabLayout::Vertical)
                 && SETTINGS_LAYOUT_OPTIONS

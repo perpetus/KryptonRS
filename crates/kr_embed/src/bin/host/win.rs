@@ -94,7 +94,7 @@ struct Module {
 
 impl Module {
     fn load(frame: HWND) -> Result<Self> {
-        let dll = std::env::current_exe()?.with_file_name("krypton_ui.dll");
+        let dll = std::env::current_exe()?.with_file_name("ui.dll");
         let path = wide(&dll);
         // SAFETY: The DLL is loaded from the executable's own directory by absolute path.
         // Keep it resident through process exit, as the real host does.

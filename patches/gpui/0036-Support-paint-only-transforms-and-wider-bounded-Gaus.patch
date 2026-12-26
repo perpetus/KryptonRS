@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 11:32:18 +0530
-Subject: [PATCH 36/62] Support paint-only transforms and wider bounded
+Subject: [PATCH 36/66] Support paint-only transforms and wider bounded
  Gaussian kernels
 
 ---

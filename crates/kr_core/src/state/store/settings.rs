@@ -392,7 +392,9 @@ impl Store {
             | LayoutEdit::GlanceShiftClick(_)
             | LayoutEdit::GlanceCrossSite(_) => SettingsSection::Links,
             LayoutEdit::WorkspaceSwipe(_) => SettingsSection::Workspaces,
-            LayoutEdit::MiddleClickSleep(_) => SettingsSection::General,
+            LayoutEdit::NewTabsAtTop(_) | LayoutEdit::MiddleClickSleep(_) => {
+                SettingsSection::General
+            }
             LayoutEdit::SeamlessToolbar(_)
             | LayoutEdit::SidebarRight(_)
             | LayoutEdit::CenteredAddress(_)
@@ -464,6 +466,11 @@ impl Store {
                 SettingsSection::Appearance,
                 1u32,
                 BrowserSettingValue::InboxPreviews(raw_value != 0),
+            ),
+            BrowserSetting::LegacyInterface => (
+                SettingsSection::Appearance,
+                1u32,
+                BrowserSettingValue::LegacyInterface(raw_value != 0),
             ),
         };
         if !self.settings.open || self.settings.section != required_section || raw_value > max_value
@@ -599,6 +606,7 @@ const fn option_for_layout_edit(edit: LayoutEdit) -> LayoutOption {
         LayoutEdit::PinTop(_) => LayoutOption::PinTop,
         LayoutEdit::PinSidebar(_) => LayoutOption::PinSidebar,
         LayoutEdit::WorkspaceSwipe(_) => LayoutOption::WorkspaceSwipe,
+        LayoutEdit::NewTabsAtTop(_) => LayoutOption::NewTabsAtTop,
         LayoutEdit::MiddleClickSleep(_) => LayoutOption::MiddleClickSleep,
         LayoutEdit::QuickWindowForExternalLinks(_) => LayoutOption::QuickWindowForExternalLinks,
         LayoutEdit::QuickWindowGlobalShortcut(_) => LayoutOption::QuickWindowGlobalShortcut,

@@ -1254,9 +1254,6 @@ pub(super) fn dismiss_tool_window_from_host(id: ShellId, kind: kr_shell::ToolWin
             live.update_session_direct(cx, |session, cx, snap| {
                 match kind {
                     kr_shell::ToolWindowKind::TaskManager => session.dismiss_task_manager(cx),
-                    kr_shell::ToolWindowKind::SitePermissions => {
-                        session.dismiss_site_permissions(cx);
-                    }
                     kr_shell::ToolWindowKind::Settings => {
                         let _closed = session.update_store(cx, Store::close_settings);
                     }

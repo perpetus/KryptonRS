@@ -1,12 +1,11 @@
 use std::collections::HashMap;
 
 use crate::core::{
-    ids::{PermissionId, TaskId},
+    ids::TaskId,
     result::{Error, ErrorCode, Result},
 };
 use crate::model::browser_tools::{
-    BrowserTask, PermissionPrompt, PermissionSetting, SitePermission, TaskCategory, TaskColumn,
-    TaskFilter,
+    BrowserTask, PermissionPrompt, TaskCategory, TaskColumn, TaskFilter,
 };
 
 /// Preserves the browser's ASCII-insensitive substring matching.
@@ -29,12 +28,6 @@ pub fn task_visible(task: &BrowserTask, filter: TaskFilter, search: &str) -> boo
     };
     category_matches
         && (tool_search_matches(&task.title, search) || tool_search_matches(&task.profile, search))
-}
-
-/// Permission edits must be one of the host-advertised settings.
-#[must_use]
-pub fn permission_setting_allowed(item: &SitePermission, setting: PermissionSetting) -> bool {
-    item.allowed_settings.has(setting)
 }
 
 /// Browser tasks with a separately revisioned selection and filter.
@@ -230,80 +223,18 @@ impl TasksState {
     }
 }
 
-/// Site permission data, local panel state and browser prompt state.
+/// The permission request the browser is waiting on.
 #[derive(Debug, Default)]
 pub struct PermissionsState {
-    entries: Vec<SitePermission>,
-    index: HashMap<PermissionId, usize>,
     prompt: Option<PermissionPrompt>,
-    pub open: bool,
-    pub search: String,
-    pub origin: String,
-    pub error: String,
-    pub can_edit: bool,
-    pub can_reset: bool,
-    pub revision: u64,
     pub prompt_revision: u64,
-    pub serial: u32,
 }
 
 impl PermissionsState {
-    /// Site permissions in publication order.
-    #[must_use]
-    pub fn entries(&self) -> &[SitePermission] {
-        &self.entries
-    }
-
     /// Current browser prompt awaiting a response.
     #[must_use]
     pub const fn prompt(&self) -> Option<&PermissionPrompt> {
         self.prompt.as_ref()
-    }
-
-    /// Finds the authoritative record for a permission.
-    #[must_use]
-    pub fn find(&self, id: PermissionId) -> Option<&SitePermission> {
-        self.index
-            .get(&id)
-            .and_then(|&index| self.entries.get(index))
-    }
-
-    /// Updates a permission after validating its origin and editable choices.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "The ID index and entries are maintained together and refer to the same snapshot"
-    )]
-    pub fn upsert(&mut self, item: SitePermission) -> Result {
-        if item.origin.is_empty()
-            || (!item.managed && item.allowed_settings.bits().trailing_zeros() >= 5)
-        {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "Invalid site permission",
-            ));
-        }
-        if let Some(&index) = self.index.get(&item.id) {
-            self.entries[index] = item;
-        } else {
-            self.index.insert(item.id, self.entries.len());
-            self.entries.push(item);
-        }
-        self.revision = self.revision.wrapping_add(1);
-        Ok(())
-    }
-
-    /// Removes a permission and repairs the order-preserving index.
-    pub fn remove(&mut self, id: PermissionId) -> Result {
-        let index = self
-            .index
-            .remove(&id)
-            .ok_or_else(|| Error::new(ErrorCode::NotFound, "Unknown permission"))?;
-        self.entries.remove(index);
-        for (position, entry) in self.entries.iter().enumerate().skip(index) {
-            self.index.insert(entry.id, position);
-        }
-        self.revision = self.revision.wrapping_add(1);
-        Ok(())
     }
 
     /// Stores a prompt only when all requests and its anchor are valid.
@@ -345,26 +276,5 @@ impl PermissionsState {
             self.prompt = None;
             self.prompt_revision = self.prompt_revision.wrapping_add(1);
         }
-    }
-
-    /// Opens the permissions panel for the requested origin.
-    pub fn open(&mut self, origin: String) {
-        self.open = true;
-        self.origin = origin;
-        self.error.clear();
-        self.serial = self.serial.wrapping_add(1);
-        self.revision = self.revision.wrapping_add(1);
-    }
-
-    /// Closes the permissions panel.
-    pub fn close(&mut self) {
-        self.open = false;
-        self.revision = self.revision.wrapping_add(1);
-    }
-
-    /// Updates the permission search query.
-    pub fn set_search(&mut self, search: String) {
-        self.search = search;
-        self.revision = self.revision.wrapping_add(1);
     }
 }

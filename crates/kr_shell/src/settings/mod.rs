@@ -10,11 +10,15 @@ mod browser_rows;
 mod containers;
 pub(crate) mod dropdown;
 mod general;
+mod interface_switch;
+pub(crate) mod layout_diagram;
 mod links;
 mod local_models;
 pub(crate) mod privacy;
+mod reorder;
 mod search;
 mod shortcuts;
+mod space_order;
 pub(crate) mod style;
 mod workspaces;
 
@@ -32,7 +36,7 @@ use gpui::{
     WindowBounds, WindowControlArea, WindowHandle, WindowKind, WindowOptions, div, point, px, size,
 };
 use kr_core::{
-    core::ids::PrivacyFeatureId,
+    core::ids::{PrivacyFeatureId, SpaceId},
     model::settings::SettingsSection,
     presentation::{
         privacy_features::PrivacyFeatureRows,
@@ -292,6 +296,7 @@ pub struct SettingsView {
     expanded_privacy: HashSet<PrivacyFeatureId>,
     shortcuts_ui: ShortcutsUiState,
     containers_ui: ContainersUiState,
+    space_drag: Option<reorder::RowDrag<SpaceId>>,
     workspace_dialog: Option<WorkspaceDialogDraft>,
     search_open: bool,
     subscriptions: Vec<Subscription>,
@@ -496,6 +501,7 @@ impl SettingsView {
             expanded_privacy: HashSet::new(),
             shortcuts_ui: ShortcutsUiState::default(),
             containers_ui: ContainersUiState::default(),
+            space_drag: None,
             workspace_dialog: None,
             search_open: false,
             subscriptions,
@@ -553,6 +559,7 @@ impl SettingsView {
             }
             self.containers_ui.cancel_drag();
             self.containers_ui.close_dialog();
+            self.space_drag = None;
             self.workspace_dialog = None;
             self.scroll_offsets
                 .insert(self.last_section, self.scroll_handle.offset());
@@ -857,6 +864,14 @@ impl Render for SettingsView {
                 });
             })
         };
+        let on_site_settings: privacy::SiteSettingsHandler = {
+            let session = self.session.clone();
+            Rc::new(move |_, cx| {
+                drop(session.update(cx, |session, cx| {
+                    session.open_site_settings(String::new(), cx);
+                }));
+            })
+        };
         let on_sidebar_width: appearance_options::SidebarWidthHandler = {
             let entity = view_entity.clone();
             Rc::new(move |width, _, cx| {
@@ -950,6 +965,7 @@ impl Render for SettingsView {
                         on_toggle_dropdown: on_toggle_dd,
                         on_appearance_edit,
                         on_browser_setting,
+                        on_action,
                         on_interface_font,
                         on_layout_choice,
                         on_layout_edit,
@@ -966,6 +982,7 @@ impl Render for SettingsView {
                         on_open_editor: on_workspace_open_editor,
                         on_layout_edit: Rc::clone(&on_layout_edit),
                         on_action: Rc::clone(&on_action),
+                        order: self.space_order(store.workspaces().spaces().len(), &view_entity),
                     },
                     cx,
                 ),
@@ -994,6 +1011,7 @@ impl Render for SettingsView {
                     style,
                     &PrivacyCallbacks {
                         on_action: Rc::clone(&on_action),
+                        on_site_settings,
                         on_toggle_expand: on_privacy_expand,
                         on_toggle_feature: on_privacy_toggle,
                         on_manage: on_privacy_manage,
@@ -1351,6 +1369,10 @@ impl Render for SettingsView {
                         cx.stop_propagation();
                         this.containers_ui.cancel_drag();
                         cx.notify();
+                        return;
+                    }
+                    if this.cancel_space_drag(cx) {
+                        cx.stop_propagation();
                         return;
                     }
                     if let Some(id) = privacy_confirm_id {

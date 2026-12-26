@@ -110,10 +110,6 @@ type EndTasks = unsafe extern "C" fn(*mut c_void, *const u64, usize) -> KrResult
 #[cfg(feature = "embed-shell")]
 type SitePermissionsVisibilityChanged = unsafe extern "C" fn(*mut c_void, KrStr, bool);
 #[cfg(feature = "embed-shell")]
-type SetSitePermission = unsafe extern "C" fn(*mut c_void, u64, u32) -> KrResult;
-#[cfg(feature = "embed-shell")]
-type ResetSitePermissions = unsafe extern "C" fn(*mut c_void, KrStr) -> KrResult;
-#[cfg(feature = "embed-shell")]
 type PermissionPromptResponse = unsafe extern "C" fn(*mut c_void, u64, u32);
 #[cfg(feature = "embed-shell")]
 type SetWindowBackground = unsafe extern "C" fn(*mut c_void, KrColor, KrColor);
@@ -238,10 +234,6 @@ pub(super) struct BrowserCallbacks {
     end_tasks: Option<EndTasks>,
     #[cfg(feature = "embed-shell")]
     site_permissions_visibility_changed: Option<SitePermissionsVisibilityChanged>,
-    #[cfg(feature = "embed-shell")]
-    set_site_permission: Option<SetSitePermission>,
-    #[cfg(feature = "embed-shell")]
-    reset_site_permissions: Option<ResetSitePermissions>,
     #[cfg(feature = "embed-shell")]
     permission_prompt_response: Option<PermissionPromptResponse>,
     settings_calls: settings_calls::SettingsCallbacks,
@@ -386,10 +378,6 @@ impl BrowserCallbacks {
                 site_permissions_visibility_changed
             )
             .flatten(),
-            #[cfg(feature = "embed-shell")]
-            set_site_permission: field!(record, KrBrowser, set_site_permission).flatten(),
-            #[cfg(feature = "embed-shell")]
-            reset_site_permissions: field!(record, KrBrowser, reset_site_permissions).flatten(),
             #[cfg(feature = "embed-shell")]
             permission_prompt_response: field!(record, KrBrowser, permission_prompt_response)
                 .flatten(),
@@ -1364,58 +1352,21 @@ impl BrowserCallbacks {
     }
 
     #[cfg(feature = "embed-shell")]
-    pub(super) fn site_permissions_visibility_changed(
-        &self,
-        cx: &mut App,
-        origin: &str,
-        visible: bool,
-    ) {
+    pub(super) const fn can_open_site_settings(&self) -> bool {
+        self.site_permissions_visibility_changed.is_some()
+    }
+
+    /// Asks for the browser's Site settings page. The contract's request to
+    /// show site permissions is what the browser answers with that page.
+    #[cfg(feature = "embed-shell")]
+    pub(super) fn open_site_settings(&self, cx: &mut App, origin: &str) {
         if let Some(callback) = self.site_permissions_visibility_changed {
             let text = borrow_str(origin);
             host_call(cx, || {
                 // SAFETY: Host context and borrowed `origin` stay live for the call.
-                unsafe { callback(self.context, text, visible) };
+                unsafe { callback(self.context, text, true) };
             });
         }
-    }
-
-    #[cfg(feature = "embed-shell")]
-    pub(super) fn set_site_permission(&self, cx: &mut App, id: u64, setting: u32) -> CoreResult {
-        let Some(callback) = self.set_site_permission else {
-            return Err(Error::new(
-                ErrorCode::Unsupported,
-                "set_site_permission unsupported",
-            ));
-        };
-        let code = host_call(cx, || {
-            // SAFETY: Host context is live on this UI thread.
-            unsafe { callback(self.context, id, setting) }
-        });
-        map_kr_result(
-            code,
-            "set_site_permission unsupported",
-            "set_site_permission rejected",
-        )
-    }
-
-    #[cfg(feature = "embed-shell")]
-    pub(super) fn reset_site_permissions(&self, cx: &mut App, origin: &str) -> CoreResult {
-        let Some(callback) = self.reset_site_permissions else {
-            return Err(Error::new(
-                ErrorCode::Unsupported,
-                "reset_site_permissions unsupported",
-            ));
-        };
-        let text = borrow_str(origin);
-        let code = host_call(cx, || {
-            // SAFETY: Host context and borrowed `origin` stay live for the call.
-            unsafe { callback(self.context, text) }
-        });
-        map_kr_result(
-            code,
-            "reset_site_permissions unsupported",
-            "reset_site_permissions rejected",
-        )
     }
 
     #[cfg(feature = "embed-shell")]

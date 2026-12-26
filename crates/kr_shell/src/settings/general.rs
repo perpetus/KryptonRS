@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, Role, SharedString, Window, div};
+use gpui::{AnyElement, App, ClickEvent, Role, SharedString, Window, div, px};
 use kr_core::{
     model::{
         appearance::{AppearanceEdit, NewTabBehavior, selected_new_tab_behavior},
@@ -15,14 +15,17 @@ use kr_core::{
         settings::{LayoutEdit, SettingsSection},
         ui_text::{settings::SettingsText, tabs::TabsText},
     },
-    presentation::settings::pages::SettingsPanel,
+    presentation::settings::{
+        layout::{LayoutOption, layout_option_available, layout_option_value},
+        pages::SettingsPanel,
+    },
 };
 use kr_ui::{
     ActiveTheme as _, ComboBox, ComboBoxItem, SettingsCard, SettingsRow, SettingsSectionView,
     tokens::settings::SETTINGS,
 };
 
-use super::{browser_rows, style::SettingsStyle};
+use super::{appearance_options::toggle_row, browser_rows, style::SettingsStyle};
 
 pub(crate) type DropdownToggleHandler = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App)>;
 pub(crate) type BrowserSettingHandler = Rc<dyn Fn(BrowserSetting, u32, &mut Window, &mut App)>;
@@ -233,6 +236,23 @@ pub(crate) fn render_general(
             .control(control)
             .into_any_element(),
         );
+    }
+
+    if panel.state.layout_editable
+        && layout_option_available(panel.layout, LayoutOption::NewTabsAtTop)
+        && let Some(at_top) = layout_option_value(panel.layout, LayoutOption::NewTabsAtTop)
+    {
+        let on_layout = Rc::clone(&cb.on_layout_edit);
+        tab_rows.push(toggle_row(
+            "settings-new-tabs-at-top",
+            TabsText::NewTabsAtTop.fluent_id(),
+            Some(TabsText::NewTabsAtTopHelp.fluent_id()),
+            at_top,
+            true,
+            px(0.0),
+            style,
+            move |on, window, cx| on_layout(LayoutEdit::NewTabsAtTop(on), window, cx),
+        ));
     }
 
     if browser.supports_control(SettingsControl::ArchiveInactiveTabs) {

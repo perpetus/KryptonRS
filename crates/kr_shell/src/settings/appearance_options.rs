@@ -1,37 +1,37 @@
 //! Visual option cards and controls for Appearance Settings: icon packs,
 //! corner styles, interface font/size, row height, motion controls, and layout
-//! schematic cards (`settings_appearance_options.cpp:1-399`,
-//! `layout_preview.cpp:15-245`).
+//! cards (`settings_appearance_options.cpp:1-399`).
 
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ClickEvent, Entity, Pixels, Role, SharedString, Window, div, px, svg};
 use kr_core::{
-    layout::shell_layout::{ShellLayoutInput, compute_layout},
     model::{
         appearance::{AppearanceEdit, AppearanceFlag, IconPack as CoreIconPack},
         appearance_controls::{
             AnimationSpeed, MAXIMUM_INTERFACE_FONT, MINIMUM_INTERFACE_FONT, ReduceMotion, RowHeight,
         },
-        layout::{LayoutFlag, LayoutPrefs, TabLayout, tab_layout_of},
+        layout::LayoutPrefs,
         settings::{LayoutChoice, LayoutEdit},
-        window::WindowState,
     },
     presentation::settings::layout::{
-        LayoutOption, SETTINGS_LAYOUTS, layout_option_available, layout_option_value, select_layout,
+        LayoutOption, SETTINGS_LAYOUTS, layout_option_available, layout_option_value,
     },
 };
 use kr_ui::{
     ActiveTheme as _, BUNDLED_FONTS, ComboBox, ComboBoxItem, CornerStyle as UiCornerStyle,
-    IconPack as UiIconPack, IconRole, LayoutPreview, LayoutPreviewSpec, PreviewBlock, PreviewFill,
-    PreviewRect, RadioCard, SegmentedChoice, SettingsCard, SettingsRow, SettingsSectionView,
-    TextInput, ToggleSwitch,
+    IconPack as UiIconPack, IconRole, LayoutPreview, RadioCard, SegmentedChoice, SettingsCard,
+    SettingsRow, SettingsSectionView, Spacing, TextInput, ToggleSwitch,
     assets::icon_pack_asset_path,
     tokens::settings::{APPEARANCE_CONTROLS, SETTINGS, SETTINGS_LAYOUT_PREVIEW},
 };
 
-use super::{general::BrowserSettingHandler, style::SettingsStyle};
+use super::{
+    general::{BrowserSettingHandler, SettingsActionHandler},
+    layout_diagram::layout_diagram,
+    style::SettingsStyle,
+};
 
 pub(crate) type DropdownToggleHandler = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App)>;
 pub(crate) type AppearanceEditHandler = Rc<dyn Fn(AppearanceEdit, &mut Window, &mut App)>;
@@ -47,6 +47,7 @@ pub(crate) struct AppearanceCallbacks {
     pub on_toggle_dropdown: DropdownToggleHandler,
     pub on_appearance_edit: AppearanceEditHandler,
     pub on_browser_setting: BrowserSettingHandler,
+    pub on_action: SettingsActionHandler,
     pub on_interface_font: InterfaceFontHandler,
     pub on_layout_choice: LayoutChoiceHandler,
     pub on_layout_edit: LayoutEditHandler,
@@ -247,6 +248,7 @@ pub(crate) fn render_interface_section(
     reduce_motion: ReduceMotion,
     animation_speed: AnimationSpeed,
     advanced: bool,
+    switch_rows: Vec<AnyElement>,
     style: SettingsStyle,
     cb: &AppearanceCallbacks,
     cx: &App,
@@ -521,6 +523,8 @@ pub(crate) fn render_interface_section(
         );
     }
 
+    rows.extend(switch_rows);
+
     SettingsSectionView::new(
         kr_i18n::t!("settings-appearance-interface"),
         style.foreground,
@@ -543,14 +547,13 @@ pub(crate) fn render_layout_section(
     for item in SETTINGS_LAYOUTS {
         let is_selected = item.choice == selected;
         let on_choice = Rc::clone(&cb.on_layout_choice);
-        let preview_spec = build_layout_preview_spec(layout_prefs, item.choice);
         let card = RadioCard::new(
             SharedString::from(format!("settings-layout-{}", item.label.fluent_id())),
             kr_i18n::text(item.label.fluent_id()),
             is_selected,
         )
         .height(None)
-        .padding(px(10.0))
+        .padding(Spacing::KRYPTON.tab_padding)
         .max_width(SETTINGS_LAYOUT_PREVIEW.card_width)
         .surface_color(style.surface)
         .border_color(style.border)
@@ -558,12 +561,7 @@ pub(crate) fn render_layout_section(
         .text_color(style.foreground)
         .secondary_color(style.secondary)
         .preview(
-            LayoutPreview::new(preview_spec)
-                .size(
-                    SETTINGS_LAYOUT_PREVIEW.diagram_width,
-                    SETTINGS_LAYOUT_PREVIEW.diagram_height,
-                )
-                .colors(style.surface, style.foreground),
+            LayoutPreview::new(layout_diagram(item.choice)).colors(style.surface, style.foreground),
         )
         .on_select(move |window, cx| {
             on_choice(item.choice, window, cx);
@@ -631,123 +629,6 @@ pub(crate) fn render_layout_section(
     SettingsSectionView::new(kr_i18n::t!("settings-layout"), style.foreground)
         .child(card)
         .into_any_element()
-}
-
-/// Computes a schematic preview for `choice` using `kr_core::layout::compute_layout`
-/// on the canonical `860×460` preview viewport (`layout_preview.cpp:100-190`).
-pub(crate) fn build_layout_preview_spec(
-    base: &LayoutPrefs,
-    choice: LayoutChoice,
-) -> LayoutPreviewSpec {
-    let mut prefs = select_layout(*base, choice);
-    prefs.flags.set(LayoutFlag::CompactMode, false);
-    prefs.flags.set(LayoutFlag::FramelessMode, false);
-    let window = WindowState {
-        client: kr_core::core::geometry::Rect {
-            x: 0.0,
-            y: 0.0,
-            width: SETTINGS_LAYOUT_PREVIEW.width,
-            height: SETTINGS_LAYOUT_PREVIEW.height,
-        },
-        ..WindowState::default()
-    };
-    let layout = compute_layout(
-        &window,
-        &prefs,
-        ShellLayoutInput {
-            tab_count: 4,
-            show_shadows: false,
-            ..ShellLayoutInput::default()
-        },
-    );
-    let mut blocks = vec![PreviewBlock {
-        rect: PreviewRect::new(
-            0.0,
-            0.0,
-            SETTINGS_LAYOUT_PREVIEW.width,
-            SETTINGS_LAYOUT_PREVIEW.height,
-        ),
-        radius: SETTINGS_LAYOUT_PREVIEW.window_radius,
-        fill: PreviewFill::Chrome,
-        stroke_width: SETTINGS_LAYOUT_PREVIEW.frame_stroke,
-    }];
-    if layout.card.width > 0.0 && layout.card.height > 0.0 {
-        blocks.push(PreviewBlock {
-            rect: PreviewRect::new(
-                layout.card.x,
-                layout.card.y,
-                layout.card.width,
-                layout.card.height,
-            ),
-            radius: SETTINGS_LAYOUT_PREVIEW.chrome_radius,
-            fill: PreviewFill::Page,
-            stroke_width: SETTINGS_LAYOUT_PREVIEW.chrome_stroke,
-        });
-    }
-    if layout.sidebar_visible && layout.sidebar.width > 0.0 && layout.sidebar.height > 0.0 {
-        let sx = layout.sidebar.x + 12.0;
-        let sw = (layout.sidebar.width - 24.0).max(20.0);
-        for row in 0..4 {
-            let y = layout.sidebar.y + 62.0 + row as f32 * 34.0;
-            if y + 20.0 > layout.sidebar.bottom() {
-                break;
-            }
-            blocks.push(PreviewBlock {
-                rect: PreviewRect::new(sx, y, sw, 22.0),
-                radius: SETTINGS_LAYOUT_PREVIEW.chrome_radius,
-                fill: if row == 1 {
-                    PreviewFill::Active
-                } else {
-                    PreviewFill::Control
-                },
-                stroke_width: 0.0,
-            });
-        }
-    }
-    if layout.tab_strip_visible && layout.tab_strip.width > 0.0 && layout.tab_strip.height > 0.0 {
-        let count = 4usize;
-        let gap = 8.0;
-        let tab_w = ((layout.tab_strip.width - gap * 3.0) / count as f32).max(24.0);
-        let h = (layout.tab_strip.height - 10.0).max(16.0);
-        let y = layout.tab_strip.y + 5.0;
-        for idx in 0..count {
-            let x = layout.tab_strip.x + idx as f32 * (tab_w + gap);
-            blocks.push(PreviewBlock {
-                rect: PreviewRect::new(x, y, tab_w, h),
-                radius: SETTINGS_LAYOUT_PREVIEW.chrome_radius,
-                fill: if idx == 1 {
-                    PreviewFill::Active
-                } else {
-                    PreviewFill::Control
-                },
-                stroke_width: 0.0,
-            });
-        }
-    }
-    if layout.toolbar.width > 0.0 && layout.toolbar.height > 0.0 {
-        let addr_w = (layout.toolbar.width * 0.45).clamp(80.0, 260.0);
-        let addr_h = (layout.toolbar.height - 12.0).max(16.0);
-        let addr_x = layout.toolbar.x + (layout.toolbar.width - addr_w) * 0.5;
-        let addr_y = layout.toolbar.y + (layout.toolbar.height - addr_h) * 0.5;
-        blocks.push(PreviewBlock {
-            rect: PreviewRect::new(addr_x, addr_y, addr_w, addr_h),
-            radius: SETTINGS_LAYOUT_PREVIEW.chrome_radius,
-            fill: PreviewFill::Control,
-            stroke_width: 0.0,
-        });
-    }
-    if tab_layout_of(prefs.flags) == TabLayout::Vertical
-        && !layout.sidebar_visible
-        && layout.toolbar.height > 0.0
-    {
-        blocks.push(PreviewBlock {
-            rect: PreviewRect::new(16.0, layout.toolbar.y + 8.0, 24.0, 24.0),
-            radius: SETTINGS_LAYOUT_PREVIEW.chrome_radius,
-            fill: PreviewFill::Mark,
-            stroke_width: 0.0,
-        });
-    }
-    LayoutPreviewSpec { blocks }
 }
 
 /// Converts a `kr_core::model::appearance::AppearanceFlag` boolean switch into

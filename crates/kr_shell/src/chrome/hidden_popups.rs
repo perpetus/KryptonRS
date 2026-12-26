@@ -30,8 +30,13 @@ pub(crate) fn hide(window: &Window, cx: &mut App) {
                 // This is that task, which ends here by itself.
                 task.detach();
             }
-            // It may have closed with its browser window meanwhile.
-            drop(handle.update(cx, |_, window, _| window.remove_window()));
+            // It may have closed with its browser window meanwhile. A popup
+            // that its owner moved directly may be back on screen.
+            drop(handle.update(cx, |_, window, _| {
+                if !window.is_visible() {
+                    window.remove_window();
+                }
+            }));
         });
     });
     cx.default_global::<HiddenPopups>().0.insert(id, task);

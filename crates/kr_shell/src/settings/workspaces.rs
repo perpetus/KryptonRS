@@ -30,6 +30,7 @@ use super::{
     appearance_options::toggle_row,
     browser_rows,
     general::{LayoutEditHandler, SettingsActionHandler},
+    space_order::SpaceOrder,
     style::SettingsStyle,
 };
 
@@ -52,6 +53,8 @@ pub(crate) struct WorkspacesCallbacks {
     pub on_open_editor: WorkspaceOpenEditorHandler,
     pub on_layout_edit: LayoutEditHandler,
     pub on_action: SettingsActionHandler,
+    /// Set when the Spaces can be dragged into a new order.
+    pub order: Option<SpaceOrder>,
 }
 
 /// Callbacks used by the inline workspace editor / delete dialog.
@@ -180,7 +183,7 @@ pub(crate) fn render_workspaces(
                     desc_size,
                     move |window, cx| on_edit(Some(space_edit.clone()), false, window, cx),
                 ));
-                if idx > 0 {
+                if space.removable() {
                     let space_del = space.clone();
                     let on_del = Rc::clone(&cb.on_open_editor);
                     controls = controls.child(small_button(
@@ -199,7 +202,10 @@ pub(crate) fn render_workspaces(
                     r.description(kr_i18n::t!("settings-active-workspace"))
                 })
                 .control(controls);
-            Some(row.into_any_element())
+            Some(match &cb.order {
+                Some(order) => order.row(idx, space_id, row, style),
+                None => row.into_any_element(),
+            })
         })
         .collect();
     if editable {
@@ -222,9 +228,14 @@ pub(crate) fn render_workspaces(
         );
     }
     if !rows.is_empty() {
+        let card = SettingsCard::new(style.surface, style.border).rows(rows);
+        let list = match &cb.order {
+            Some(order) => order.list(card),
+            None => card.into_any_element(),
+        };
         sections.push(
             SettingsSectionView::new(kr_i18n::t!("settings-workspace-list"), style.foreground)
-                .child(SettingsCard::new(style.surface, style.border).rows(rows))
+                .child(list)
                 .into_any_element(),
         );
     }

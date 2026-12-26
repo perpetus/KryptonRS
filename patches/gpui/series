@@ -62,3 +62,7 @@
 0060-gpui-Build-only-the-image-formats-that-ImageFormat-n.patch
 0061-windows-Share-one-sprite-atlas-between-the-windows-o.patch
 0062-windows-Free-a-closed-window-s-graphics-memory-at-on.patch
+0063-windows-Keep-a-popup-hidden-that-its-app-hides-while.patch
+0064-windows-Count-only-the-frames-that-are-presented.patch
+0065-windows-Activate-the-host-s-window-when-its-child-is.patch
+0066-windows-Keep-a-resized-window-s-old-frames-in-place.patch

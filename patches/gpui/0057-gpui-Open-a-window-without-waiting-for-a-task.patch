@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 17:05:01 +0530
-Subject: [PATCH 57/62] gpui: Open a window without waiting for a task
+Subject: [PATCH 57/66] gpui: Open a window without waiting for a task
 
 open_window draws the first frame in a task. An embedder whose thread is
 busy starting up waits a long time for that turn, and shows its native

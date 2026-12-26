@@ -5,6 +5,7 @@ use crate::{
     model::{
         address::{AddressSelection, address_text_length},
         appearance::{NewTabBehavior, selected_new_tab_behavior},
+        layout::{TabLayout, ToolbarLayout, browser_layout_of, tab_layout_of},
         suggestions::Suggestion,
         window::{AnchorTarget, WindowFlag},
     },
@@ -286,9 +287,14 @@ impl Store {
             ));
         }
         let mut address = self.close_address_effects();
-        let revealed = !self.window.sidebar_revealed || !self.window.toolbar_revealed;
+        // Only Sidebar keeps every control in the sidebar. Its top bar holds just the
+        // window buttons, so revealing it would show nothing to focus.
+        let flags = self.window.prefs().flags;
+        let toolbar = tab_layout_of(flags) != TabLayout::Vertical
+            || browser_layout_of(flags) != ToolbarLayout::Single;
+        let revealed = !self.window.sidebar_revealed || (toolbar && !self.window.toolbar_revealed);
         self.window.sidebar_revealed = true;
-        self.window.toolbar_revealed = true;
+        self.window.toolbar_revealed |= toolbar;
         address.changes |= change(Dirty::Layout, revealed);
         self.native_focus_serial = self.native_focus_serial.wrapping_add(1);
         Ok(NativeFocusEffect {
