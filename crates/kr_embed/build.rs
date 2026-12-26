@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let spike = env::var_os("CARGO_FEATURE_EMBED_SPIKE").is_some();
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
-        && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+        && env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() == Ok("64")
     {
         // Resource 2 is the DLL activation context. The DLL needs its own
         // Common Controls binding even when loaded outside the usual host.

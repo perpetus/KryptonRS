@@ -18,7 +18,7 @@ required-features = ["embed-spike"]
 embed-spike = ["dep:gpui", "dep:gpui_platform", "dep:kr_abi_types", "dep:kr_core", "dep:kr_i18n", "dep:log", "dep:raw-window-handle", "dep:windows"]
 embed-shell = ["embed-spike", "dep:kr_platform_win", "dep:kr_shell", "dep:kr_ui"]
 
-[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+[target.'cfg(all(windows, target_pointer_width = "64"))'.dependencies]
 gpui = { workspace = true, optional = true }
 gpui_platform = { workspace = true, features = ["windows-manifest-provided-by-host"], optional = true }
 kr_abi_types = { path = "../kr_abi_types", optional = true }
