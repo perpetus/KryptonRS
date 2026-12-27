@@ -7,18 +7,32 @@ use std::time::Duration;
 use gpui::{App, Global, Pixels, Rgba, WindowAppearance, px};
 
 use crate::assets::IconPack;
-use crate::color::mix;
+use crate::color::{accent_ink, mix};
 use crate::icon::IconAccents;
+use crate::look::{Corners, Look, LookColors, LookSizes, LookStyle, TextSizes};
 use crate::palette::{ChromeInk, Palette, SystemColors};
 use crate::tokens::{
     chrome::{Radii, Spacing},
-    menus::{MenuDensity, MenuPalette},
+    menus::{MenuDensity, MenuDensityMetrics, MenuPalette},
     motion::{MotionSpeed, MotionTokens, ReduceMotion, scaled_duration},
     search::{OVERLAY, SearchPalette, VoiceGlowThemePalette},
-    settings::{APPEARANCE_CONTROLS, OnboardingPalette, QuickWindowPalette, SettingsPalette},
+    settings::{
+        APPEARANCE_CONTROLS, OnboardingPalette, QuickWindowPalette, SETTINGS, SettingsPalette,
+    },
+    tooltip::TooltipPalette,
     workspace::{BoostPalette, EditorPalette, THEME},
 };
 use crate::typography::Typography;
+
+/// The text sizes that Krypton's chrome and Settings tokens are written in.
+const CHROME_TEXT: TextSizes = TextSizes {
+    body: px(14.0),
+    small: px(12.0),
+};
+const SETTINGS_TEXT: TextSizes = TextSizes {
+    body: SETTINGS.body_size,
+    small: SETTINGS.description_size,
+};
 
 /// Light or dark: which palette family the theme uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,10 +128,61 @@ impl Default for AppearanceSettings {
     }
 }
 
+/// What a theme is resolved from. A rebuild that changes one input keeps the
+/// others.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeInputs {
+    pub look: Look,
+    pub appearance: Appearance,
+    pub system: SystemColors,
+    pub customization: AppearanceSettings,
+    pub typography: Typography,
+    /// Sizes that the shell's layout maths shares.
+    pub spacing: Spacing,
+    pub radii: Radii,
+    /// Active workspace accent and opacity.
+    pub workspace_surface: Option<(Rgba, f32)>,
+    /// Whether the window shows a native material (`IsNativeWindowMaterial`).
+    pub native_window_material: bool,
+    pub control_accent: Option<Rgba>,
+}
+
+impl ThemeInputs {
+    /// Krypton's defaults in `appearance`.
+    #[must_use]
+    pub fn new(appearance: Appearance) -> Self {
+        Self {
+            look: Look::default(),
+            appearance,
+            system: SystemColors::default(),
+            customization: AppearanceSettings::default(),
+            typography: Typography::krypton(),
+            spacing: Spacing::KRYPTON,
+            radii: Radii::KRYPTON,
+            workspace_surface: None,
+            native_window_material: false,
+            control_accent: None,
+        }
+    }
+
+    /// Draws with `look`, in its own spacing and corners.
+    #[must_use]
+    pub fn with_look(mut self, look: Look) -> Self {
+        self.look = look;
+        (self.spacing, self.radii) = look
+            .style()
+            .map_or((Spacing::KRYPTON, Radii::KRYPTON), |style| {
+                (style.spacing, style.corners.radii())
+            });
+        self
+    }
+}
+
 /// Every colour, font, radius, spacing, and motion policy a view draws with.
 /// Read it with [`ActiveTheme::theme`]; never hardcode design values in views.
 #[derive(Clone, Debug)]
 pub struct Theme {
+    pub look: Look,
     pub appearance: Appearance,
     pub system: SystemColors,
     pub accent: Rgba,
@@ -128,6 +193,7 @@ pub struct Theme {
     pub search: SearchPalette,
     pub search_selected: Rgba,
     pub settings: SettingsPalette,
+    pub tooltip: TooltipPalette,
     pub editor: EditorPalette,
     pub boost: BoostPalette,
     pub onboarding: OnboardingPalette,
@@ -136,6 +202,8 @@ pub struct Theme {
     pub typography: Typography,
     pub radii: Radii,
     pub spacing: Spacing,
+    /// Menu, app-menu and Settings geometry.
+    pub sizes: LookSizes,
     pub motion: MotionTokens,
     pub customization: AppearanceSettings,
     /// Active workspace accent and opacity, kept across rebuilds.
@@ -151,15 +219,22 @@ impl Theme {
     /// Builds a full theme for `appearance` with default Krypton customization.
     #[must_use]
     pub fn new(appearance: Appearance) -> Self {
-        Self::build(
-            appearance,
-            SystemColors::default(),
-            AppearanceSettings::default(),
-            Typography::krypton(),
-            None,
-            false,
-            None,
-        )
+        Self::build(ThemeInputs::new(appearance))
+    }
+
+    fn into_inputs(self) -> ThemeInputs {
+        ThemeInputs {
+            look: self.look,
+            appearance: self.appearance,
+            system: self.system,
+            customization: self.customization,
+            typography: self.typography,
+            spacing: self.spacing,
+            radii: self.radii,
+            workspace_surface: self.workspace_surface,
+            native_window_material: self.native_window_material,
+            control_accent: self.control_accent,
+        }
     }
 
     /// Rebuilds the theme with updated [`Appearance`] (light or dark),
@@ -167,15 +242,10 @@ impl Theme {
     /// workspace surface.
     #[must_use]
     pub fn with_appearance(self, appearance: Appearance) -> Self {
-        Self::build(
+        Self::build(ThemeInputs {
             appearance,
-            self.system,
-            self.customization,
-            self.typography,
-            self.workspace_surface,
-            self.native_window_material,
-            self.control_accent,
-        )
+            ..self.into_inputs()
+        })
     }
 
     /// Rebuilds the theme with updated platform [`SystemColors`] (high contrast
@@ -183,15 +253,10 @@ impl Theme {
     /// the workspace surface.
     #[must_use]
     pub fn with_system_colors(self, system: SystemColors) -> Self {
-        Self::build(
-            self.appearance,
+        Self::build(ThemeInputs {
             system,
-            self.customization,
-            self.typography,
-            self.workspace_surface,
-            self.native_window_material,
-            self.control_accent,
-        )
+            ..self.into_inputs()
+        })
     }
 
     /// Rebuilds the theme with a workspace accent/opacity override and optional
@@ -199,54 +264,60 @@ impl Theme {
     #[must_use]
     pub fn with_workspace_surface(
         self,
-        workspace_theme: Option<(Rgba, f32)>,
+        workspace_surface: Option<(Rgba, f32)>,
         native_window_material: bool,
     ) -> Self {
-        Self::build(
-            self.appearance,
-            self.system,
-            self.customization,
-            self.typography,
-            workspace_theme,
+        Self::build(ThemeInputs {
+            workspace_surface,
             native_window_material,
-            self.control_accent,
-        )
+            ..self.into_inputs()
+        })
     }
 
     /// Rebuilds the theme with updated [`AppearanceSettings`].
     #[must_use]
     pub fn with_customization(self, customization: AppearanceSettings) -> Self {
-        Self::build(
-            self.appearance,
-            self.system,
+        Self::build(ThemeInputs {
             customization,
-            self.typography,
-            self.workspace_surface,
-            self.native_window_material,
-            self.control_accent,
-        )
+            ..self.into_inputs()
+        })
+    }
+
+    /// Rebuilds the theme in another desktop's [`Look`].
+    #[must_use]
+    pub fn with_look(self, look: Look) -> Self {
+        Self::build(self.into_inputs().with_look(look))
     }
 
     /// Resolves a window theme from its host, workspace and platform inputs.
     #[must_use]
-    pub fn build(
-        appearance: Appearance,
-        system: SystemColors,
-        customization: AppearanceSettings,
-        typography: Typography,
-        workspace_theme: Option<(Rgba, f32)>,
-        native_window_material: bool,
-        control_accent: Option<Rgba>,
-    ) -> Self {
+    pub fn build(inputs: ThemeInputs) -> Self {
+        let ThemeInputs {
+            look,
+            appearance,
+            system,
+            customization,
+            typography,
+            spacing,
+            radii,
+            workspace_surface,
+            native_window_material,
+            control_accent,
+        } = inputs;
+        let style = look.style();
         let accent = control_accent
-            .or_else(|| workspace_theme.map(|(color, _)| color))
+            .or_else(|| workspace_surface.map(|(color, _)| color))
             .or(system.accent)
-            .unwrap_or(THEME.default_accent);
+            .unwrap_or_else(|| style.map_or(THEME.default_accent, |style| style.accent));
 
-        let base_palette = match appearance {
-            Appearance::Light => Palette::light(),
-            Appearance::Dark => Palette::dark(),
-        };
+        let colors = style.map(|style| style.colors(appearance));
+        let base_palette = colors.map_or_else(
+            || match appearance {
+                Appearance::Light => Palette::light(),
+                Appearance::Dark => Palette::dark(),
+            },
+            |colors| colors.chrome,
+        );
         let palette = if system.high_contrast {
             base_palette.with_high_contrast(system)
         } else {
@@ -257,7 +328,8 @@ impl Theme {
             ChromeInk::from_palette(&palette)
         } else if native_window_material {
             ChromeInk::for_native_material(&palette)
-        } else if let (Appearance::Light, Some((primary, opacity))) = (appearance, workspace_theme)
+        } else if let (Appearance::Light, Some((primary, opacity))) =
+            (appearance, workspace_surface)
         {
             ChromeInk::for_light_workspace(opacity, primary)
         } else {
@@ -268,6 +340,7 @@ impl Theme {
             mut menu,
             mut search,
             mut settings,
+            mut tooltip,
             mut editor,
             boost,
             onboarding,
@@ -278,6 +351,7 @@ impl Theme {
                 MenuPalette::LIGHT,
                 SearchPalette::LIGHT,
                 SettingsPalette::LIGHT,
+                TooltipPalette::LIGHT,
                 EditorPalette::LIGHT,
                 BoostPalette::LIGHT,
                 OnboardingPalette::LIGHT,
@@ -288,6 +362,7 @@ impl Theme {
                 MenuPalette::DARK,
                 SearchPalette::DARK,
                 SettingsPalette::DARK,
+                TooltipPalette::DARK,
                 EditorPalette::DARK,
                 BoostPalette::DARK,
                 OnboardingPalette::DARK,
@@ -296,11 +371,19 @@ impl Theme {
             ),
         };
 
+        if let Some(colors) = colors {
+            menu = colors.menu;
+            search = colors.search;
+            settings = colors.settings;
+            tooltip = colors.tooltip;
+        }
+
         let search_selected = if system.high_contrast {
             palette.tab_active
         } else {
             let transparent_accent = Rgba { a: 0.0, ..accent };
-            mix(transparent_accent, accent, OVERLAY.selection_opacity)
+            let opacity = style.map_or(OVERLAY.selection_opacity, |style| style.selection_opacity);
+            mix(transparent_accent, accent, opacity)
         };
 
         if system.high_contrast {
@@ -326,6 +409,11 @@ impl Theme {
                 foreground: palette.text,
                 secondary: palette.text,
             };
+            tooltip = TooltipPalette {
+                background: palette.pill,
+                border: palette.text,
+                text: palette.text,
+            };
             editor = EditorPalette {
                 controls_card_top: palette.pill,
                 controls_card_bottom: palette.pill,
@@ -345,7 +433,7 @@ impl Theme {
             };
         }
 
-        let chrome_floor = workspace_theme.map_or(palette.page_background, |(color, _)| color);
+        let chrome_floor = workspace_surface.map_or(palette.page_background, |(color, _)| color);
         let icon_accents = IconAccents::compute(
             accent,
             chrome_floor,
@@ -356,6 +444,7 @@ impl Theme {
         );
 
         Self {
+            look,
             appearance,
             system,
             accent,
@@ -366,17 +455,19 @@ impl Theme {
             search,
             search_selected,
             settings,
+            tooltip,
             editor,
             boost,
             onboarding,
             quick_window,
             voice_glow,
             typography,
-            radii: Radii::KRYPTON,
-            spacing: Spacing::KRYPTON,
+            radii,
+            spacing,
+            sizes: style.map_or(LookSizes::KRYPTON, |style| style.sizes),
             motion: MotionTokens::KRYPTON,
             customization,
-            workspace_surface: workspace_theme,
+            workspace_surface,
             native_window_material,
             control_accent,
         }
@@ -394,9 +485,75 @@ impl Theme {
         self.customization.rows.resolve(height)
     }
 
-    /// Scales a text size using the active interface font-size override.
+    /// A corner in the look, or `krypton` in Krypton's, through the Corners
+    /// setting.
+    #[must_use]
+    pub fn corner(&self, of: impl FnOnce(&Corners) -> Pixels, krypton: Pixels) -> Pixels {
+        self.resolve_radius(
+            self.look
+                .style()
+                .map_or(krypton, |style| of(&style.corners)),
+        )
+    }
+
+    /// A value of the look, or `krypton` in Krypton's.
+    pub fn pick<T>(&self, of: impl FnOnce(&LookStyle) -> T, krypton: T) -> T {
+        self.look.style().map_or(krypton, of)
+    }
+
+    /// The look's own colours. High contrast uses the system's, as in
+    /// Krypton's look.
+    #[must_use]
+    pub fn look_colors(&self) -> Option<&'static LookColors> {
+        self.look
+            .style()
+            .filter(|_| !self.system.high_contrast)
+            .map(|style| style.colors(self.appearance))
+    }
+
+    /// A colour of the look, or `krypton` in Krypton's and in high contrast.
+    pub fn paint(&self, of: impl FnOnce(&LookColors) -> Rgba, krypton: Rgba) -> Rgba {
+        self.look_colors().map_or(krypton, of)
+    }
+
+    /// Text and icons on the accent, in a look of its own.
+    #[must_use]
+    pub fn accent_ink(&self) -> Rgba {
+        accent_ink(self.accent)
+    }
+
+    /// Row geometry of menus in the user's density.
+    #[must_use]
+    pub fn menu_metrics(&self) -> MenuDensityMetrics {
+        self.menu_metrics_at(self.customization.menu_density)
+    }
+
+    #[must_use]
+    pub fn menu_metrics_at(&self, density: MenuDensity) -> MenuDensityMetrics {
+        self.look
+            .style()
+            .map_or_else(|| density.metrics(), |style| style.menu_row(density))
+    }
+
+    /// Scales a text size of the window's chrome to the look and the
+    /// interface font-size override.
     #[must_use]
     pub fn scale_font(&self, size: Pixels) -> Pixels {
+        self.scale_font_from(size, CHROME_TEXT)
+    }
+
+    /// Scales a text size of Settings, whose body text is larger than the
+    /// chrome's.
+    #[must_use]
+    pub fn settings_font(&self, size: Pixels) -> Pixels {
+        self.scale_font_from(size, SETTINGS_TEXT)
+    }
+
+    fn scale_font_from(&self, size: Pixels, from: TextSizes) -> Pixels {
+        let size = self
+            .look
+            .style()
+            .map_or(size, |style| style.text.map(size, from));
         Typography::scale_size(size, self.customization.font_size)
     }
 

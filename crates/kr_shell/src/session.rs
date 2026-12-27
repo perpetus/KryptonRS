@@ -3308,6 +3308,7 @@ impl ShellSession {
             .is_some_and(|info| info.address_only);
         let sidebar_creating_space = self.store.workspace_editor().sidebar_creation.is_some();
         let input = ShellLayoutInput {
+            look: self.store.settings().look(),
             sidebar_revealed: self.sidebar_revealed(),
             toolbar_revealed: self.toolbar_revealed(),
             native_titlebar: window_chrome.native_titlebar,

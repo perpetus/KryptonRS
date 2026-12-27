@@ -4,7 +4,6 @@ use gpui::{App, AppContext as _, WeakEntity, Window};
 use kr_core::{model::appearance::MenuMaterialKind, presentation::theme::present_theme};
 use kr_ui::{
     ActiveTheme as _, combo_box::popup::set_dropdown_material, layout_rounding::round_layout,
-    tokens::menus::MENU,
 };
 use std::rc::Rc;
 
@@ -41,7 +40,10 @@ pub(crate) fn install(owner: &Window, session: WeakEntity<ShellSession>, cx: &mu
                 corner_radius_dip: f32::from(
                     cx.theme().resolve_radius(cx.theme().radii.overlay_resource),
                 ),
-                border_thickness_dip: f32::from(round_layout(MENU.border_width, window)),
+                border_thickness_dip: f32::from(round_layout(
+                    cx.theme().sizes.menu.border_width,
+                    window,
+                )),
                 content_rect: PopupBackdropRectPx {
                     x_px: physical(bounds.origin.x),
                     y_px: physical(bounds.origin.y),

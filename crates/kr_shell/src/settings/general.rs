@@ -25,6 +25,7 @@ use kr_ui::{
     tokens::settings::SETTINGS,
 };
 
+use super::control_style::SettingsControlFrame as _;
 use super::{appearance_options::toggle_row, browser_rows, style::SettingsStyle};
 
 pub(crate) type DropdownToggleHandler = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App)>;
@@ -90,17 +91,14 @@ pub(crate) fn render_general(
                 .role(Role::Button)
                 .aria_label(kr_i18n::t!("settings-make-default"))
                 .flex_none()
-                .min_h(SETTINGS.button_min_height)
-                .px(SETTINGS.button_padding_inline)
-                .py(SETTINGS.button_padding_block)
-                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                .settings_button_shape(&style)
                 .border(SETTINGS.border_width)
                 .border_color(if can_set { style.accent } else { style.border })
                 .bg(if can_set { style.accent } else { style.surface })
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(cx.theme().scale_font(SETTINGS.body_size))
+                .text_size(cx.theme().settings_font(SETTINGS.body_size))
                 .text_color(if can_set {
                     style.accent_ink
                 } else {

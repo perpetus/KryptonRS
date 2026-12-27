@@ -25,7 +25,7 @@ use kr_core::{
 };
 use kr_ui::{
     ActiveTheme as _, PopupShadowCache, PopupShadowDepth, PopupShadowSpec,
-    tokens::menus::{APP_MENU, MENU, MENU_LINE_HEIGHT, SITE_DATA_MENU},
+    tokens::menus::{MENU_LINE_HEIGHT, SITE_DATA_MENU},
 };
 
 use crate::chrome::content_fade::ContentFade;
@@ -1364,11 +1364,11 @@ impl Render for MenuPopupView {
         };
 
         let card_pad = if self.geometry.panel_app {
-            APP_MENU.app_frame_padding
+            theme.sizes.app_menu.app_frame_padding
         } else if self.geometry.tiled {
             SITE_DATA_MENU.gap
         } else {
-            MENU.padding
+            theme.sizes.menu.padding
         };
         let radius = px(self.geometry.corner_radius_dip);
         let border_w = px(self.geometry.border_thickness_dip);

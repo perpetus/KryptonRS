@@ -25,7 +25,7 @@ use kr_core::{
     layout::inbox_panel::{InboxPanelRequest, InboxPanelSide, place_inbox_panel},
     model::{layout::TabLayout, menu::MenuKind, tabs::TabFlag},
 };
-use kr_ui::tokens::{inbox::INBOX_PANEL, menus::MENU};
+use kr_ui::{ActiveTheme as _, tokens::inbox::INBOX_PANEL};
 
 use crate::chrome::hidden_popups;
 use crate::{Browser, DirtySignal, ShellHost, ShellSession};
@@ -339,7 +339,7 @@ impl InboxHost {
                 },
                 width: INBOX_PANEL.width.into(),
                 max_height: f32::from(INBOX_PANEL.list_max_height)
-                    + 2.0 * f32::from(MENU.border_width),
+                    + 2.0 * f32::from(cx.theme().sizes.menu.border_width),
                 gap: INBOX_PANEL.row_offset.into(),
             },
         );

@@ -4,18 +4,21 @@ use crate::core::{flags::Flags, geometry::Rect};
 use crate::layout::{
     horizontal_layout::compute_horizontal_layout, vertical_layout::compute_vertical_layout,
 };
-use crate::metrics::{compact, quick_window, sidebar, window as frame};
+use crate::metrics::{compact, look::ChromeMetrics, quick_window, sidebar, window as frame};
 use crate::model::{
     layout::{
         CompactMode, LayoutFlag, LayoutPrefs, PageMargins, SidebarMode, SidebarToggle, TabLayout,
         ToolbarLayout, browser_layout_of, tab_layout_of,
     },
+    look::ResolvedLook,
     window::{NativeTitleBarMetrics, WindowFlag, WindowState},
 };
 
 /// Window regions in client DIPs. Only revealed floating chrome may cover the page.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShellLayout {
+    /// The look whose sizes placed these regions.
+    pub look: ResolvedLook,
     pub caption_reveal: Rect,
     pub caption_strip: Rect,
     pub caption_overlay: bool,
@@ -70,6 +73,7 @@ impl Default for ShellLayout {
     fn default() -> Self {
         let empty = Rect::default();
         Self {
+            look: ResolvedLook::Windows,
             caption_reveal: empty,
             caption_strip: empty,
             caption_overlay: false,
@@ -193,15 +197,15 @@ pub fn page_frame_margin(client: Rect, flags: Flags<LayoutFlag>) -> f32 {
 
 /// Page corner radius after applying frame mode and margins.
 #[must_use]
-pub fn page_frame_radius(flags: Flags<LayoutFlag>) -> f32 {
+pub fn page_frame_radius(flags: Flags<LayoutFlag>, metrics: &ChromeMetrics) -> f32 {
     if flags.has(LayoutFlag::SquareFrame) {
         0.0
     } else if frameless(flags) || page_margins_of(flags) == PageMargins::Minimal {
-        frame::MINIMAL_PAGE_RADIUS
+        metrics.minimal_page_radius
     } else if flags.has(LayoutFlag::CompactPageBorders) {
-        frame::COMPACT_PAGE_RADIUS
+        metrics.compact_page_radius
     } else {
-        frame::CARD_RADIUS
+        metrics.card_radius
     }
 }
 
@@ -311,18 +315,27 @@ pub const fn next_sidebar_mode(mode: SidebarMode, toggle: SidebarToggle) -> Side
 
 /// The single-sidebar layout reserves space for three caption buttons when it draws them.
 #[must_use]
-pub fn min_sidebar_width(flags: Flags<LayoutFlag>, native_titlebar: bool) -> f32 {
+pub fn min_sidebar_width(
+    flags: Flags<LayoutFlag>,
+    native_titlebar: bool,
+    metrics: &ChromeMetrics,
+) -> f32 {
     if browser_layout_of(flags) == ToolbarLayout::Single && !native_titlebar {
-        sidebar::CAPTION_ROW_MIN_WIDTH + 3.0 * frame::CAPTION_BUTTON_WIDTH
+        (sidebar::CAPTION_ROW_MIN_WIDTH + metrics.caption_width()).max(metrics.sidebar_min_width)
     } else {
-        sidebar::MIN_WIDTH
+        metrics.sidebar_min_width
     }
 }
 
 /// Round an expanded sidebar width to whole DIPs and keep it in range.
 #[must_use]
-pub fn clamp_sidebar_width(width: f32, flags: Flags<LayoutFlag>, native_titlebar: bool) -> f32 {
-    let minimum = min_sidebar_width(flags, native_titlebar);
+pub fn clamp_sidebar_width(
+    width: f32,
+    flags: Flags<LayoutFlag>,
+    native_titlebar: bool,
+    metrics: &ChromeMetrics,
+) -> f32 {
+    let minimum = min_sidebar_width(flags, native_titlebar, metrics);
     width
         .round()
         .clamp(minimum, minimum.max(sidebar::MAX_WIDTH))
@@ -331,6 +344,7 @@ pub fn clamp_sidebar_width(width: f32, flags: Flags<LayoutFlag>, native_titlebar
 /// Transient chrome state and window measurements supplied by the caller.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShellLayoutInput {
+    pub look: ResolvedLook,
     pub sidebar_revealed: bool,
     pub toolbar_revealed: bool,
     pub native_titlebar: NativeTitleBarMetrics,
@@ -344,6 +358,7 @@ pub struct ShellLayoutInput {
 impl Default for ShellLayoutInput {
     fn default() -> Self {
         Self {
+            look: ResolvedLook::Windows,
             sidebar_revealed: false,
             toolbar_revealed: false,
             native_titlebar: NativeTitleBarMetrics::default(),
@@ -376,17 +391,10 @@ pub fn compute_layout(
     input: ShellLayoutInput,
 ) -> ShellLayout {
     if window.flags.has(WindowFlag::Quick) {
-        return quick_layout(window, input.quick_address_only);
+        return quick_layout(window, input);
     }
     if tab_layout_of(prefs.flags) != TabLayout::Vertical {
-        return compute_horizontal_layout(
-            window,
-            prefs,
-            input.toolbar_revealed,
-            input.native_titlebar,
-            input.tab_count,
-            input.show_shadows,
-        );
+        return compute_horizontal_layout(window, prefs, input);
     }
     let mut layout = ShellLayout::default();
     compute_vertical_layout(&mut layout, window, prefs, input);
@@ -405,8 +413,10 @@ pub(super) fn fullscreen(window: &WindowState) -> bool {
     window.flags.has(WindowFlag::Fullscreen) || window.flags.has(WindowFlag::TabFullscreen)
 }
 
-fn quick_layout(window: &WindowState, address_only: bool) -> ShellLayout {
+fn quick_layout(window: &WindowState, input: ShellLayoutInput) -> ShellLayout {
+    let address_only = input.quick_address_only;
     let mut layout = ShellLayout {
+        look: input.look,
         quick: true,
         address_only,
         card: window.client,

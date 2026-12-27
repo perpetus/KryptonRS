@@ -372,7 +372,7 @@ impl MediaDeck {
         {
             return;
         }
-        let frame = DropdownFrame::new(Self::popup_extent(model), scale, cx);
+        let frame = DropdownFrame::new(Self::popup_extent(model, cx), scale, cx);
         if self.popup_opening || (self.popup.is_some() && (!keyboard || self.popup_keep)) {
             return;
         }
@@ -443,10 +443,10 @@ impl MediaDeck {
     /// The stack's content extent: the dropdown width and the expanded cards
     /// with `stack_gap` between them, both inside the popup viewport (the
     /// rest scrolls, as `MediaStack::Render` caps the scroll viewer).
-    fn popup_extent(model: &ShellSession) -> gpui::Size<Pixels> {
+    fn popup_extent(model: &ShellSession, cx: &App) -> gpui::Size<Pixels> {
         let t = MEDIA_CONTROLS;
         let store = model.store();
-        let limit = content_limit(model.window_state().client);
+        let limit = content_limit(model.window_state().client, cx);
         let height =
             media_cards(store.library(), store.tabs(), true).fold(px(0.0), |height, card| {
                 height

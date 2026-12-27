@@ -192,31 +192,39 @@ impl MenuRow {
 }
 
 impl RenderOnce for MenuRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Icons keep the ink they are given, so a look that turns it over on
+        // the highlight draws the row again when the pointer enters.
+        let hover =
+            cx.theme().menu_highlight().ink.map(|_| {
+                window.use_keyed_state((self.id.clone(), "menu-row-hover"), cx, |_, _| false)
+            });
+        let hovered = hover.as_ref().is_some_and(|hover| *hover.read(cx));
         let theme = cx.theme();
         let density = self
             .density_override
             .unwrap_or(theme.customization.menu_density);
-        let metrics = density.metrics();
-        let hover_bg = theme.palette.button_hover;
-        let pressed_bg = theme.palette.button_pressed;
-        let row_radius = theme.resolve_radius(APP_MENU.row_radius);
-        let ink = if self.enabled {
+        let metrics = theme.menu_metrics_at(density);
+        let highlight = theme.menu_highlight();
+        let row_radius = theme.resolve_radius(theme.sizes.app_menu.row_radius);
+        let submenu_open = matches!(self.kind, MenuRowKind::Submenu { open: true });
+        let highlighted = (submenu_open || self.selected) && self.enabled;
+        let highlight_ink = highlight
+            .ink
+            .filter(|_| highlighted || (hovered && self.enabled));
+        let ink = if let Some(ink) = highlight_ink {
+            ink
+        } else if self.enabled {
             theme.palette.text
         } else {
             theme.palette.menu_disabled
         };
         let shortcut_color = if self.enabled {
-            with_opacity(
-                theme.palette.text,
-                theme.palette.text.a * APP_MENU.accelerator_opacity,
-            )
+            with_opacity(ink, ink.a * theme.sizes.app_menu.accelerator_opacity)
         } else {
             theme.palette.menu_disabled
         };
         let font_size = theme.scale_font(metrics.font_size);
-        let submenu_open = matches!(self.kind, MenuRowKind::Submenu { open: true });
-        let highlighted = (submenu_open || self.selected) && self.enabled;
         let show_icon_slot = self.icon.is_some()
             || self.bitmap.is_some()
             || self.svg_asset.is_some()
@@ -242,15 +250,41 @@ impl RenderOnce for MenuRow {
             .font_family(theme.typography.family.clone())
             .text_size(font_size)
             .text_color(ink)
-            .when(highlighted, |el| el.bg(hover_bg))
+            .when_some(highlight.outline, |el, _| {
+                el.border_1()
+                    .border_color(gpui::transparent_black())
+                    .px(metrics.row_padding_inline - px(1.0))
+            })
+            .when(highlighted, |el| {
+                el.bg(highlight.hover)
+                    .when_some(highlight.outline, Styled::border_color)
+            })
             .when(self.enabled, |el| {
-                el.hover(move |style| style.bg(hover_bg))
-                    .active(move |style| style.bg(pressed_bg))
+                el.hover(move |style| {
+                    let style = style.bg(highlight.hover);
+                    match highlight.outline {
+                        Some(outline) => style.border_color(outline),
+                        None => style,
+                    }
+                })
+                .active(move |style| style.bg(highlight.pressed))
             })
             .when(self.enabled, |el| {
                 el.when_some(self.on_click, |el, handler| el.on_click(handler))
             })
-            .when_some(self.on_hover, |el, handler| el.on_hover(handler))
+            .map(|el| match (self.on_hover, hover) {
+                (None, None) => el,
+                (Some(handler), None) => el.on_hover(handler),
+                (handler, Some(hover)) => el.on_hover(move |over, window, cx| {
+                    hover.update(cx, |hovered, cx| {
+                        *hovered = *over;
+                        cx.notify();
+                    });
+                    if let Some(handler) = &handler {
+                        handler(over, window, cx);
+                    }
+                }),
+            })
             .when(show_icon_slot, |el| {
                 el.child(
                     div()
@@ -266,7 +300,7 @@ impl RenderOnce for MenuRow {
                                     .size(metrics.icon_size)
                                     .object_fit(ObjectFit::Contain)
                                     .when(!self.enabled, |el| {
-                                        el.opacity(APP_MENU.disabled_opacity)
+                                        el.opacity(theme.sizes.app_menu.disabled_opacity)
                                     }),
                             )
                         })
@@ -389,10 +423,10 @@ impl Default for MenuSeparator {
 impl RenderOnce for MenuSeparator {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let metrics = self
-            .density_override
-            .unwrap_or(theme.customization.menu_density)
-            .metrics();
+        let metrics = theme.menu_metrics_at(
+            self.density_override
+                .unwrap_or(theme.customization.menu_density),
+        );
         div()
             .flex_none()
             .w_full()
@@ -435,10 +469,10 @@ impl MenuSectionHeader {
 impl RenderOnce for MenuSectionHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let metrics = self
-            .density_override
-            .unwrap_or(theme.customization.menu_density)
-            .metrics();
+        let metrics = theme.menu_metrics_at(
+            self.density_override
+                .unwrap_or(theme.customization.menu_density),
+        );
         div()
             .w_full()
             .px(metrics.row_padding_inline)

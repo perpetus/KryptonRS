@@ -24,6 +24,7 @@ use kr_ui::{
 
 use crate::chrome::backdrop::core_color_to_rgba;
 
+use super::control_style::{SettingsControlFrame as _, SettingsControlStates as _};
 use super::{
     appearance_options::toggle_row,
     general::AppearanceEditHandler,
@@ -171,8 +172,8 @@ pub(crate) fn render_containers(
 ) -> Vec<AnyElement> {
     let theme = cx.theme();
     let hover_bg = theme.palette.button_hover;
-    let body_size = theme.scale_font(SETTINGS.body_size);
-    let desc_size = theme.scale_font(SETTINGS.description_size);
+    let body_size = theme.settings_font(SETTINGS.body_size);
+    let desc_size = theme.settings_font(SETTINGS.description_size);
     let mut sections: Vec<AnyElement> = Vec::new();
 
     let Some(containers) = panel.containers else {
@@ -257,8 +258,8 @@ pub(crate) fn render_containers(
             .role(Role::Button)
             .aria_label(edit_label.clone())
             .flex_none()
-            .size(SETTINGS.button_min_height)
-            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+            .size(theme.sizes.settings.button_min_height)
+            .rounded(cx.theme().resolve_radius(theme.sizes.settings.card_radius))
             .flex()
             .items_center()
             .justify_center()
@@ -284,8 +285,8 @@ pub(crate) fn render_containers(
             .role(Role::Button)
             .aria_label(delete_label.clone())
             .flex_none()
-            .size(SETTINGS.button_min_height)
-            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+            .size(theme.sizes.settings.button_min_height)
+            .rounded(cx.theme().resolve_radius(theme.sizes.settings.card_radius))
             .flex()
             .items_center()
             .justify_center()
@@ -317,8 +318,8 @@ pub(crate) fn render_containers(
             .id(SharedString::from(format!("container-row-{}", entry.id)))
             .w_full()
             .relative()
-            .px(SETTINGS.row_inset)
-            .py(SETTINGS.row_padding)
+            .px(theme.sizes.settings.row_inset)
+            .py(theme.sizes.settings.row_padding)
             .flex()
             .flex_row()
             .items_center()
@@ -373,7 +374,7 @@ pub(crate) fn render_containers(
                         .aria_label(move_up_label.clone())
                         .flex_none()
                         .size(px(28.0))
-                        .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                        .rounded(cx.theme().resolve_radius(theme.sizes.settings.card_radius))
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .flex()
@@ -397,7 +398,7 @@ pub(crate) fn render_containers(
                         .aria_label(move_down_label.clone())
                         .flex_none()
                         .size(px(28.0))
-                        .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                        .rounded(cx.theme().resolve_radius(theme.sizes.settings.card_radius))
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
                         .flex()
@@ -422,20 +423,14 @@ pub(crate) fn render_containers(
     let on_add = Rc::clone(&cb.on_open_editor);
     let add_row = div()
         .w_full()
-        .px(SETTINGS.row_inset)
-        .py(SETTINGS.row_padding)
+        .px(theme.sizes.settings.row_inset)
+        .py(theme.sizes.settings.row_padding)
         .child(
             div()
                 .id("containers-add-btn")
                 .role(Role::Button)
                 .aria_label(add_label.clone())
-                .min_h(SETTINGS.button_min_height)
-                .px(SETTINGS.button_padding_inline)
-                .py(SETTINGS.button_padding_block)
-                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
-                .border(SETTINGS.border_width)
-                .border_color(style.border)
-                .bg(style.surface)
+                .settings_button(&style)
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -444,8 +439,7 @@ pub(crate) fn render_containers(
                 .when(!can_edit, |el| el.opacity(0.45))
                 .when(can_edit, |el| {
                     el.cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(|s| s.opacity(0.86))
+                        .settings_button_states(&style, 0.86)
                         .on_click(move |_: &ClickEvent, window, cx| {
                             on_add(profile, None, false, window, cx);
                         })
@@ -513,8 +507,8 @@ pub(crate) fn render_container_dialog(
 ) -> AnyElement {
     let theme = cx.theme();
     let hover_bg = theme.palette.button_hover;
-    let desc_size = theme.scale_font(SETTINGS.description_size);
-    let heading_size = theme.scale_font(SETTINGS.heading_size);
+    let desc_size = theme.settings_font(SETTINGS.description_size);
+    let heading_size = theme.settings_font(theme.sizes.settings.heading_size);
     let title = if draft.remove {
         kr_i18n::t!("containers-container-delete")
     } else if draft.id.is_empty() {
@@ -534,7 +528,7 @@ pub(crate) fn render_container_dialog(
     if draft.remove {
         form = form.child(
             div()
-                .text_size(theme.scale_font(SETTINGS.body_size))
+                .text_size(theme.settings_font(SETTINGS.body_size))
                 .text_color(style.secondary)
                 .child(kr_i18n::t!("containers-container-delete-help")),
         );
@@ -553,12 +547,7 @@ pub(crate) fn render_container_dialog(
                 .child(
                     div()
                         .w_full()
-                        .min_h(SETTINGS.button_min_height)
-                        .px(px(8.0))
-                        .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
-                        .border(SETTINGS.border_width)
-                        .border_color(style.border)
-                        .bg(style.surface)
+                        .settings_field(&style)
                         .flex()
                         .items_center()
                         .child(cb.name_input.clone()),
@@ -700,7 +689,7 @@ pub(crate) fn render_container_dialog(
                 .w_full()
                 .max_w(px(460.0))
                 .p(px(20.0))
-                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                .rounded(cx.theme().resolve_radius(theme.sizes.settings.card_radius))
                 .border(SETTINGS.border_width)
                 .border_color(style.border)
                 .bg(style.surface)
@@ -727,16 +716,9 @@ pub(crate) fn render_container_dialog(
                                 .id("container-dialog-cancel")
                                 .role(Role::Button)
                                 .aria_label(cancel_label.clone())
-                                .min_h(SETTINGS.button_min_height)
-                                .px(SETTINGS.button_padding_inline)
-                                .py(SETTINGS.button_padding_block)
-                                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
-                                .border(SETTINGS.border_width)
-                                .border_color(style.border)
-                                .bg(style.surface)
+                                .settings_button(&style)
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg))
-                                .active(|s| s.opacity(0.86))
+                                .settings_button_states(&style, 0.86)
                                 .flex()
                                 .items_center()
                                 .text_size(desc_size)
@@ -751,10 +733,7 @@ pub(crate) fn render_container_dialog(
                                 .id("container-dialog-submit")
                                 .role(Role::Button)
                                 .aria_label(primary_label.clone())
-                                .min_h(SETTINGS.button_min_height)
-                                .px(SETTINGS.button_padding_inline)
-                                .py(SETTINGS.button_padding_block)
-                                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                                .settings_button_shape(&style)
                                 .bg(style.accent)
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.92))

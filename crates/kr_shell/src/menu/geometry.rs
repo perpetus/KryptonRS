@@ -22,10 +22,10 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, PopupShadowDepth, PopupShadowInsets, Theme,
+    ActiveTheme as _, LookSizes, PopupShadowDepth, PopupShadowInsets, Theme,
     layout_rounding::round_layout,
     tokens::menus::{
-        APP_MENU, CONTEXT_MENU, MENU, MENU_LINE_HEIGHT, SITE_DATA_MENU, SITE_INFO_MENU_WIDTH,
+        APP_MENU, CONTEXT_MENU, MENU_LINE_HEIGHT, SITE_DATA_MENU, SITE_INFO_MENU_WIDTH,
         SUBMENU_OVERLAP_DIP, TRANSLATION,
     },
 };
@@ -313,6 +313,7 @@ impl MenuGeometry {
         parent_card_bounds: Bounds<Pixels>,
         row_bounds_in_parent: Bounds<Pixels>,
         rtl: bool,
+        sizes: &LookSizes,
     ) -> PopupOptions {
         let left_in = self.shadow_insets.left_dip();
         let top_in = self.shadow_insets.top_dip();
@@ -320,11 +321,11 @@ impl MenuGeometry {
         let bottom_in = self.shadow_insets.bottom_dip();
 
         let card_pad = if self.panel_app {
-            APP_MENU.app_frame_padding
+            sizes.app_menu.app_frame_padding
         } else if self.tiled {
             SITE_DATA_MENU.gap
         } else {
-            MENU.padding
+            sizes.menu.padding
         };
         let first_row_inset_y = top_in + px(self.border_thickness_dip) + card_pad;
         // Compensate the asymmetric bottom-vs-top shadow inset on `anchor_rect.bottom`
@@ -436,13 +437,13 @@ fn measure_browser_menu(
     let corner_radius_dip = if tiled || (navigation_root && !panel_app) {
         f32::from(SITE_DATA_MENU.panel_radius)
     } else {
-        f32::from(MENU.radius)
+        f32::from(theme.sizes.menu.radius)
     };
     let border_thickness_dip = f32::from(round_layout(
         if tiled {
             SITE_DATA_MENU.border_width
         } else {
-            MENU.border_width
+            theme.sizes.menu.border_width
         },
         window,
     ));
@@ -465,8 +466,7 @@ fn measure_browser_menu(
         );
     }
 
-    let density = theme.customization.menu_density;
-    let metrics = density.metrics();
+    let metrics = theme.menu_metrics();
     let font_size = theme.scale_font(metrics.font_size);
     let font = Font {
         family: theme.typography.family.clone(),
@@ -520,7 +520,7 @@ fn measure_browser_menu(
             || (item.kind == MenuItemType::Command && item.checked)
     });
 
-    let pad = f32::from(MENU.padding);
+    let pad = f32::from(theme.sizes.menu.padding);
     let row_inline_pad =
         2.0 * f32::from(metrics.row_padding_inline) + 2.0 * f32::from(metrics.row_margin_inline);
     let icon_w = if reserve_icon {
@@ -686,11 +686,11 @@ fn measure_panel_menu(
         border_thickness_dip,
     } = spec;
     let container_pad = if panel_app {
-        f32::from(APP_MENU.app_frame_padding)
+        f32::from(theme.sizes.app_menu.app_frame_padding)
     } else if tiled {
         f32::from(SITE_DATA_MENU.gap)
     } else {
-        f32::from(MENU.padding)
+        f32::from(theme.sizes.menu.padding)
     };
 
     let small_size = theme.scale_font(theme.typography.size_small);
@@ -713,24 +713,24 @@ fn measure_panel_menu(
         weight: FontWeight::NORMAL,
         ..Font::default()
     };
-    let shortcut_size = theme.scale_font(APP_MENU.shortcut_size);
+    let shortcut_size = theme.scale_font(theme.sizes.app_menu.shortcut_size);
 
     let icon_size = f32::from(APP_MENU.icon_size);
-    let icon_gap = f32::from(APP_MENU.icon_gap);
-    let row_pad_in = f32::from(APP_MENU.row_padding_inline);
-    let row_pad_bl = f32::from(APP_MENU.row_padding_block);
-    let row_margin_in = f32::from(APP_MENU.row_margin_inline);
-    let row_margin_bl = f32::from(APP_MENU.row_margin_block);
+    let icon_gap = f32::from(theme.sizes.app_menu.icon_gap);
+    let row_pad_in = f32::from(theme.sizes.app_menu.row_padding_inline);
+    let row_pad_bl = f32::from(theme.sizes.app_menu.row_padding_block);
+    let row_margin_in = f32::from(theme.sizes.app_menu.row_margin_inline);
+    let row_margin_bl = f32::from(theme.sizes.app_menu.row_margin_block);
     let ctrl_pad_bl = f32::from(APP_MENU.control_padding_block);
     let app_min_h = if panel_app {
-        f32::from(APP_MENU.app_row_min_height)
+        f32::from(theme.sizes.app_menu.app_row_min_height)
     } else {
         0.0
     };
     let border_slot = 2.0_f32;
     let outline_border_slot = 2.0 * f32::from(TRANSLATION.border_width);
     let hairline = f32::from(round_layout(APP_MENU.separator_width, window));
-    let sep_h = hairline + 2.0 * f32::from(APP_MENU.separator_margin_block);
+    let sep_h = hairline + 2.0 * f32::from(theme.sizes.app_menu.separator_margin_block);
     let tile_h = f32::from(SITE_DATA_MENU.tile_height);
     let tile_gap = f32::from(SITE_DATA_MENU.gap);
     let section_gap = f32::from(SITE_DATA_MENU.section_gap);
@@ -1150,15 +1150,15 @@ fn measure_folder_menu(
     window: &Window,
     theme: &Theme,
 ) -> (f32, f32, bool, bool, f32, f32) {
-    let metrics = theme.customization.menu_density.metrics();
+    let metrics = theme.menu_metrics();
     let font_size = theme.scale_font(metrics.font_size);
     let font = Font {
         family: theme.typography.family.clone(),
         weight: FontWeight::NORMAL,
         ..Font::default()
     };
-    let pad = f32::from(MENU.padding);
-    let border = f32::from(round_layout(MENU.border_width, window));
+    let pad = f32::from(theme.sizes.menu.padding);
+    let border = f32::from(round_layout(theme.sizes.menu.border_width, window));
     let row_inline_pad =
         2.0 * f32::from(metrics.row_padding_inline) + 2.0 * f32::from(metrics.row_margin_inline);
     let icon_w = f32::from(metrics.icon_size) + f32::from(metrics.icon_gap);
@@ -1241,5 +1241,12 @@ fn measure_folder_menu(
         (max_row_w + 2.0 * pad + 2.0 * border).clamp(MENU_MIN_WIDTH_DIP, MENU_MAX_WIDTH_DIP);
     let card_h =
         (rows_count as f32) * row_h + (seps_count as f32) * sep_h + 2.0 * pad + 2.0 * border;
-    (card_w, card_h, false, false, f32::from(MENU.radius), border)
+    (
+        card_w,
+        card_h,
+        false,
+        false,
+        f32::from(theme.sizes.menu.radius),
+        border,
+    )
 }

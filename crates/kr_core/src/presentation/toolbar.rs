@@ -2,7 +2,6 @@
 
 use crate::core::{color::Color, flags::Flags};
 use crate::layout::shell_layout::ShellLayout;
-use crate::metrics::{sidebar, toolbar, window};
 use crate::model::{
     layout::{LayoutFlag, ToolbarLayout},
     navigation::NavState,
@@ -57,10 +56,11 @@ pub fn present_toolbar_controls(
     prefs: Flags<LayoutFlag>,
 ) -> ToolbarControls {
     let show_window_controls = !layout.native_titlebar.enabled;
-    let min_toggle_width = 2.0 * sidebar::PADDING
-        + 5.0 * (toolbar::BUTTON_SIZE + 2.0 * toolbar::BUTTON_MARGIN)
+    let metrics = layout.look.metrics();
+    let min_toggle_width = 2.0 * metrics.sidebar_padding
+        + 5.0 * metrics.button_extent()
         + if show_window_controls {
-            3.0 * window::CAPTION_BUTTON_WIDTH
+            metrics.caption_width()
         } else {
             0.0
         };

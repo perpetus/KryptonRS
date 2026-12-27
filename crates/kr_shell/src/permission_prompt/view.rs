@@ -16,10 +16,7 @@ use kr_core::{
 };
 use kr_ui::{
     ActiveTheme as _, Icon, IconButton, IconRole, IconView,
-    tokens::{
-        menus::{APP_MENU, MENU},
-        settings::BROWSER_TOOLS,
-    },
+    tokens::{menus::APP_MENU, settings::BROWSER_TOOLS},
 };
 
 use crate::{
@@ -254,6 +251,8 @@ impl Render for PermissionPromptView {
         let font_family = theme.typography.family.clone();
         let size_body = theme.scale_font(theme.typography.size);
         let size_small = theme.scale_font(theme.typography.size_small);
+        let border_width = theme.sizes.menu.border_width;
+        let button_radius = theme.corner(|corners| corners.button, theme.sizes.menu.radius);
 
         let show_embedding =
             !snap.embedding_origin.is_empty() && snap.embedding_origin != snap.origin;
@@ -275,8 +274,8 @@ impl Render for PermissionPromptView {
                 .w_full()
                 .py(APP_MENU.control_padding_block)
                 .px(BROWSER_TOOLS.gap)
-                .rounded(cx.theme().resolve_radius(MENU.radius))
-                .border(MENU.border_width)
+                .rounded(button_radius)
+                .border(border_width)
                 .border_color(border_color)
                 .bg(bg)
                 .hover(move |s| s.bg(pill_hover))
@@ -342,7 +341,7 @@ impl Render for PermissionPromptView {
             .p(BROWSER_TOOLS.prompt_padding)
             .rounded(cx.theme().resolve_radius(BROWSER_TOOLS.prompt_radius))
             .bg(card_bg)
-            .border(MENU.border_width)
+            .border(border_width)
             .border_color(border_color)
             .overflow_y_scroll()
             .flex()
@@ -487,7 +486,7 @@ fn backdrop_spec(rect: Rect, scale: f32, cx: &gpui::App) -> PopupBackdropSpec {
     PopupBackdropSpec {
         material: MenuMaterialKind::Default,
         corner_radius_dip: f32::from(cx.theme().resolve_radius(BROWSER_TOOLS.prompt_radius)),
-        border_thickness_dip: f32::from(MENU.border_width),
+        border_thickness_dip: f32::from(cx.theme().sizes.menu.border_width),
         content_rect: content_rect_px(rect, scale),
     }
 }

@@ -7,7 +7,6 @@ use crate::{
             sidebar_mode_of, with_sidebar_mode,
         },
     },
-    metrics::sidebar::DEFAULT_WIDTH,
     model::{
         layout::{
             LayoutFlag, LayoutPrefs, SidebarToggle, TabLayout, ToolbarLayout, browser_layout_of,
@@ -162,14 +161,15 @@ impl Store {
             return None;
         }
         let mut prefs = *self.window.prefs();
+        let metrics = self.settings.look().metrics();
         let current = prefs
             .sidebar_width
             .filter(|&w| w > 0.0)
-            .unwrap_or(DEFAULT_WIDTH);
+            .unwrap_or(metrics.sidebar_default_width);
         let native_titlebar = self.window.native_titlebar.enabled;
-        let requested = clamp_sidebar_width(width, prefs.flags, native_titlebar);
+        let requested = clamp_sidebar_width(width, prefs.flags, native_titlebar, metrics);
         if requested.to_bits()
-            == clamp_sidebar_width(current, prefs.flags, native_titlebar).to_bits()
+            == clamp_sidebar_width(current, prefs.flags, native_titlebar, metrics).to_bits()
         {
             return None;
         }

@@ -15,10 +15,7 @@ use gpui::{
 use kr_core::core::geometry::Rect;
 use kr_ui::{
     ActiveTheme as _, FocusStop, MenuRow,
-    tokens::{
-        menus::{MENU, MenuDensity},
-        workspace::SPACE_CREATION,
-    },
+    tokens::{menus::MenuDensity, workspace::SPACE_CREATION},
 };
 
 use crate::{ShellSession, host::ShellHost};
@@ -166,12 +163,13 @@ impl SidebarCreationChoice {
             .unwrap_or(8)
             .clamp(8, 36);
         let est_w = (max_label_len as f32 * 7.2 + 56.0).clamp(140.0, 260.0);
-        let row_h = f32::from(MenuDensity::Compact.metrics().row_min_height);
-        let pad = f32::from(MENU.padding) * 2.0 + f32::from(MENU.border_width) * 2.0;
+        let row_h = f32::from(theme.menu_metrics_at(MenuDensity::Compact).row_min_height);
+        let pad = f32::from(theme.sizes.menu.padding) * 2.0
+            + f32::from(theme.sizes.menu.border_width) * 2.0;
         let est_h = (row_count as f32 * row_h + pad).min(360.0);
 
-        let radius = f32::from(theme.resolve_radius(MENU.radius));
-        let border_w = f32::from(MENU.border_width);
+        let radius = f32::from(theme.resolve_radius(theme.sizes.menu.radius));
+        let border_w = f32::from(theme.sizes.menu.border_width);
         let geometry = FlyoutGeometry::compute(est_w, est_h, radius, border_w, window, cx);
 
         let weak_self = cx.weak_entity();
@@ -220,7 +218,7 @@ impl SidebarCreationChoice {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .p(MENU.padding)
+                    .p(theme.sizes.menu.padding)
                     .children(items)
                     .into_any_element()
             });

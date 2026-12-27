@@ -27,7 +27,7 @@ use kr_ui::{
     ActiveTheme as _, Icon, IconRole, IconSurface, IconView, MenuRow, MenuSectionHeader,
     MenuSeparator,
     layout_rounding::round_layout,
-    tokens::menus::{APP_MENU, CONTEXT_MENU, MenuDensity},
+    tokens::menus::{CONTEXT_MENU, MenuDensity},
 };
 
 use crate::{ShellSession, chrome::backdrop::core_color_to_rgba};
@@ -400,7 +400,7 @@ pub(crate) fn render_flyout_items(
                 };
                 let hover = theme.palette.button_hover;
                 let pressed = theme.palette.button_pressed;
-                let radius = theme.resolve_radius(APP_MENU.row_radius);
+                let radius = theme.resolve_radius(theme.sizes.app_menu.row_radius);
                 let host_cmd = cell.host_item.map(|item| (item.command_id, item.keep_open));
                 let nav_cmd = cell.navigation;
                 let on_action = Rc::clone(on_action);

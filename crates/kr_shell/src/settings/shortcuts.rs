@@ -19,6 +19,7 @@ use kr_ui::{
     ActiveTheme as _, SettingsCard, SettingsSectionView, TextInput, tokens::settings::SETTINGS,
 };
 
+use super::control_style::{SettingsControlFrame as _, SettingsControlStates as _};
 use super::{appearance_options::toggle_row, general::AppearanceEditHandler, style::SettingsStyle};
 
 pub(crate) type ShortcutRecordHandler = Rc<dyn Fn(u32, &mut Window, &mut App)>;
@@ -207,7 +208,6 @@ fn key_name_to_vk(key: &str) -> Option<u32> {
 #[derive(Clone, Copy)]
 struct ButtonStyle {
     settings: SettingsStyle,
-    hover_bg: gpui::Rgba,
     font_size: gpui::Pixels,
 }
 
@@ -220,18 +220,11 @@ fn action_button(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let style = btn.settings;
-    let hover_bg = btn.hover_bg;
     div()
         .id(id)
         .role(Role::Button)
         .aria_label(aria)
-        .min_h(SETTINGS.button_min_height)
-        .px(SETTINGS.button_padding_inline)
-        .py(SETTINGS.button_padding_block)
-        .rounded(style.card_radius)
-        .border(SETTINGS.border_width)
-        .border_color(style.border)
-        .bg(style.surface)
+        .settings_button(&style)
         .flex()
         .items_center()
         .text_size(btn.font_size)
@@ -239,8 +232,7 @@ fn action_button(
         .when(!enabled, |el| el.opacity(0.45))
         .when(enabled, |el| {
             el.cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .active(|s| s.opacity(0.86))
+                .settings_button_states(&style, 0.86)
                 .on_click(move |_: &ClickEvent, window, cx| {
                     on_click(window, cx);
                 })
@@ -261,8 +253,8 @@ pub(crate) fn render_shortcuts(
 ) -> Vec<AnyElement> {
     let theme = cx.theme();
     let hover_bg = theme.palette.button_hover;
-    let desc_size = theme.scale_font(SETTINGS.description_size);
-    let body_size = theme.scale_font(SETTINGS.body_size);
+    let desc_size = theme.settings_font(SETTINGS.description_size);
+    let body_size = theme.settings_font(SETTINGS.body_size);
     let mut sections: Vec<AnyElement> = Vec::new();
     let symbols = panel.appearance.flags.has(AppearanceFlag::ShortcutSymbols);
 
@@ -289,7 +281,6 @@ pub(crate) fn render_shortcuts(
     let reset_all_enabled = can_edit && !commands.is_empty();
     let btn_style = ButtonStyle {
         settings: style,
-        hover_bg,
         font_size: desc_size,
     };
     let on_reset_all = Rc::clone(&cb.on_reset_all);
@@ -305,12 +296,7 @@ pub(crate) fn render_shortcuts(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .min_h(SETTINGS.button_min_height)
-                    .px(px(8.0))
-                    .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
-                    .border(SETTINGS.border_width)
-                    .border_color(style.border)
-                    .bg(style.surface)
+                    .settings_field(&style)
                     .flex()
                     .items_center()
                     .child(cb.search_input.clone()),
@@ -354,7 +340,7 @@ pub(crate) fn render_shortcuts(
         sections.push(
             div()
                 .w_full()
-                .px(SETTINGS.row_inset)
+                .px(theme.sizes.settings.row_inset)
                 .py(px(8.0))
                 .text_size(desc_size)
                 .text_color(style.secondary)
@@ -403,10 +389,7 @@ pub(crate) fn render_shortcuts(
                         cmd.label, display_binding
                     )))
                     .w_full()
-                    .min_h(SETTINGS.button_min_height)
-                    .px(SETTINGS.button_padding_inline)
-                    .py(SETTINGS.button_padding_block)
-                    .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                    .settings_button_shape(&style)
                     .border(SETTINGS.border_width)
                     .border_color(if recording {
                         style.accent
@@ -417,7 +400,7 @@ pub(crate) fn render_shortcuts(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(SETTINGS.heading_gap)
+                    .gap(theme.sizes.settings.heading_gap)
                     .when(!can_edit, |el| el.opacity(0.45))
                     .when(can_edit, |el| {
                         el.cursor_pointer()
@@ -477,7 +460,7 @@ pub(crate) fn render_shortcuts(
                     .flex()
                     .flex_row()
                     .flex_wrap()
-                    .gap(SETTINGS.heading_gap)
+                    .gap(theme.sizes.settings.heading_gap)
                     .child(action_button(
                         ("shortcut-unassign", id),
                         unassign_label.clone(),
@@ -508,10 +491,10 @@ pub(crate) fn render_shortcuts(
 
                 let mut body = div()
                     .w_full()
-                    .p(SETTINGS.row_inset)
+                    .p(theme.sizes.settings.row_inset)
                     .flex()
                     .flex_col()
-                    .gap(SETTINGS.heading_gap)
+                    .gap(theme.sizes.settings.heading_gap)
                     .child(binding_btn);
                 if !cmd.defaults.is_empty() {
                     let formatted: Vec<String> = cmd

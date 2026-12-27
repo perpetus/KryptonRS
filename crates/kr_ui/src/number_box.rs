@@ -131,6 +131,10 @@ impl RenderOnce for NumberBox {
         let text = self.text_color.unwrap_or(theme.palette.text);
         let secondary = self.secondary_color.unwrap_or(theme.palette.text_muted);
         let hover_bg = theme.palette.button_hover;
+        let paint = theme.field_paint(surface, border);
+        let divider = theme
+            .look_colors()
+            .map_or(border, |colors| colors.chrome.separator);
 
         let enabled = self.enabled;
         let value = self.value;
@@ -150,11 +154,11 @@ impl RenderOnce for NumberBox {
             .aria_label(self.label)
             .flex_none()
             .w(FIELD_WIDTH)
-            .min_h(SETTINGS.button_min_height)
-            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+            .min_h(theme.sizes.settings.button_min_height)
+            .rounded(theme.corner(|corners| corners.field, SETTINGS.card_radius))
             .border(SETTINGS.border_width)
-            .border_color(border)
-            .bg(surface)
+            .border_color(paint.border)
+            .bg(paint.rest)
             .flex()
             .items_center()
             .when(!enabled, |el| el.opacity(0.45))
@@ -178,7 +182,7 @@ impl RenderOnce for NumberBox {
                     .flex_1()
                     .min_w_0()
                     .px(px(8.0))
-                    .text_size(theme.scale_font(SETTINGS.body_size))
+                    .text_size(theme.settings_font(SETTINGS.body_size))
                     .text_color(text)
                     .child(self.input),
             )
@@ -186,9 +190,9 @@ impl RenderOnce for NumberBox {
                 div()
                     .flex_none()
                     .w(STEP_BTN_WIDTH)
-                    .h(SETTINGS.button_min_height)
+                    .h(theme.sizes.settings.button_min_height)
                     .border_l(SETTINGS.border_width)
-                    .border_color(border)
+                    .border_color(divider)
                     .flex()
                     .flex_col()
                     .child(
@@ -222,7 +226,7 @@ impl RenderOnce for NumberBox {
                             .role(Role::Button)
                             .flex_1()
                             .border_t(SETTINGS.border_width)
-                            .border_color(border)
+                            .border_color(divider)
                             .flex()
                             .items_center()
                             .justify_center()

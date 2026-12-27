@@ -8,6 +8,7 @@ mod browser_icon;
 mod browser_pages;
 mod browser_rows;
 mod containers;
+mod control_style;
 pub(crate) mod dropdown;
 mod general;
 mod interface_switch;
@@ -21,6 +22,8 @@ mod shortcuts;
 mod space_order;
 pub(crate) mod style;
 mod workspaces;
+
+use self::control_style::SettingsControlFrame as _;
 
 use std::{
     cell::Cell,
@@ -1110,12 +1113,7 @@ impl Render for SettingsView {
             .child(
                 div()
                     .w_full()
-                    .min_h(SETTINGS.button_min_height)
-                    .px(px(8.0))
-                    .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
-                    .border(SETTINGS.border_width)
-                    .border_color(style.border)
-                    .bg(style.surface)
+                    .settings_field(&style)
                     .flex()
                     .items_center()
                     .child(self.search_input.clone()),
@@ -1127,7 +1125,7 @@ impl Render for SettingsView {
                         .w_full()
                         .px(px(10.0))
                         .py(px(8.0))
-                        .text_size(theme.scale_font(SETTINGS.description_size))
+                        .text_size(theme.settings_font(SETTINGS.description_size))
                         .text_color(style.secondary)
                         .child(kr_i18n::t!("settings-no-results"))
                         .into_any_element()
@@ -1159,13 +1157,13 @@ impl Render for SettingsView {
                                 .flex_col()
                                 .child(
                                     div()
-                                        .text_size(theme.scale_font(SETTINGS.body_size))
+                                        .text_size(theme.settings_font(SETTINGS.body_size))
                                         .text_color(style.foreground)
                                         .child(SharedString::from(hit.title)),
                                 )
                                 .child(
                                     div()
-                                        .text_size(theme.scale_font(SETTINGS.description_size))
+                                        .text_size(theme.settings_font(SETTINGS.description_size))
                                         .text_color(style.secondary)
                                         .child(SharedString::from(hit.section_title)),
                                 )
@@ -1175,10 +1173,10 @@ impl Render for SettingsView {
                 el.child(
                     div()
                         .absolute()
-                        .bottom(SETTINGS.button_min_height + px(4.0))
+                        .bottom(theme.sizes.settings.button_min_height + px(4.0))
                         .left_0()
                         .right_0()
-                        .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                        .rounded(cx.theme().resolve_radius(theme.sizes.settings.card_radius))
                         .border(SETTINGS.border_width)
                         .border_color(style.border)
                         .bg(style.surface)
@@ -1237,7 +1235,7 @@ impl Render for SettingsView {
             .mx_auto()
             .flex()
             .flex_col()
-            .gap(SETTINGS.section_gap)
+            .gap(theme.sizes.settings.section_gap)
             .child(
                 div()
                     .flex()
@@ -1245,14 +1243,14 @@ impl Render for SettingsView {
                     .gap(SETTINGS.label_gap)
                     .child(
                         div()
-                            .text_size(theme.scale_font(SETTINGS.page_title_size))
+                            .text_size(theme.settings_font(SETTINGS.page_title_size))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(style.foreground)
                             .child(title_text),
                     )
                     .child(
                         div()
-                            .text_size(theme.scale_font(SETTINGS.description_size))
+                            .text_size(theme.settings_font(SETTINGS.description_size))
                             .text_color(style.secondary)
                             .child(desc_text),
                     ),
@@ -1263,7 +1261,7 @@ impl Render for SettingsView {
             .when(empty_visible, |el| {
                 el.child(
                     div()
-                        .text_size(theme.scale_font(SETTINGS.description_size))
+                        .text_size(theme.settings_font(SETTINGS.description_size))
                         .text_color(style.secondary)
                         .child(kr_i18n::t!("settings-empty")),
                 )

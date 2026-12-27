@@ -3,7 +3,7 @@
 use gpui::prelude::*;
 use gpui::{App, FocusHandle, IntoElement, Pixels, RenderOnce, Window, div};
 
-use crate::{ActiveTheme as _, tokens::native_controls::focus};
+use crate::{ActiveTheme as _, color::wash, tokens::native_controls::focus};
 
 /// Whether `handle` has focus that the keyboard moved there.
 #[must_use]
@@ -42,6 +42,21 @@ impl FocusRing {
 impl RenderOnce for FocusRing {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        if let Some(style) = theme.look.style().filter(|_| !theme.system.high_contrast) {
+            let focus = style.focus;
+            // A control in a parent that clips keeps the ring inside.
+            let reach = if self.inline == Pixels::ZERO {
+                Pixels::ZERO
+            } else {
+                focus.offset + focus.width
+            };
+            return div()
+                .absolute()
+                .inset(-reach)
+                .rounded(self.radius + reach)
+                .border(focus.width)
+                .border_color(wash(theme.accent, focus.opacity));
+        }
         let (outer, inner) = if theme.system.high_contrast {
             (theme.palette.text, theme.palette.overlay)
         } else {

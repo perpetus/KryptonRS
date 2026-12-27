@@ -34,6 +34,31 @@ pub fn with_opacity(color: Rgba, opacity: f32) -> Rgba {
     Rgba { a: alpha, ..color }
 }
 
+/// Returns `color` with `fraction` of its own opacity, as a fill of the text
+/// colour is given.
+#[must_use]
+pub const fn wash(color: Rgba, fraction: f32) -> Rgba {
+    Rgba {
+        a: color.a * fraction,
+        ..color
+    }
+}
+
+/// Above this luminance white no longer reads on an accent. Desktops draw
+/// white on every accent they offer, the lightest of which is just below it.
+const DARK_INK_LUMINANCE: f64 = 0.45;
+
+/// Text and icons over a fill of `accent`: white, as desktops draw them, or
+/// black on an accent that is too light for it.
+#[must_use]
+pub fn accent_ink(accent: Rgba) -> Rgba {
+    if relative_luminance(accent) > DARK_INK_LUMINANCE {
+        argb(0xE600_0000)
+    } else {
+        rgb(0xFF_FFFF)
+    }
+}
+
 /// Returns `color` with full opacity (`a = 1.0`).
 #[must_use]
 pub const fn opaque(color: Rgba) -> Rgba {

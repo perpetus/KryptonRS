@@ -57,11 +57,11 @@ impl RenderOnce for SettingsSectionView {
             .w_full()
             .flex()
             .flex_col()
-            .gap(SETTINGS.heading_gap)
+            .gap(theme.sizes.settings.heading_gap)
             .child(
                 div()
-                    .pl(SETTINGS.row_inset)
-                    .text_size(theme.scale_font(SETTINGS.heading_size))
+                    .pl(theme.sizes.settings.row_inset)
+                    .text_size(theme.settings_font(theme.sizes.settings.heading_size))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.text_color)
                     .child(self.heading),
@@ -109,7 +109,10 @@ impl RenderOnce for SettingsCard {
         let border = self.border;
         let mut container = div()
             .w_full()
-            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+            .rounded(
+                cx.theme()
+                    .resolve_radius(cx.theme().sizes.settings.card_radius),
+            )
             .border(SETTINGS.border_width)
             .border_color(border)
             .bg(self.surface)
@@ -217,9 +220,9 @@ impl RenderOnce for SettingsRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let left_pad = if self.indented {
-            SETTINGS.row_inset * 2.0
+            theme.sizes.settings.row_inset * 2.0
         } else {
-            SETTINGS.row_inset
+            theme.sizes.settings.row_inset
         };
         let label_block = div()
             .flex_1()
@@ -231,14 +234,14 @@ impl RenderOnce for SettingsRow {
             .gap(SETTINGS.label_gap)
             .child(
                 div()
-                    .text_size(theme.scale_font(SETTINGS.body_size))
+                    .text_size(theme.settings_font(SETTINGS.body_size))
                     .text_color(self.text_color)
                     .child(self.label),
             )
             .when_some(self.description, |el, desc| {
                 el.child(
                     div()
-                        .text_size(theme.scale_font(SETTINGS.description_size))
+                        .text_size(theme.settings_font(SETTINGS.description_size))
                         .text_color(self.secondary_color)
                         .child(desc),
                 )
@@ -246,7 +249,7 @@ impl RenderOnce for SettingsRow {
             .when_some(self.extra_description, |el, desc| {
                 el.child(
                     div()
-                        .text_size(theme.scale_font(SETTINGS.description_size))
+                        .text_size(theme.settings_font(SETTINGS.description_size))
                         .text_color(self.secondary_color)
                         .child(desc),
                 )
@@ -254,7 +257,7 @@ impl RenderOnce for SettingsRow {
             .when_some(self.state, |el, state| {
                 el.child(
                     div()
-                        .text_size(theme.scale_font(SETTINGS.description_size))
+                        .text_size(theme.settings_font(SETTINGS.description_size))
                         .text_color(self.secondary_color)
                         .child(state),
                 )
@@ -262,10 +265,10 @@ impl RenderOnce for SettingsRow {
 
         div()
             .w_full()
-            .min_h(SETTINGS.row_min_height)
+            .min_h(theme.sizes.settings.row_min_height)
             .pl(left_pad)
-            .pr(SETTINGS.row_inset)
-            .py(SETTINGS.row_padding)
+            .pr(theme.sizes.settings.row_inset)
+            .py(theme.sizes.settings.row_padding)
             .flex()
             .when(self.stacked, |el| {
                 el.flex_col().items_start().gap(SETTINGS.row_gap)
@@ -354,8 +357,8 @@ impl RenderOnce for SettingsExpander {
         let expanded = self.expanded;
         let animate = cx.theme().animations_enabled(cx);
         let duration = cx.theme().duration(167.0);
-        let body_font = cx.theme().scale_font(SETTINGS.body_size);
-        let desc_font = cx.theme().scale_font(SETTINGS.description_size);
+        let body_font = cx.theme().settings_font(SETTINGS.body_size);
+        let desc_font = cx.theme().settings_font(SETTINGS.description_size);
         let on_toggle = self.on_toggle;
         let border = self.border;
         let id = self.id;
@@ -371,7 +374,10 @@ impl RenderOnce for SettingsExpander {
 
         let mut container = div()
             .w_full()
-            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+            .rounded(
+                cx.theme()
+                    .resolve_radius(cx.theme().sizes.settings.card_radius),
+            )
             .border(SETTINGS.border_width)
             .border_color(border)
             .bg(self.surface)
@@ -383,9 +389,9 @@ impl RenderOnce for SettingsExpander {
                     .role(Role::Button)
                     .aria_label(self.label.clone())
                     .w_full()
-                    .min_h(SETTINGS.row_min_height)
-                    .px(SETTINGS.row_inset)
-                    .py(SETTINGS.row_padding)
+                    .min_h(cx.theme().sizes.settings.row_min_height)
+                    .px(cx.theme().sizes.settings.row_inset)
+                    .py(cx.theme().sizes.settings.row_padding)
                     .flex()
                     .items_center()
                     .justify_between()

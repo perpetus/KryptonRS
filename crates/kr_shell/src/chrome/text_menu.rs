@@ -8,7 +8,6 @@ use kr_ui::{
     ActiveTheme as _,
     layout_rounding::round_layout,
     text_menu::{EditMenuConfig, configure},
-    tokens::menus::MENU,
 };
 
 use crate::{
@@ -35,8 +34,13 @@ pub(crate) fn install(owner: &Window, session: WeakEntity<ShellSession>, cx: &mu
                 }
                 let spec = PopupBackdropSpec {
                     material,
-                    corner_radius_dip: f32::from(cx.theme().resolve_radius(MENU.radius)),
-                    border_thickness_dip: f32::from(round_layout(MENU.border_width, window)),
+                    corner_radius_dip: f32::from(
+                        cx.theme().resolve_radius(cx.theme().sizes.menu.radius),
+                    ),
+                    border_thickness_dip: f32::from(round_layout(
+                        cx.theme().sizes.menu.border_width,
+                        window,
+                    )),
                     content_rect: physical_bounds(bounds, window.scale_factor()),
                 };
                 let handle = attach_popup_backdrop(window, spec, cx)?;

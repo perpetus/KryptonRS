@@ -16,10 +16,7 @@ use kr_core::{
 };
 use kr_ui::{
     ActiveTheme as _, Icon, IconView, TextInput, TextInputVariant,
-    tokens::{
-        menus::{APP_MENU, MENU},
-        settings::BROWSER_TOOLS,
-    },
+    tokens::{menus::APP_MENU, settings::BROWSER_TOOLS},
 };
 
 use crate::{Browser, ShellSession};
@@ -313,6 +310,7 @@ impl Render for TaskManagerView {
         let can_end = self.can_end;
         let (sort_col, sort_asc) = self.sort;
         let list_view = cx.entity();
+        let row_inline = cx.theme().sizes.app_menu.row_padding_inline;
 
         div()
             .id("task-manager-root")
@@ -346,9 +344,9 @@ impl Render for TaskManagerView {
                             .role(gpui::Role::ComboBox)
                             .aria_label(kr_i18n::t!("browser-tools-task-category"))
                             .px(BROWSER_TOOLS.gap)
-                            .py(APP_MENU.row_padding_block)
-                            .rounded(cx.theme().resolve_radius(MENU.radius))
-                            .border(MENU.border_width)
+                            .py(theme.sizes.app_menu.row_padding_block)
+                            .rounded(cx.theme().resolve_radius(theme.sizes.menu.radius))
+                            .border(theme.sizes.menu.border_width)
                             .border_color(border)
                             .bg(pill)
                             .hover(move |s| s.bg(pill_hover))
@@ -369,9 +367,9 @@ impl Render for TaskManagerView {
                                 .top_full()
                                 .right_0()
                                 .mt(px(4.0))
-                                .p(MENU.padding)
-                                .rounded(cx.theme().resolve_radius(MENU.radius))
-                                .border(MENU.border_width)
+                                .p(theme.sizes.menu.padding)
+                                .rounded(cx.theme().resolve_radius(theme.sizes.menu.radius))
+                                .border(theme.sizes.menu.border_width)
                                 .border_color(border)
                                 .bg(surface)
                                 .flex()
@@ -383,9 +381,11 @@ impl Render for TaskManagerView {
                                             .id(("task-filter-option", idx))
                                             .role(gpui::Role::ListBoxOption)
                                             .aria_selected(active)
-                                            .px(APP_MENU.row_padding_inline)
-                                            .py(APP_MENU.row_padding_block)
-                                            .rounded(cx.theme().resolve_radius(MENU.radius))
+                                            .px(theme.sizes.app_menu.row_padding_inline)
+                                            .py(theme.sizes.app_menu.row_padding_block)
+                                            .rounded(
+                                                cx.theme().resolve_radius(theme.sizes.menu.radius),
+                                            )
                                             .when(active, |row| row.bg(selected_bg))
                                             .hover(move |s| s.bg(pill_hover))
                                             .cursor_pointer()
@@ -402,7 +402,7 @@ impl Render for TaskManagerView {
             .child(
                 div()
                     .w_full()
-                    .px(APP_MENU.row_padding_inline)
+                    .px(theme.sizes.app_menu.row_padding_inline)
                     .flex()
                     .items_center()
                     .gap(BROWSER_TOOLS.gap)
@@ -416,8 +416,8 @@ impl Render for TaskManagerView {
                             .role(gpui::Role::Button)
                             .aria_label(column_text(column))
                             .px(px(6.0))
-                            .py(APP_MENU.row_padding_block)
-                            .rounded(cx.theme().resolve_radius(MENU.radius))
+                            .py(theme.sizes.app_menu.row_padding_block)
+                            .rounded(cx.theme().resolve_radius(theme.sizes.menu.radius))
                             .hover(move |s| s.bg(pill_hover))
                             .cursor_pointer()
                             .text_size(size_small)
@@ -448,8 +448,8 @@ impl Render for TaskManagerView {
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
-                    .rounded(cx.theme().resolve_radius(MENU.radius))
-                    .border(MENU.border_width)
+                    .rounded(cx.theme().resolve_radius(theme.sizes.menu.radius))
+                    .border(theme.sizes.menu.border_width)
                     .border_color(border)
                     .overflow_hidden()
                     .map(|container| {
@@ -515,7 +515,7 @@ impl Render for TaskManagerView {
                                                     ))
                                                     .w_full()
                                                     .h(BROWSER_TOOLS.row_height)
-                                                    .px(APP_MENU.row_padding_inline)
+                                                    .px(row_inline)
                                                     .flex()
                                                     .items_center()
                                                     .gap(BROWSER_TOOLS.gap)
@@ -598,9 +598,9 @@ impl Render for TaskManagerView {
                     div()
                         .w_full()
                         .px(BROWSER_TOOLS.gap)
-                        .py(APP_MENU.row_padding_block)
-                        .rounded(cx.theme().resolve_radius(MENU.radius))
-                        .border(MENU.border_width)
+                        .py(theme.sizes.app_menu.row_padding_block)
+                        .rounded(cx.theme().resolve_radius(theme.sizes.menu.radius))
+                        .border(theme.sizes.menu.border_width)
                         .border_color(border)
                         .bg(surface)
                         .text_size(size_small)
@@ -626,9 +626,9 @@ impl Render for TaskManagerView {
                             .role(gpui::Role::Button)
                             .aria_label(end_label.clone())
                             .px(BROWSER_TOOLS.gap)
-                            .py(APP_MENU.row_padding_block)
-                            .rounded(cx.theme().resolve_radius(MENU.radius))
-                            .border(MENU.border_width)
+                            .py(theme.sizes.app_menu.row_padding_block)
+                            .rounded(cx.theme().resolve_radius(theme.sizes.menu.radius))
+                            .border(theme.sizes.menu.border_width)
                             .border_color(border)
                             .bg(pill)
                             .when(can_end, |btn| {

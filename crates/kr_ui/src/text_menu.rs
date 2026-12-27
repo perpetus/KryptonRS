@@ -16,7 +16,7 @@ use crate::{
     combo_box::popup::{DropdownMaterial, DropdownMaterialFactory},
     layout_rounding::round_layout,
     popup_card::{DropdownFrame, open_pointer_dropdown, render_dropdown},
-    tokens::menus::{APP_MENU, MENU_LINE_HEIGHT},
+    tokens::menus::MENU_LINE_HEIGHT,
 };
 
 /// Registers and unregisters the popup with the owner application's input routing.
@@ -152,7 +152,7 @@ pub(crate) fn open(
 
 fn frame_for(menu: &TextInputContextMenu, window: &Window, cx: &App) -> DropdownFrame {
     let theme = cx.theme();
-    let metrics = theme.customization.menu_density.metrics();
+    let metrics = theme.menu_metrics();
     let font_size = theme.scale_font(metrics.font_size);
     let face = Font {
         family: theme.typography.family.clone(),
@@ -181,7 +181,7 @@ fn frame_for(menu: &TextInputContextMenu, window: &Window, cx: &App) -> Dropdown
         if let Some((label, _, shortcut)) = label(item) {
             let mut extent = width(label);
             if let Some(shortcut) = shortcut {
-                extent += APP_MENU.icon_gap + width(shortcut.into());
+                extent += theme.sizes.app_menu.icon_gap + width(shortcut.into());
             }
             natural_width = natural_width.max(extent);
             natural_height += row;

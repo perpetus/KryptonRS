@@ -10,6 +10,7 @@ pub mod chrome;
 pub mod inbox;
 pub mod library;
 pub mod library_panel;
+pub mod looks;
 pub mod menus;
 pub mod motion;
 pub mod multi_page;

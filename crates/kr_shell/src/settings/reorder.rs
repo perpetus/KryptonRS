@@ -2,10 +2,7 @@
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Div, ElementId, Stateful, div, px};
-use kr_ui::{
-    Icon, IconRole, IconView,
-    tokens::{settings::SETTINGS, workspace::CONTAINERS},
-};
+use kr_ui::{Icon, IconRole, IconView, tokens::workspace::CONTAINERS};
 
 use super::style::SettingsStyle;
 
@@ -46,8 +43,8 @@ pub(crate) fn drop_line(
     (index == to && from != to).then(|| {
         div()
             .absolute()
-            .left(SETTINGS.row_inset)
-            .right(SETTINGS.row_inset)
+            .left(style.row_inset)
+            .right(style.row_inset)
             .h(px(2.0))
             .bg(style.accent)
             .map(|line| {

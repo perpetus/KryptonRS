@@ -185,7 +185,7 @@ impl RenderOnce for RadioCard {
             .when_some(self.height, Styled::h)
             .when_some(self.max_width, Styled::max_w)
             .when_some(self.padding, Styled::p)
-            .rounded(cx.theme().resolve_radius(self.radius))
+            .rounded(theme.corner(|corners| corners.card, self.radius))
             .border(self.border_width)
             .border_color(border)
             .bg(surface)
@@ -220,7 +220,7 @@ impl RenderOnce for RadioCard {
                     .when_else(grows, Styled::text_center, |label| {
                         label.overflow_hidden().text_ellipsis()
                     })
-                    .text_size(theme.scale_font(SETTINGS.body_size))
+                    .text_size(theme.settings_font(SETTINGS.body_size))
                     .font_weight(if self.selected {
                         FontWeight::SEMIBOLD
                     } else {
@@ -325,6 +325,8 @@ impl RenderOnce for SegmentedChoice {
         let text = self.text_color.unwrap_or(theme.palette.text);
         let secondary = self.secondary_color.unwrap_or(theme.palette.text_muted);
         let hover_bg = theme.palette.button_hover;
+        let look = theme.look.style().zip(theme.look_colors());
+        let (_, active_outline) = theme.row_selection();
 
         let enabled = self.enabled;
         let selected = self.selected;
@@ -339,14 +341,20 @@ impl RenderOnce for SegmentedChoice {
             .flex_none()
             .flex()
             .items_center()
-            .rounded(
-                cx.theme()
-                    .resolve_radius(APPEARANCE_CONTROLS.segmented_radius),
-            )
-            .border(SETTINGS.border_width)
-            .border_color(border)
-            .bg(surface)
-            .overflow_hidden()
+            .map(|el| match look {
+                Some((style, colors)) => el
+                    .h(style.segments.height)
+                    .p(style.segments.inset)
+                    .gap(style.segments.gap)
+                    .rounded(theme.resolve_radius(style.segments.radius))
+                    .bg(colors.groove),
+                None => el
+                    .rounded(theme.resolve_radius(APPEARANCE_CONTROLS.segmented_radius))
+                    .border(SETTINGS.border_width)
+                    .border_color(border)
+                    .bg(surface)
+                    .overflow_hidden(),
+            })
             .when(!enabled, |el| el.opacity(0.45))
             .when(enabled && count > 0, |el| {
                 el.on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -369,19 +377,33 @@ impl RenderOnce for SegmentedChoice {
                     .id(SharedString::from(format!("{id_prefix}-seg-{idx}")))
                     .role(Role::RadioButton)
                     .aria_label(label.clone())
-                    .p(APPEARANCE_CONTROLS.segment_padding)
-                    .rounded(
-                        cx.theme()
-                            .resolve_radius(APPEARANCE_CONTROLS.segmented_radius),
-                    )
-                    .bg(if active { active_fill } else { surface })
-                    .text_size(theme.scale_font(SETTINGS.body_size))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
+                    .text_size(theme.settings_font(SETTINGS.body_size))
+                    .map(|el| match look {
+                        Some((style, colors)) => el
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .px(style.segments.padding)
+                            .rounded(theme.resolve_radius(style.segments.item_radius))
+                            .text_color(text)
+                            .when(active, |el| match active_outline {
+                                Some(outline) => el
+                                    .bg(theme.row_selection().0)
+                                    .border_1()
+                                    .border_color(outline),
+                                None => el.bg(colors.segment).shadow_sm(),
+                            }),
+                        None => el
+                            .p(APPEARANCE_CONTROLS.segment_padding)
+                            .rounded(theme.resolve_radius(APPEARANCE_CONTROLS.segmented_radius))
+                            .bg(if active { active_fill } else { surface })
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if active { text } else { secondary }),
                     })
-                    .text_color(if active { text } else { secondary })
                     .when(enabled, |el| {
                         el.cursor_pointer()
                             .when(!active, |el| el.hover(move |s| s.bg(hover_bg)))

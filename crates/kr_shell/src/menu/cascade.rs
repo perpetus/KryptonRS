@@ -15,7 +15,7 @@ use gpui::{
     size,
 };
 use kr_core::model::menu::MenuKind;
-use kr_ui::tokens::menus::SUBMENU_SHOW_DELAY_MS;
+use kr_ui::{ActiveTheme as _, tokens::menus::SUBMENU_SHOW_DELAY_MS};
 
 use crate::chrome::hidden_popups;
 use crate::{Browser, ShellHost, ShellSession};
@@ -638,6 +638,7 @@ impl MenuCascade {
                     parent_card,
                     row_bounds,
                     rtl,
+                    &cx.theme().sizes,
                 );
                 parent_view.set_open_submenu_row(Some(row_idx), false, cx);
                 Some((geometry, options))

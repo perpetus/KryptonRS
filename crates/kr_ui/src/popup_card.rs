@@ -2,7 +2,7 @@
 
 use crate::{
     ActiveTheme as _, PopupShadowCache, PopupShadowDepth, PopupShadowInsets, PopupShadowSpec,
-    layout_rounding::round_layout_at, tokens::menus::MENU,
+    layout_rounding::round_layout_at,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -41,8 +41,8 @@ impl DropdownFrame {
                 scale_factor: scale,
             }
         };
-        let border = round_layout_at(MENU.border_width, scale);
-        let chrome = 2.0 * (MENU.padding + border);
+        let border = round_layout_at(theme.sizes.menu.border_width, scale);
+        let chrome = 2.0 * (theme.sizes.menu.padding + border);
         Self {
             card: size(content.width + chrome, content.height + chrome),
             border,
@@ -168,7 +168,7 @@ pub fn render_dropdown(
     let shadow = if frame.show_shadows {
         let spec = PopupShadowSpec {
             depth: SHADOW_DEPTH,
-            corner_radius_dip: f32::from(cx.theme().resolve_radius(MENU.radius)),
+            corner_radius_dip: f32::from(cx.theme().resolve_radius(cx.theme().sizes.menu.radius)),
             appearance: cx.theme().appearance,
             scale_factor: window.scale_factor(),
         };
@@ -188,12 +188,12 @@ pub fn render_dropdown(
         .w(frame.card.width)
         .h(frame.card.height)
         .overflow_hidden()
-        .rounded(theme.resolve_radius(MENU.radius))
+        .rounded(theme.resolve_radius(theme.sizes.menu.radius))
         .text_color(theme.palette.text)
         .bg(card_fill(backdrop, cx))
         .border(frame.border)
         .border_color(theme.menu.border)
-        .p(MENU.padding)
+        .p(theme.sizes.menu.padding)
         .child(content);
     let insets = frame.insets;
     div()

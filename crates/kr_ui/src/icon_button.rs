@@ -8,7 +8,6 @@ use gpui::{
 };
 
 use crate::icon::{Icon, IconArtwork, IconSurface, IconView};
-use crate::tokens::chrome::Spacing;
 use crate::{ActiveTheme as _, FocusStop, IconPack};
 
 /// What a click on the button runs.
@@ -21,8 +20,8 @@ pub struct IconButton {
     id: ElementId,
     icon: Icon,
     label: SharedString,
-    size: Pixels,
-    icon_size: Pixels,
+    size: Option<Pixels>,
+    icon_size: Option<Pixels>,
     color: Option<Rgba>,
     artwork: IconArtwork,
     pack_override: Option<IconPack>,
@@ -48,8 +47,8 @@ impl IconButton {
             id: id.into(),
             icon: icon.into(),
             label: label.into(),
-            size: Spacing::KRYPTON.button_size,
-            icon_size: Spacing::KRYPTON.icon_size,
+            size: None,
+            icon_size: None,
             color: None,
             artwork: IconArtwork::SelectedPack,
             pack_override: None,
@@ -63,17 +62,17 @@ impl IconButton {
         }
     }
 
-    /// Sets the square hit-target size in DIPs (defaults to `SPACING.button_size`).
+    /// Sets the square hit-target size in DIPs (defaults to the theme's button size).
     #[must_use]
     pub fn size(mut self, size: Pixels) -> Self {
-        self.size = size;
+        self.size = Some(size);
         self
     }
 
-    /// Sets the inner vector icon size in DIPs (defaults to `SPACING.icon_size`).
+    /// Sets the inner vector icon size in DIPs (defaults to the theme's icon size).
     #[must_use]
     pub fn icon_size(mut self, size: Pixels) -> Self {
-        self.icon_size = size;
+        self.icon_size = Some(size);
         self
     }
 
@@ -165,7 +164,7 @@ impl RenderOnce for IconButton {
         };
 
         let mut icon = IconView::new(self.icon)
-            .size(self.icon_size)
+            .size(self.icon_size.unwrap_or(theme.spacing.icon_size))
             .color(ink)
             .artwork(self.artwork)
             .surface(self.surface)
@@ -181,7 +180,7 @@ impl RenderOnce for IconButton {
             .id(self.id)
             .role(Role::Button)
             .aria_label(self.label)
-            .size(self.size)
+            .size(self.size.unwrap_or(theme.spacing.button_size))
             .flex()
             .flex_none()
             .items_center()

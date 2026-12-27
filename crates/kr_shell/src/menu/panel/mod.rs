@@ -234,8 +234,8 @@ pub(super) fn render_separator(theme: &Theme, hairline: Pixels) -> AnyElement {
     div()
         .flex_none()
         .h(hairline)
-        .my(APP_MENU.separator_margin_block)
-        .mx(APP_MENU.separator_margin_inline)
+        .my(theme.sizes.app_menu.separator_margin_block)
+        .mx(theme.sizes.app_menu.separator_margin_inline)
         .bg(theme.menu.border)
         .into_any_element()
 }
@@ -338,12 +338,12 @@ fn render_site_header(item: &MenuItem, on_action: &ActionCallback, theme: &Theme
     let close_label = t!("browser-tools-close-site-information");
     let hover = theme.palette.button_hover;
     let pressed = theme.palette.button_pressed;
-    let radius = theme.resolve_radius(APP_MENU.row_radius);
+    let radius = theme.resolve_radius(theme.sizes.app_menu.row_radius);
     let on_close = Rc::clone(on_action);
 
     div()
         .w_full()
-        .px(APP_MENU.row_padding_inline)
+        .px(theme.sizes.app_menu.row_padding_inline)
         .flex()
         .flex_row()
         .items_center()
@@ -398,7 +398,7 @@ fn render_back_button(ctx: &mut PanelContext<'_>) -> AnyElement {
     };
     let (_, focused) = ctx.register_focus_target(true, MenuRowAction::NavigateBack);
     let theme = ctx.theme;
-    let radius = theme.resolve_radius(APP_MENU.row_radius);
+    let radius = theme.resolve_radius(theme.sizes.app_menu.row_radius);
     let hover = theme.palette.button_hover;
     let pressed = theme.palette.button_pressed;
     let border_color = focus_ring_color(theme, focused, false);
@@ -409,18 +409,20 @@ fn render_back_button(ctx: &mut PanelContext<'_>) -> AnyElement {
         .role(gpui::Role::Button)
         .aria_label(label.clone())
         .w_full()
-        .when(ctx.flags.app, |el| el.min_h(APP_MENU.app_row_min_height))
-        .px(APP_MENU.row_padding_inline)
-        .py(APP_MENU.row_padding_block)
-        .mx(APP_MENU.row_margin_inline)
-        .my(APP_MENU.row_margin_block)
+        .when(ctx.flags.app, |el| {
+            el.min_h(theme.sizes.app_menu.app_row_min_height)
+        })
+        .px(theme.sizes.app_menu.row_padding_inline)
+        .py(theme.sizes.app_menu.row_padding_block)
+        .mx(theme.sizes.app_menu.row_margin_inline)
+        .my(theme.sizes.app_menu.row_margin_block)
         .rounded(radius)
         .border_1()
         .border_color(border_color)
         .flex()
         .flex_row()
         .items_center()
-        .gap(APP_MENU.icon_gap)
+        .gap(theme.sizes.app_menu.icon_gap)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .active(move |s| s.bg(pressed))
@@ -450,8 +452,8 @@ fn render_back_button(ctx: &mut PanelContext<'_>) -> AnyElement {
 fn render_submenu_title(title: &str, theme: &Theme) -> AnyElement {
     div()
         .w_full()
-        .px(APP_MENU.row_padding_inline)
-        .py(APP_MENU.row_padding_block)
+        .px(theme.sizes.app_menu.row_padding_inline)
+        .py(theme.sizes.app_menu.row_padding_block)
         .font_family(theme.typography.family.clone())
         .text_size(theme.scale_font(theme.typography.size))
         .text_color(theme.palette.text)
@@ -464,7 +466,7 @@ pub(super) fn render_shortcut_hint(text: SharedString, theme: &Theme) -> AnyElem
     div()
         .flex_shrink_0()
         .font_family(theme.typography.shortcut_family.clone())
-        .text_size(theme.scale_font(APP_MENU.shortcut_size))
+        .text_size(theme.scale_font(theme.sizes.app_menu.shortcut_size))
         .text_color(theme.palette.text_muted)
         .child(text)
         .into_any_element()

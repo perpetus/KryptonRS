@@ -26,10 +26,7 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, Appearance, FocusStop, TextInput, TextInputPolicy, TextInputVariant,
-    tokens::{
-        menus::MENU,
-        workspace::{SPACE_COLORS, SPACE_CREATION},
-    },
+    tokens::workspace::{SPACE_COLORS, SPACE_CREATION},
 };
 
 use crate::{
@@ -733,13 +730,15 @@ impl SidebarSpaceCreation {
         };
         let theme = cx.theme().clone();
         let swatch_count = SPACE_COLORS.len() as f32;
-        let pad = f32::from(MENU.padding) * 2.0 + f32::from(MENU.border_width) * 2.0 + 16.0;
+        let pad = f32::from(theme.sizes.menu.padding) * 2.0
+            + f32::from(theme.sizes.menu.border_width) * 2.0
+            + 16.0;
         let card_w = swatch_count * ACCENT_SWATCH_SIZE
             + (swatch_count - 1.0).max(0.0) * ACCENT_SWATCH_GAP
             + pad;
         let card_h = ACCENT_SWATCH_SIZE + pad;
-        let radius = f32::from(theme.resolve_radius(MENU.radius));
-        let border_w = f32::from(MENU.border_width);
+        let radius = f32::from(theme.resolve_radius(theme.sizes.menu.radius));
+        let border_w = f32::from(theme.sizes.menu.border_width);
         let geometry = FlyoutGeometry::compute(card_w, card_h, radius, border_w, window, cx);
 
         let weak_self = cx.weak_entity();
@@ -1251,7 +1250,7 @@ impl Render for SidebarSpaceCreation {
                     .size(px(14.0))
                     .rounded(px(7.0))
                     .bg(core_color_to_rgba(self.accent))
-                    .border(MENU.border_width)
+                    .border(theme.sizes.menu.border_width)
                     .border_color(theme.menu.border),
             );
         fields = fields.child(animated(
@@ -1424,7 +1423,11 @@ fn render_accent_picker_content(creation: &Entity<SidebarSpaceCreation>, cx: &Ap
                 .size(px(ACCENT_SWATCH_SIZE))
                 .rounded(px(ACCENT_SWATCH_SIZE / 2.0))
                 .bg(rgba)
-                .border(if active { px(2.0) } else { MENU.border_width })
+                .border(if active {
+                    px(2.0)
+                } else {
+                    theme.sizes.menu.border_width
+                })
                 .border_color(if active {
                     selected_border
                 } else {

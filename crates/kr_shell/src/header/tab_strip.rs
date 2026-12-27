@@ -925,7 +925,7 @@ impl Render for HorizontalTabStrip {
             .retain_tabs(|tid| tabs_state.find(tid).is_some());
 
         let strip_h = row_height.max(0.0);
-        let base_tab_h = horizontal_tab_height(strip_h);
+        let base_tab_h = horizontal_tab_height(strip_h, layout.look.metrics());
         let tab_radius = theme.resolve_radius(theme.radii.tab);
         let group_radius = theme.resolve_radius(h.group_radius);
         let total = self.displayed_rows.len();

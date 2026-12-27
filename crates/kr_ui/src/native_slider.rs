@@ -186,11 +186,17 @@ impl RenderOnce for NativeSlider {
         let value = self.value;
         let fraction = range.fraction(value);
         let accent = theme.accent;
+        let look = theme.look.style().zip(theme.look_colors());
         let (track_height, track_radius) = if self.gradient.is_some() {
             (color_picker::TRACK_HEIGHT, color_picker::TRACK_RADIUS)
         } else {
-            (slider::TRACK_HEIGHT, slider::TRACK_HEIGHT / 2.0)
+            let height = look.map_or(slider::TRACK_HEIGHT, |(style, _)| style.slider.track);
+            (height, height / 2.0)
         };
+        let track_fill = look.map_or_else(
+            || slider::TRACK.get(appearance),
+            |(_, colors)| colors.track.rest,
+        );
         let track = div()
             .absolute()
             .left_0()
@@ -204,7 +210,7 @@ impl RenderOnce for NativeSlider {
                     linear_color_stop(from, 0.0),
                     linear_color_stop(to, 1.0),
                 )),
-                None => track.bg(slider::TRACK.get(appearance)).child(
+                None => track.bg(track_fill).child(
                     div()
                         .h_full()
                         .w(relative(fraction))
@@ -229,22 +235,43 @@ impl RenderOnce for NativeSlider {
         let thumb = div()
             .id((self.id.clone(), "thumb"))
             .absolute()
-            .top((slider::HEIGHT - px(outer)) / 2.0)
             .left(relative(fraction))
-            .ml(px(-fraction * slider::THUMB_SIZE - slider::THUMB_OVERHANG))
-            .size(px(outer))
-            .flex()
-            .items_center()
-            .justify_center()
             .rounded_full()
-            .border_1()
-            .border_color(CONTROL_STROKE.get(appearance))
-            .bg(slider::THUMB.get(appearance))
+            .map(|thumb| match look {
+                Some((style, colors)) => {
+                    let (width, height) = (style.slider.thumb_width, style.slider.thumb_height);
+                    // The thumb's centre travels as far as Krypton's does.
+                    let lead = slider::THUMB_SIZE * (fraction - 0.5);
+                    thumb
+                        .top((slider::HEIGHT - height) / 2.0)
+                        .ml(px(-lead) - width / 2.0)
+                        .w(width)
+                        .h(height)
+                        .bg(colors.thumb)
+                        .map(|thumb| {
+                            if colors.button.accent_on_hover {
+                                thumb.border_1().border_color(colors.button.border)
+                            } else {
+                                thumb.shadow_sm()
+                            }
+                        })
+                }
+                None => thumb
+                    .top((slider::HEIGHT - px(outer)) / 2.0)
+                    .ml(px(-fraction * slider::THUMB_SIZE - slider::THUMB_OVERHANG))
+                    .size(px(outer))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(CONTROL_STROKE.get(appearance))
+                    .bg(slider::THUMB.get(appearance))
+                    .child(div().size(dot).rounded_full().bg(dot_fill)),
+            })
             .on_hover(move |over, window, _| {
                 hover.hovered.set(*over);
                 window.refresh();
-            })
-            .child(div().size(dot).rounded_full().bg(dot_fill));
+            });
 
         let measured = Rc::clone(&hold);
         let followed = Rc::clone(&hold);

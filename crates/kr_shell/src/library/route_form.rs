@@ -20,7 +20,7 @@ use kr_ui::{
     tokens::{
         library::LIBRARY,
         library_panel::{LIBRARY_DETAIL, LIBRARY_LIST},
-        menus::{MENU, MenuDensity},
+        menus::MenuDensity,
     },
 };
 
@@ -164,15 +164,16 @@ impl RouteForm {
         let bounds = self.picker_bounds.get();
         let rows = session.read(cx).store().workspaces().spaces().len() + 1;
         let theme = cx.theme();
-        let height = (rows as f32 * f32::from(MenuDensity::Compact.metrics().row_min_height)
-            + f32::from(MENU.padding + MENU.border_width) * 2.0)
+        let height = (rows as f32
+            * f32::from(theme.menu_metrics_at(MenuDensity::Compact).row_min_height)
+            + f32::from(theme.sizes.menu.padding + theme.sizes.menu.border_width) * 2.0)
             .min(PICKER_MAX_HEIGHT);
-        let radius = f32::from(theme.resolve_radius(MENU.radius));
+        let radius = f32::from(theme.resolve_radius(theme.sizes.menu.radius));
         let geometry = FlyoutGeometry::compute(
             f32::from(bounds.size.width),
             height,
             radius,
-            f32::from(MENU.border_width),
+            f32::from(theme.sizes.menu.border_width),
             window,
             cx,
         );
@@ -231,7 +232,7 @@ impl RouteForm {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .p(MENU.padding)
+            .p(cx.theme().sizes.menu.padding)
             .children(spaces.into_iter().map(|(space, name)| {
                 let form = form.clone();
                 MenuRow::new(

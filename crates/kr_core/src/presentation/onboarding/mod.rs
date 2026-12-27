@@ -155,10 +155,9 @@ pub fn present_onboarding<'a>(
             layout: selected_layout(prefs),
             sidebar_right: prefs.flags.has(LayoutFlag::SidebarRight),
             side_available: layout_option_available(prefs, LayoutOption::SidebarRight),
-            ghost: state
-                .ghost
-                .as_ref()
-                .map(|prefs| ghost_layout(&chrome.window, prefs, chrome.native_titlebar)),
+            ghost: state.ghost.as_ref().map(|prefs| {
+                ghost_layout(&chrome.window, prefs, chrome.native_titlebar, layout.look)
+            }),
         },
         color: OnboardingColor {
             theme: workspace,

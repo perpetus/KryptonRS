@@ -29,7 +29,7 @@ pub(super) fn render_section(item: &MenuItem, ctx: &mut PanelContext<'_>) -> Any
             .flex()
             .flex_row()
             .items_center()
-            .gap(APP_MENU.icon_gap)
+            .gap(theme.sizes.app_menu.icon_gap)
             .child(icon)
             .child(title)
     } else {

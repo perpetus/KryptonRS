@@ -5,7 +5,7 @@ use kr_core::{
     core::geometry::Rect, layout::popup_layout::popup_viewport,
     model::appearance::MenuMaterialKind, presentation::theme::present_theme,
 };
-use kr_ui::{ActiveTheme as _, popup_card::DropdownFrame, tokens::menus::MENU};
+use kr_ui::{ActiveTheme as _, popup_card::DropdownFrame};
 
 use crate::{
     ShellSession,
@@ -28,9 +28,10 @@ pub(crate) fn menu_material(session: &ShellSession) -> MenuMaterialKind {
 
 /// The largest content the presenter fits inside the popup viewport
 /// (`PopupViewport` less the presenter's padding and border on each side).
-pub(crate) fn content_limit(client: Rect) -> Size<Pixels> {
+pub(crate) fn content_limit(client: Rect, cx: &App) -> Size<Pixels> {
     let viewport = popup_viewport(client);
-    let chrome = 2.0 * f32::from(MENU.padding + MENU.border_width);
+    let menu = cx.theme().sizes.menu;
+    let chrome = 2.0 * f32::from(menu.padding + menu.border_width);
     size(
         px((viewport.width - chrome).max(0.0)),
         px((viewport.height - chrome).max(0.0)),
@@ -52,7 +53,7 @@ pub(crate) fn attach_dropdown_backdrop(
     }
     let spec = PopupBackdropSpec {
         material,
-        corner_radius_dip: f32::from(cx.theme().resolve_radius(MENU.radius)),
+        corner_radius_dip: f32::from(cx.theme().resolve_radius(cx.theme().sizes.menu.radius)),
         border_thickness_dip: f32::from(frame.border()),
         content_rect: physical_bounds(frame.card_bounds(), window.scale_factor()),
     };

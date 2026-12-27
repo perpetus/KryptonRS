@@ -203,7 +203,11 @@ pub fn present_settings<'a>(
         interface_font: source.settings.interface_font(),
         layout: source.layout,
         selected_layout: selected_layout(source.layout),
-        minimum_sidebar_width: min_sidebar_width(source.layout.flags, native_titlebar),
+        minimum_sidebar_width: min_sidebar_width(
+            source.layout.flags,
+            native_titlebar,
+            source.settings.look().metrics(),
+        ),
     }
 }
 

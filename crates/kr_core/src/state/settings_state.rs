@@ -2,6 +2,7 @@ use crate::core::result::{Error, ErrorCode, Result};
 use crate::model::{
     appearance::{AppearanceFlag, AppearancePrefs},
     glass::GlassMode,
+    look::{InterfaceLook, ResolvedLook},
     settings::SettingsSection,
 };
 
@@ -31,6 +32,8 @@ pub struct AppearanceChange {
 pub struct SettingsState {
     appearance: AppearancePrefs,
     interface_font: Option<String>,
+    look: InterfaceLook,
+    system_look: ResolvedLook,
     pub open: bool,
     pub navigation_collapsed: bool,
     pub section: SettingsSection,
@@ -52,6 +55,34 @@ impl SettingsState {
     #[must_use]
     pub fn interface_font(&self) -> Option<&str> {
         self.interface_font.as_deref()
+    }
+
+    /// The look the profile chose.
+    #[must_use]
+    pub const fn look_choice(&self) -> InterfaceLook {
+        self.look
+    }
+
+    /// The look that [`InterfaceLook::System`] stands for on this desktop.
+    #[must_use]
+    pub const fn system_look(&self) -> ResolvedLook {
+        self.system_look
+    }
+
+    /// The look to draw.
+    #[must_use]
+    pub const fn look(&self) -> ResolvedLook {
+        self.look.resolve(self.system_look)
+    }
+
+    /// Applies the profile's choice and reports whether it changed.
+    pub fn set_look_choice(&mut self, look: InterfaceLook) -> bool {
+        std::mem::replace(&mut self.look, look) != look
+    }
+
+    /// Records the desktop's own look and reports whether it changed.
+    pub fn set_system_look(&mut self, look: ResolvedLook) -> bool {
+        std::mem::replace(&mut self.system_look, look) != look
     }
 
     /// Validates appearance and reports the dependent outputs that changed.

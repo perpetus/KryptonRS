@@ -25,6 +25,7 @@ use kr_ui::{
     ToggleSwitch, tokens::settings::SETTINGS,
 };
 
+use super::control_style::{SettingsControlFrame as _, SettingsControlStates as _};
 use super::{browser_rows, general::SettingsActionHandler, style::SettingsStyle};
 
 pub(crate) type PrivacyExpandHandler = Rc<dyn Fn(PrivacyFeatureId, &mut Window, &mut App)>;
@@ -122,15 +123,15 @@ pub(crate) fn render_feature_card(
         .tab_index(0)
         .focus_visible(move |s| s.bg(hover_bg))
         .w_full()
-        .min_h(SETTINGS.button_min_height)
-        .px(SETTINGS.row_inset)
+        .min_h(cx.theme().sizes.settings.button_min_height)
+        .px(cx.theme().sizes.settings.row_inset)
         .py(px(6.0))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .flex()
         .items_center()
         .justify_between()
-        .text_size(cx.theme().scale_font(SETTINGS.description_size))
+        .text_size(cx.theme().settings_font(SETTINGS.description_size))
         .text_color(style.secondary)
         .on_click(move |_: &ClickEvent, window, cx| {
             on_expand(id, window, cx);
@@ -155,20 +156,20 @@ pub(crate) fn render_feature_card(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(cx.theme().scale_font(SETTINGS.description_size))
+                        .text_size(cx.theme().settings_font(SETTINGS.description_size))
                         .text_color(style.foreground)
                         .child(kr_i18n::text(heading_key)),
                 )
                 .child(
                     div()
-                        .text_size(cx.theme().scale_font(SETTINGS.description_size))
+                        .text_size(cx.theme().settings_font(SETTINGS.description_size))
                         .text_color(style.secondary)
                         .child(SharedString::from(body.to_owned())),
                 )
         };
         let mut details = div()
             .w_full()
-            .px(SETTINGS.row_inset)
+            .px(cx.theme().sizes.settings.row_inset)
             .py(px(10.0))
             .flex()
             .flex_col()
@@ -186,17 +187,10 @@ pub(crate) fn render_feature_card(
                         .aria_label(kr_i18n::t!("privacy-manage"))
                         .tab_index(0)
                         .focus_visible(move |s| s.border_color(style.foreground))
-                        .min_h(SETTINGS.button_min_height)
-                        .px(SETTINGS.button_padding_inline)
-                        .py(SETTINGS.button_padding_block)
-                        .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
-                        .border(SETTINGS.border_width)
-                        .border_color(style.border)
-                        .bg(style.surface)
+                        .settings_button(&style)
                         .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(|s| s.opacity(0.86))
-                        .text_size(cx.theme().scale_font(SETTINGS.description_size))
+                        .settings_button_states(&style, 0.86)
+                        .text_size(cx.theme().settings_font(SETTINGS.description_size))
                         .text_color(style.foreground)
                         .flex()
                         .items_center()
@@ -226,7 +220,6 @@ pub(crate) fn render_privacy(
     let mut sections: Vec<AnyElement> = Vec::new();
     let browser = panel.browser;
     let vm: PrivacyFeatures<'_> = rows_cache.present(privacy);
-    let hover_bg = cx.theme().palette.button_hover;
 
     // 1. Optional privacy features (when published by the host)
     if privacy.visible && !privacy.features().is_empty() {
@@ -239,13 +232,16 @@ pub(crate) fn render_privacy(
             sections.push(
                 div()
                     .w_full()
-                    .px(SETTINGS.row_inset)
+                    .px(cx.theme().sizes.settings.row_inset)
                     .py(px(10.0))
-                    .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                    .rounded(
+                        cx.theme()
+                            .resolve_radius(cx.theme().sizes.settings.card_radius),
+                    )
                     .border(SETTINGS.border_width)
                     .border_color(border)
                     .bg(style.surface)
-                    .text_size(cx.theme().scale_font(SETTINGS.description_size))
+                    .text_size(cx.theme().settings_font(SETTINGS.description_size))
                     .text_color(style.foreground)
                     .child(kr_i18n::t!("privacy-error"))
                     .into_any_element(),
@@ -257,9 +253,12 @@ pub(crate) fn render_privacy(
             sections.push(
                 div()
                     .w_full()
-                    .px(SETTINGS.row_inset)
+                    .px(cx.theme().sizes.settings.row_inset)
                     .py(px(10.0))
-                    .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                    .rounded(
+                        cx.theme()
+                            .resolve_radius(cx.theme().sizes.settings.card_radius),
+                    )
                     .border(SETTINGS.border_width)
                     .border_color(style.border)
                     .bg(style.surface)
@@ -271,7 +270,7 @@ pub(crate) fn render_privacy(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(cx.theme().scale_font(SETTINGS.description_size))
+                            .text_size(cx.theme().settings_font(SETTINGS.description_size))
                             .text_color(style.foreground)
                             .child(kr_i18n::t!("privacy-restart")),
                     )
@@ -280,22 +279,15 @@ pub(crate) fn render_privacy(
                             .id("privacy-relaunch-btn")
                             .role(Role::Button)
                             .aria_label(kr_i18n::t!("privacy-relaunch"))
-                            .min_h(SETTINGS.button_min_height)
-                            .px(SETTINGS.button_padding_inline)
-                            .py(SETTINGS.button_padding_block)
-                            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
-                            .border(SETTINGS.border_width)
-                            .border_color(style.border)
-                            .bg(style.surface)
+                            .settings_button(&style)
                             .flex()
                             .items_center()
-                            .text_size(cx.theme().scale_font(SETTINGS.description_size))
+                            .text_size(cx.theme().settings_font(SETTINGS.description_size))
                             .text_color(style.foreground)
                             .when(!can_relaunch, |el| el.opacity(0.45))
                             .when(can_relaunch, |el| {
                                 el.cursor_pointer()
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .active(|s| s.opacity(0.86))
+                                    .settings_button_states(&style, 0.86)
                                     .on_click(move |_: &ClickEvent, window, cx| {
                                         on_relaunch(window, cx);
                                     })
@@ -424,7 +416,6 @@ pub(crate) fn render_confirmation_dialog(
 ) -> AnyElement {
     let id = feature.id;
     let theme = cx.theme();
-    let hover_bg = theme.palette.button_hover;
     let on_accept = Rc::clone(&on_confirm);
     let on_cancel = on_confirm;
     let scrim = kr_ui::color::argb(0x8800_0000);
@@ -445,7 +436,7 @@ pub(crate) fn render_confirmation_dialog(
                 .w_full()
                 .max_w(px(460.0))
                 .p(px(20.0))
-                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                .rounded(cx.theme().resolve_radius(theme.sizes.settings.card_radius))
                 .border(SETTINGS.border_width)
                 .border_color(style.border)
                 .bg(style.surface)
@@ -454,27 +445,27 @@ pub(crate) fn render_confirmation_dialog(
                 .gap(SETTINGS.row_gap)
                 .child(
                     div()
-                        .text_size(theme.scale_font(SETTINGS.heading_size))
+                        .text_size(theme.settings_font(theme.sizes.settings.heading_size))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(style.foreground)
                         .child(kr_i18n::t!("privacy-confirm")),
                 )
                 .child(
                     div()
-                        .text_size(theme.scale_font(SETTINGS.body_size))
+                        .text_size(theme.settings_font(SETTINGS.body_size))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(style.foreground)
                         .child(SharedString::from(feature.title.clone())),
                 )
                 .child(
                     div()
-                        .text_size(theme.scale_font(SETTINGS.description_size))
+                        .text_size(theme.settings_font(SETTINGS.description_size))
                         .text_color(style.secondary)
                         .child(SharedString::from(feature.data_shared.clone())),
                 )
                 .child(
                     div()
-                        .text_size(theme.scale_font(SETTINGS.description_size))
+                        .text_size(theme.settings_font(SETTINGS.description_size))
                         .text_color(style.secondary)
                         .child(SharedString::from(feature.risk_detail.clone())),
                 )
@@ -495,19 +486,12 @@ pub(crate) fn render_confirmation_dialog(
                                         .track_focus(&focus.cancel)
                                         .focus_visible(move |s| s.border_color(style.foreground))
                                 })
-                                .min_h(SETTINGS.button_min_height)
-                                .px(SETTINGS.button_padding_inline)
-                                .py(SETTINGS.button_padding_block)
-                                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
-                                .border(SETTINGS.border_width)
-                                .border_color(style.border)
-                                .bg(style.surface)
+                                .settings_button(&style)
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg))
-                                .active(|s| s.opacity(0.86))
+                                .settings_button_states(&style, 0.86)
                                 .flex()
                                 .items_center()
-                                .text_size(theme.scale_font(SETTINGS.description_size))
+                                .text_size(theme.settings_font(SETTINGS.description_size))
                                 .text_color(style.foreground)
                                 .on_click(move |_: &ClickEvent, window, cx| {
                                     on_cancel(id, false, window, cx);
@@ -526,17 +510,14 @@ pub(crate) fn render_confirmation_dialog(
                                         .track_focus(&focus.enable)
                                         .focus_visible(move |s| s.border_color(style.foreground))
                                 })
-                                .min_h(SETTINGS.button_min_height)
-                                .px(SETTINGS.button_padding_inline)
-                                .py(SETTINGS.button_padding_block)
-                                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                                .settings_button_shape(&style)
                                 .bg(style.accent)
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.92))
                                 .active(|s| s.opacity(0.86))
                                 .flex()
                                 .items_center()
-                                .text_size(theme.scale_font(SETTINGS.description_size))
+                                .text_size(theme.settings_font(SETTINGS.description_size))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(style.accent_ink)
                                 .on_click(move |_: &ClickEvent, window, cx| {

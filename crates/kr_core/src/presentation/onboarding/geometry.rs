@@ -8,6 +8,7 @@ use crate::layout::{
 use crate::metrics::{onboarding as tokens, search_box, typography};
 use crate::model::{
     layout::LayoutPrefs,
+    look::ResolvedLook,
     onboarding::OnboardingStep,
     window::{Element, NativeTitleBarMetrics, WindowState},
     workspace_theme::clamp_theme_point,
@@ -26,11 +27,13 @@ pub fn ghost_layout(
     window: &WindowState,
     prefs: &LayoutPrefs,
     titlebar: NativeTitleBarMetrics,
+    look: ResolvedLook,
 ) -> ShellLayout {
     compute_layout(
         window,
         prefs,
         ShellLayoutInput {
+            look,
             native_titlebar: titlebar,
             tab_count: 2,
             ..ShellLayoutInput::default()

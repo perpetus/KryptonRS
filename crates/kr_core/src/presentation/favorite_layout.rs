@@ -1,7 +1,7 @@
 //! Sidebar Essential grid column counts.
 
 use crate::layout::shell_layout::ShellLayout;
-use crate::metrics::{favorites, sidebar, tabs};
+use crate::metrics::{favorites, look::ChromeMetrics};
 
 /// Width and column count of the current Essentials grid.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,11 +13,12 @@ pub struct FavoriteGrid {
 /// A collapsed icon rail always places its Essentials in one column.
 #[must_use]
 pub fn present_favorite_grid(layout: &ShellLayout, count: usize) -> FavoriteGrid {
-    let width = (layout.sidebar_width - 2.0 * sidebar::PADDING).max(0.0);
+    let metrics = layout.look.metrics();
+    let width = (layout.sidebar_width - 2.0 * metrics.sidebar_padding).max(0.0);
     let columns = if layout.sidebar_icon_only {
         usize::from(count != 0)
     } else {
-        favorite_columns(width, count)
+        favorite_columns(width, count, metrics)
     };
     FavoriteGrid { width, columns }
 }
@@ -29,7 +30,7 @@ pub fn present_favorite_grid(layout: &ShellLayout, count: usize) -> FavoriteGrid
     clippy::cast_sign_loss,
     reason = "The layout requires the floored whole number of columns"
 )]
-pub fn favorite_columns(width: f32, count: usize) -> usize {
+pub fn favorite_columns(width: f32, count: usize, metrics: &ChromeMetrics) -> usize {
     if count == 0 {
         return 0;
     }
@@ -45,7 +46,7 @@ pub fn favorite_columns(width: f32, count: usize) -> usize {
     let minimum = if count == 5 {
         favorites::FIVE_MINIMUM
     } else {
-        tabs::HEIGHT + favorites::TAB_HEIGHT_OUTSET
+        metrics.tab_height + favorites::TAB_HEIGHT_OUTSET
     };
     let track = (width * fraction).max(minimum);
     let fit = (((width + favorites::GAP) / (track + favorites::GAP))

@@ -25,11 +25,7 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, NumberBox, TextInput, TextInputPolicy, TextInputScope, TextInputVariant,
-    tokens::{
-        menus::{MENU, MENU_LINE_HEIGHT},
-        settings::SETTINGS,
-        tabs::LIVE_FOLDER_EDITOR,
-    },
+    tokens::{menus::MENU_LINE_HEIGHT, tabs::LIVE_FOLDER_EDITOR},
 };
 
 use super::{ShellSession, TextInputSurface};
@@ -253,10 +249,10 @@ impl LiveFolderEditor {
             let theme = cx.theme();
             f32::from(
                 LIVE_FOLDER_EDITOR.padding * 2.0
-                    + MENU.border_width * 2.0
+                    + theme.sizes.menu.border_width * 2.0
                     + theme.spacing.section_gap * 2.0
                     + theme.scale_font(theme.typography.size) * MENU_LINE_HEIGHT
-                    + SETTINGS.button_min_height * 2.0,
+                    + theme.sizes.settings.button_min_height * 2.0,
             )
         } else {
             f32::from(LIVE_FOLDER_EDITOR.max_height)
@@ -265,8 +261,8 @@ impl LiveFolderEditor {
             FlyoutGeometry::compute(
                 f32::from(LIVE_FOLDER_EDITOR.width),
                 height,
-                f32::from(cx.theme().resolve_radius(MENU.radius)),
-                f32::from(MENU.border_width),
+                f32::from(cx.theme().resolve_radius(cx.theme().sizes.menu.radius)),
+                f32::from(cx.theme().sizes.menu.border_width),
                 window,
                 cx,
             )
@@ -478,7 +474,7 @@ impl LiveFolderEditor {
         let field = div()
             .flex()
             .flex_col()
-            .gap(MENU.padding)
+            .gap(theme.sizes.menu.padding)
             // The feed editor has room for one line, so the label asks again.
             .child(if self.invalid && self.quick_feed {
                 t!("folders-live-folder-feed-invalid")
@@ -489,10 +485,10 @@ impl LiveFolderEditor {
                 div()
                     .flex()
                     .items_center()
-                    .min_h(SETTINGS.button_min_height)
-                    .px(SETTINGS.button_padding_inline)
+                    .min_h(theme.sizes.settings.button_min_height)
+                    .px(theme.sizes.settings.button_padding_inline)
                     .rounded(theme.resolve_radius(theme.radii.control_resource))
-                    .border(MENU.border_width)
+                    .border(theme.sizes.menu.border_width)
                     .border_color(border)
                     .child(self.source.clone()),
             );
@@ -513,7 +509,7 @@ impl LiveFolderEditor {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(MENU.padding)
+                        .gap(theme.sizes.menu.padding)
                         .child(t!("folders-live-folder-provider"))
                         .children(PROVIDERS.into_iter().map(|(provider, label)| {
                             let selection = provider_editor.clone();
@@ -541,7 +537,7 @@ impl LiveFolderEditor {
                                 .flex()
                                 .flex_col()
                                 .flex_1()
-                                .gap(MENU.padding)
+                                .gap(theme.sizes.menu.padding)
                                 .child(t!("folders-live-folder-interval"))
                                 .child(
                                     spin_box(
@@ -563,7 +559,7 @@ impl LiveFolderEditor {
                                 .flex()
                                 .flex_col()
                                 .flex_1()
-                                .gap(MENU.padding)
+                                .gap(theme.sizes.menu.padding)
                                 .child(t!("folders-live-folder-limit"))
                                 .child(
                                     spin_box(
@@ -706,13 +702,13 @@ impl RenderOnce for EditorButton {
             .role(Role::Button)
             .aria_label(self.label.clone())
             .tab_stop(true)
-            .min_h(SETTINGS.button_min_height)
-            .px(SETTINGS.button_padding_inline)
+            .min_h(theme.sizes.settings.button_min_height)
+            .px(theme.sizes.settings.button_padding_inline)
             .flex()
             .items_center()
             .gap(theme.spacing.tab_icon_gap)
             .rounded(theme.resolve_radius(theme.radii.control_resource))
-            .border(MENU.border_width)
+            .border(theme.sizes.menu.border_width)
             .border_color(if self.selected {
                 theme.palette.text_muted
             } else {

@@ -19,6 +19,7 @@ use kr_ui::{
     tokens::settings::SETTINGS,
 };
 
+use super::control_style::{SettingsControlFrame as _, SettingsControlStates as _};
 use super::{
     appearance_options::toggle_row,
     browser_rows,
@@ -199,30 +200,22 @@ pub(crate) fn render_downloads(
         )
         .description(desc);
         let row = if browser.supports_action(SettingsAction::ChooseDownloadFolder) {
-            let hover_bg = cx.theme().palette.button_hover;
             let on_action = Rc::clone(&cb.on_action);
             let btn = div()
                 .id("settings-change-download-folder")
                 .role(Role::Button)
                 .aria_label(kr_i18n::t!("settings-change-folder"))
                 .flex_none()
-                .min_h(SETTINGS.button_min_height)
-                .px(SETTINGS.button_padding_inline)
-                .py(SETTINGS.button_padding_block)
-                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
-                .border(SETTINGS.border_width)
-                .border_color(style.border)
-                .bg(style.surface)
+                .settings_button(&style)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(cx.theme().scale_font(SETTINGS.body_size))
+                .text_size(cx.theme().settings_font(SETTINGS.body_size))
                 .text_color(style.foreground)
                 .when(!can_change, |el| el.opacity(0.45))
                 .when(can_change, |el| {
                     el.cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .active(move |s| s.opacity(0.85))
+                        .settings_button_states(&style, 0.85)
                         .on_click(move |_: &ClickEvent, window, cx| {
                             on_action(SettingsAction::ChooseDownloadFolder, window, cx);
                         })
@@ -417,7 +410,7 @@ pub(crate) fn render_about(
             let desc = format!("{build_label}: {}", snapshot.build);
             let value_view = div()
                 .flex_none()
-                .text_size(cx.theme().scale_font(SETTINGS.body_size))
+                .text_size(cx.theme().settings_font(SETTINGS.body_size))
                 .text_color(style.foreground)
                 .child(SharedString::from(snapshot.version.clone()));
             SettingsRow::new(title, style.foreground, style.secondary)

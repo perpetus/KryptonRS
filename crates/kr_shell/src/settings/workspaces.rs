@@ -26,6 +26,7 @@ use kr_ui::{
     tokens::settings::SETTINGS,
 };
 
+use super::control_style::{SettingsControlFrame as _, SettingsControlStates as _};
 use super::{
     appearance_options::toggle_row,
     browser_rows,
@@ -71,7 +72,6 @@ fn small_button(
     label: SharedString,
     enabled: bool,
     style: SettingsStyle,
-    hover_bg: gpui::Rgba,
     font_size: gpui::Pixels,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -80,13 +80,7 @@ fn small_button(
         .role(Role::Button)
         .aria_label(label.clone())
         .flex_none()
-        .min_h(SETTINGS.button_min_height)
-        .px(SETTINGS.button_padding_inline)
-        .py(SETTINGS.button_padding_block)
-        .rounded(style.card_radius)
-        .border(SETTINGS.border_width)
-        .border_color(style.border)
-        .bg(style.surface)
+        .settings_button(&style)
         .flex()
         .items_center()
         .justify_center()
@@ -95,8 +89,7 @@ fn small_button(
         .when(!enabled, |el| el.opacity(0.45))
         .when(enabled, |el| {
             el.cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .active(|s| s.opacity(0.85))
+                .settings_button_states(&style, 0.85)
                 .on_click(move |_: &ClickEvent, window, cx| {
                     on_click(window, cx);
                 })
@@ -119,9 +112,8 @@ pub(crate) fn render_workspaces(
     let active_space = workspaces.active();
     let switchable = panel.state.capabilities.workspace_switchable;
     let editable = panel.state.capabilities.workspace_editable;
-    let hover_bg = cx.theme().palette.button_hover;
-    let body_size = cx.theme().scale_font(SETTINGS.body_size);
-    let desc_size = cx.theme().scale_font(SETTINGS.description_size);
+    let body_size = cx.theme().settings_font(SETTINGS.body_size);
+    let desc_size = cx.theme().settings_font(SETTINGS.description_size);
 
     // 1. Current profile card
     if browser.supports_control(SettingsControl::Profile)
@@ -166,7 +158,6 @@ pub(crate) fn render_workspaces(
                     kr_i18n::t!("settings-switch-workspace"),
                     !active,
                     style,
-                    hover_bg,
                     desc_size,
                     move |window, cx| on_switch(space_id, window, cx),
                 ));
@@ -179,7 +170,6 @@ pub(crate) fn render_workspaces(
                     kr_i18n::t!("settings-edit-workspace"),
                     true,
                     style,
-                    hover_bg,
                     desc_size,
                     move |window, cx| on_edit(Some(space_edit.clone()), false, window, cx),
                 ));
@@ -191,7 +181,6 @@ pub(crate) fn render_workspaces(
                         kr_i18n::t!("settings-delete-workspace"),
                         true,
                         style,
-                        hover_bg,
                         desc_size,
                         move |window, cx| on_del(Some(space_del.clone()), true, window, cx),
                     ));
@@ -213,14 +202,13 @@ pub(crate) fn render_workspaces(
         rows.push(
             div()
                 .w_full()
-                .px(SETTINGS.row_inset)
-                .py(SETTINGS.row_padding)
+                .px(cx.theme().sizes.settings.row_inset)
+                .py(cx.theme().sizes.settings.row_padding)
                 .child(small_button(
                     "settings-create-workspace-btn",
                     kr_i18n::t!("settings-create-workspace"),
                     true,
                     style,
-                    hover_bg,
                     desc_size,
                     move |window, cx| on_create(None, false, window, cx),
                 ))
@@ -321,9 +309,8 @@ pub(crate) fn render_workspace_dialog(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let hover_bg = theme.palette.button_hover;
-    let desc_size = theme.scale_font(SETTINGS.description_size);
-    let heading_size = theme.scale_font(SETTINGS.heading_size);
+    let desc_size = theme.settings_font(SETTINGS.description_size);
+    let heading_size = theme.settings_font(theme.sizes.settings.heading_size);
     let title = if draft.remove {
         kr_i18n::t!("settings-delete-workspace")
     } else if draft.space.id.is_none() {
@@ -342,7 +329,7 @@ pub(crate) fn render_workspace_dialog(
     if draft.remove {
         form = form.child(
             div()
-                .text_size(theme.scale_font(SETTINGS.body_size))
+                .text_size(theme.settings_font(SETTINGS.body_size))
                 .text_color(style.secondary)
                 .child(kr_i18n::t!("settings-delete-workspace-help")),
         );
@@ -362,12 +349,7 @@ pub(crate) fn render_workspace_dialog(
                     .child(
                         div()
                             .w_full()
-                            .min_h(SETTINGS.button_min_height)
-                            .px(px(8.0))
-                            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
-                            .border(SETTINGS.border_width)
-                            .border_color(style.border)
-                            .bg(style.surface)
+                            .settings_field(&style)
                             .flex()
                             .items_center()
                             .child(cb.name_input.clone()),
@@ -387,12 +369,7 @@ pub(crate) fn render_workspace_dialog(
                     .child(
                         div()
                             .w_full()
-                            .min_h(SETTINGS.button_min_height)
-                            .px(px(8.0))
-                            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
-                            .border(SETTINGS.border_width)
-                            .border_color(style.border)
-                            .bg(style.surface)
+                            .settings_field(&style)
                             .flex()
                             .items_center()
                             .child(cb.glyph_input.clone()),
@@ -426,7 +403,7 @@ pub(crate) fn render_workspace_dialog(
                 .w_full()
                 .max_w(px(460.0))
                 .p(px(20.0))
-                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                .rounded(cx.theme().resolve_radius(theme.sizes.settings.card_radius))
                 .border(SETTINGS.border_width)
                 .border_color(style.border)
                 .bg(style.surface)
@@ -453,7 +430,6 @@ pub(crate) fn render_workspace_dialog(
                             cancel_label,
                             true,
                             style,
-                            hover_bg,
                             desc_size,
                             move |window, cx| on_cancel(window, cx),
                         ))
@@ -462,10 +438,7 @@ pub(crate) fn render_workspace_dialog(
                                 .id("workspace-dialog-submit")
                                 .role(Role::Button)
                                 .aria_label(primary_label.clone())
-                                .min_h(SETTINGS.button_min_height)
-                                .px(SETTINGS.button_padding_inline)
-                                .py(SETTINGS.button_padding_block)
-                                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                                .settings_button_shape(&style)
                                 .bg(style.accent)
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.92))

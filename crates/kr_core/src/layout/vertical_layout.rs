@@ -5,7 +5,7 @@ use crate::layout::shell_layout::{
     ShellLayout, ShellLayoutInput, clamp_sidebar_width, client_bounds, compact_target, frameless,
     fullscreen, page_frame_margin, page_frame_radius, place_compact_surfaces,
 };
-use crate::metrics::{compact, sidebar, tabs, toolbar, window as frame};
+use crate::metrics::{compact, sidebar, tabs, window as frame};
 use crate::model::{
     layout::{CompactMode, LayoutFlag, LayoutPrefs, ToolbarLayout, browser_layout_of},
     window::WindowState,
@@ -17,9 +17,11 @@ pub(super) fn compute_vertical_layout(
     prefs: &LayoutPrefs,
     input: ShellLayoutInput,
 ) {
+    let metrics = input.look.metrics();
     let titlebar = input.native_titlebar;
     let flags = prefs.flags;
     let client = client_bounds(window);
+    layout.look = input.look;
     layout.native_titlebar = titlebar;
     layout.sidebar_on_right = flags.has(LayoutFlag::SidebarRight);
     layout.toolbar_layout = browser_layout_of(flags);
@@ -49,8 +51,8 @@ pub(super) fn compute_vertical_layout(
     let requested = prefs
         .sidebar_width
         .filter(|&width| width > 0.0)
-        .unwrap_or(sidebar::DEFAULT_WIDTH);
-    let expanded = clamp_sidebar_width(requested, flags, titlebar.enabled);
+        .unwrap_or(metrics.sidebar_default_width);
+    let expanded = clamp_sidebar_width(requested, flags, titlebar.enabled, metrics);
     let width = client.width.min(if layout.narrow_sidebar_rail {
         sidebar::NARROW_RAIL_WIDTH
     } else if layout.sidebar_icon_only {
@@ -59,7 +61,7 @@ pub(super) fn compute_vertical_layout(
         expanded
     });
     layout.sidebar_width = width;
-    layout.card_radius = page_frame_radius(flags);
+    layout.card_radius = page_frame_radius(flags, metrics);
 
     let compact_sidebar = matches!(
         layout.compact_mode,
@@ -72,7 +74,7 @@ pub(super) fn compute_vertical_layout(
     let sidebar_padding = if layout.sidebar_icon_only {
         sidebar::COLLAPSED_PADDING
     } else {
-        sidebar::PADDING
+        metrics.sidebar_padding
     };
     let tab_inset = if layout.narrow_sidebar_rail {
         0.0
@@ -105,18 +107,19 @@ pub(super) fn compute_vertical_layout(
         0.0
     };
     let toolbar_height = if compact_toolbar {
-        compact::TOOLBAR_HEIGHT.min(client.height)
+        metrics.compact_toolbar_height
     } else if native_height > 0.0 {
-        native_height
+        metrics.title_row_height(native_height)
     } else {
-        toolbar::HEIGHT.min(client.height)
-    };
+        metrics.toolbar_height
+    }
+    .min(client.height);
     layout.chrome_row_height = if single {
-        sidebar::SINGLE_HEADER_HEIGHT.min(client.height)
+        metrics.single_header_height.min(client.height)
     } else if compact_toolbar || native_height > 0.0 {
         toolbar_height
     } else {
-        sidebar::HEADER_HEIGHT.min(client.height)
+        metrics.header_height.min(client.height)
     };
     let has_toolbar = !single;
     if has_toolbar {
@@ -315,7 +318,7 @@ pub(super) fn compute_vertical_layout(
             native_height.min(layout.sidebar.height)
         } else {
             frame::DRAG_STRIP_HEIGHT
-                .min(sidebar::PADDING)
+                .min(metrics.sidebar_padding)
                 .min(layout.sidebar.height)
         };
         let strip = Rect {

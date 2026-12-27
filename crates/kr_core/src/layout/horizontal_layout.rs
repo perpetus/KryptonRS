@@ -2,13 +2,13 @@
 
 use crate::core::{flags::Flags, geometry::Rect};
 use crate::layout::shell_layout::{
-    ShellLayout, client_bounds, compact_target, fullscreen, page_frame_margin, page_frame_radius,
-    place_compact_surfaces,
+    ShellLayout, ShellLayoutInput, client_bounds, compact_target, fullscreen, page_frame_margin,
+    page_frame_radius, place_compact_surfaces,
 };
-use crate::metrics::{compact, horizontal_tabs as horizontal, tabs, toolbar};
+use crate::metrics::{compact, horizontal_tabs as horizontal, look::ChromeMetrics, tabs};
 use crate::model::{
     layout::{LayoutFlag, LayoutPrefs, TabLayout, tab_layout_of},
-    window::{NativeTitleBarMetrics, WindowState},
+    window::WindowState,
 };
 
 /// Active and inactive tab widths, excluding margins.
@@ -86,11 +86,11 @@ pub const fn horizontal_new_tab_offset(
 
 /// Height available to a tab after the row's gaps.
 #[must_use]
-pub const fn horizontal_tab_height(row_height: f32) -> f32 {
+pub const fn horizontal_tab_height(row_height: f32, metrics: &ChromeMetrics) -> f32 {
     if !row_height.is_finite() || row_height <= 0.0 {
-        return tabs::HEIGHT;
+        return metrics.strip_tab_height;
     }
-    (row_height - 2.0 * tabs::GAP).clamp(0.0, tabs::HEIGHT)
+    (row_height - 2.0 * metrics.strip_tab_gap).clamp(0.0, metrics.strip_tab_height)
 }
 
 /// Controls visible in a tab row. An icon-only centered row sets both fields.
@@ -210,14 +210,15 @@ pub fn with_tab_layout(mut flags: Flags<LayoutFlag>, layout: TabLayout) -> Flags
 pub fn compute_horizontal_layout(
     window: &WindowState,
     prefs: &LayoutPrefs,
-    revealed: bool,
-    titlebar: NativeTitleBarMetrics,
-    tab_count: usize,
-    show_shadows: bool,
+    input: ShellLayoutInput,
 ) -> ShellLayout {
+    let metrics = input.look.metrics();
+    let titlebar = input.native_titlebar;
+    let revealed = input.toolbar_revealed;
     let tabs = tab_layout_of(prefs.flags);
     let client = client_bounds(window);
     let mut result = ShellLayout {
+        look: input.look,
         tabs,
         native_titlebar: titlebar,
         centered_address: prefs.flags.has(LayoutFlag::CenteredAddress)
@@ -237,29 +238,31 @@ pub fn compute_horizontal_layout(
         0.0
     };
     let tab_height = if caption > 0.0 {
-        caption
+        metrics.title_row_height(caption)
     } else {
-        tabs::HEIGHT + 2.0 * tabs::GAP
+        metrics.strip_tab_height + 2.0 * metrics.strip_tab_gap
     };
     result.compact_mode = compact_target(prefs.flags, result.toolbar_layout);
     let hidden = result.horizontal_compact();
     let navigation = if hidden {
-        compact::TOOLBAR_HEIGHT.min(client.height)
+        metrics.compact_toolbar_height.min(client.height)
     } else if caption > 0.0 {
-        caption
+        metrics.title_row_height(caption).min(client.height)
     } else {
         let inline_tabs = if tabs == TabLayout::Compact {
             tab_height
         } else {
             0.0
         };
-        toolbar::HEIGHT
+        metrics
+            .toolbar_height
             .max(caption)
             .max(inline_tabs)
             .min(client.height)
     };
     result.chrome_row_height = navigation;
-    let separate = tabs == TabLayout::Classic || (tabs == TabLayout::Dynamic && tab_count > 1);
+    let separate =
+        tabs == TabLayout::Classic || (tabs == TabLayout::Dynamic && input.tab_count > 1);
     let strip = if separate {
         tab_height.min(client.height - navigation)
     } else {
@@ -278,7 +281,7 @@ pub fn compute_horizontal_layout(
         },
         ..client
     };
-    place_compact_surfaces(&mut result, client, prefs.flags, show_shadows);
+    place_compact_surfaces(&mut result, client, prefs.flags, input.show_shadows);
     result.navigation = Rect {
         y: result.toolbar.y
             + if tabs == TabLayout::Classic {
@@ -325,7 +328,7 @@ pub fn compute_horizontal_layout(
         client.height.min(caption.max(height) + margin)
     };
     result.card = client.inset_edges(margin, reserved_top, margin, margin);
-    result.card_radius = page_frame_radius(prefs.flags);
+    result.card_radius = page_frame_radius(prefs.flags, metrics);
     if result.toolbar_visible && !result.toolbar.is_empty() {
         result.push_drag_region(result.toolbar);
     }

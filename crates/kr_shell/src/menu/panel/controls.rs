@@ -85,7 +85,7 @@ fn render_zoom_strip(
 
     let mut row = div()
         .self_stretch()
-        .mx(APP_MENU.row_margin_inline)
+        .mx(theme.sizes.app_menu.row_margin_inline)
         .flex()
         .flex_row()
         .items_center()
@@ -93,11 +93,11 @@ fn render_zoom_strip(
             div()
                 .flex_1()
                 .min_w_0()
-                .pl(APP_MENU.row_padding_inline)
+                .pl(theme.sizes.app_menu.row_padding_inline)
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(APP_MENU.icon_gap)
+                .gap(theme.sizes.app_menu.icon_gap)
                 .child(icon)
                 .child(
                     div()
@@ -120,9 +120,10 @@ fn render_zoom_strip(
             row = row.child(
                 div()
                     .w(ctx.hairline)
-                    .h(APP_MENU.app_row_min_height - APP_MENU.separator_margin_block * 2.0)
+                    .h(theme.sizes.app_menu.app_row_min_height
+                        - theme.sizes.app_menu.separator_margin_block * 2.0)
                     .mx(sep_margin)
-                    .my(APP_MENU.separator_margin_block)
+                    .my(theme.sizes.app_menu.separator_margin_block)
                     .bg(theme.menu.border),
             );
         }
@@ -226,11 +227,11 @@ fn render_labelled_controls(
         div()
             .flex_1()
             .min_w_0()
-            .px(APP_MENU.row_padding_inline)
+            .px(theme.sizes.app_menu.row_padding_inline)
             .flex()
             .flex_row()
             .items_center()
-            .gap(APP_MENU.icon_gap)
+            .gap(theme.sizes.app_menu.icon_gap)
             .child(icon)
             .child(
                 div()
@@ -245,15 +246,17 @@ fn render_labelled_controls(
             .into_any_element()
     } else {
         let pad_left = if item.kind == MenuItemType::Controls {
-            APP_MENU.row_padding_inline + APP_MENU.icon_size + APP_MENU.icon_gap
+            theme.sizes.app_menu.row_padding_inline
+                + APP_MENU.icon_size
+                + theme.sizes.app_menu.icon_gap
         } else {
-            APP_MENU.row_padding_inline
+            theme.sizes.app_menu.row_padding_inline
         };
         div()
             .flex_1()
             .min_w_0()
             .pl(pad_left)
-            .pr(APP_MENU.row_padding_inline)
+            .pr(theme.sizes.app_menu.row_padding_inline)
             .truncate()
             .font_family(theme.typography.family.clone())
             .text_size(theme.scale_font(theme.typography.size_small))
@@ -264,8 +267,8 @@ fn render_labelled_controls(
 
     let mut row = div()
         .w_full()
-        .mx(APP_MENU.row_margin_inline)
-        .my(APP_MENU.row_margin_block)
+        .mx(theme.sizes.app_menu.row_margin_inline)
+        .my(theme.sizes.app_menu.row_margin_block)
         .flex()
         .flex_row()
         .items_center()
@@ -279,9 +282,10 @@ fn render_labelled_controls(
             row = row.child(
                 div()
                     .w(ctx.hairline)
-                    .h(APP_MENU.app_row_min_height - APP_MENU.separator_margin_block * 2.0)
-                    .mx(APP_MENU.separator_margin_inline)
-                    .my(APP_MENU.separator_margin_block)
+                    .h(theme.sizes.app_menu.app_row_min_height
+                        - theme.sizes.app_menu.separator_margin_block * 2.0)
+                    .mx(theme.sizes.app_menu.separator_margin_inline)
+                    .my(theme.sizes.app_menu.separator_margin_block)
                     .bg(theme.menu.border),
             );
         } else {

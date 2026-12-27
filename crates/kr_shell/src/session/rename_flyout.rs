@@ -19,7 +19,7 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, TextInput, TextInputPolicy, TextInputVariant,
-    tokens::{chrome::TAB_RENAME, menus::MENU, settings::SETTINGS},
+    tokens::{chrome::TAB_RENAME, settings::SETTINGS},
 };
 
 use super::{ShellSession, rename::RenameTarget};
@@ -290,11 +290,11 @@ impl RenameFlyout {
         }
     }
 
-    fn card_width() -> f32 {
+    fn card_width(cx: &App) -> f32 {
         f32::from(TAB_RENAME.width)
             + CONTENT_PADDING[0]
             + CONTENT_PADDING[2]
-            + 2.0 * f32::from(MENU.border_width)
+            + 2.0 * f32::from(cx.theme().sizes.menu.border_width)
     }
 
     fn card_height(&self, cx: &App) -> f32 {
@@ -305,7 +305,9 @@ impl RenameFlyout {
         let field = line + HEADER_GAP + control;
         let error = if self.error { gap + line * 2.0 } else { 0.0 };
         let body = field + gap + control + error;
-        body + CONTENT_PADDING[1] + CONTENT_PADDING[3] + 2.0 * f32::from(MENU.border_width)
+        body + CONTENT_PADDING[1]
+            + CONTENT_PADDING[3]
+            + 2.0 * f32::from(theme.sizes.menu.border_width)
     }
 
     fn complete_open(
@@ -330,10 +332,10 @@ impl RenameFlyout {
             );
             (offset, guard.store().window().right_to_left)
         };
-        let width = Self::card_width();
+        let width = Self::card_width(cx);
         let height = self.card_height(cx);
-        let radius = f32::from(cx.theme().resolve_radius(MENU.radius));
-        let border = f32::from(MENU.border_width);
+        let radius = f32::from(cx.theme().resolve_radius(cx.theme().sizes.menu.radius));
+        let border = f32::from(cx.theme().sizes.menu.border_width);
         let Ok(geometry) = parent.update(cx, |_, window, cx| {
             FlyoutGeometry::compute(width, height, radius, border, window, cx)
         }) else {
@@ -480,7 +482,7 @@ fn button(
         .role(Role::Button)
         .aria_label(label.clone())
         .min_h(px(CONTROL_HEIGHT))
-        .px(SETTINGS.button_padding_inline)
+        .px(theme.sizes.settings.button_padding_inline)
         .pt(px(5.0))
         .pb(px(6.0))
         .rounded(theme.resolve_radius(theme.radii.control_resource))

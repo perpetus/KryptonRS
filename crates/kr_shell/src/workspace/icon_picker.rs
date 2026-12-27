@@ -19,10 +19,7 @@ use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, FocusStop, Icon, IconButton, IconRole, IconSurface, IconView, TextInput,
     TextInputPolicy, TextInputVariant,
-    tokens::{
-        menus::MENU,
-        workspace::{SPACE_CREATION, WORKSPACE_PICKER, WORKSPACE_PICKER_TABS},
-    },
+    tokens::workspace::{SPACE_CREATION, WORKSPACE_PICKER, WORKSPACE_PICKER_TABS},
 };
 
 use crate::{ShellSession, TextInputSurface, host::ShellHost};
@@ -298,15 +295,16 @@ impl WorkspaceIconPicker {
             return;
         }
         let theme = cx.theme().clone();
-        let pad = f32::from(MENU.padding) * 2.0 + f32::from(MENU.border_width) * 2.0;
+        let pad = f32::from(theme.sizes.menu.padding) * 2.0
+            + f32::from(theme.sizes.menu.border_width) * 2.0;
         let card_w = f32::from(WORKSPACE_PICKER_TABS.width) + pad;
         let card_h = PICKER_HEADER_HEIGHT_DIP
             + PICKER_SEARCH_HEIGHT_DIP
             + f32::from(WORKSPACE_PICKER.gap)
             + f32::from(WORKSPACE_PICKER.max_height)
             + pad;
-        let radius = f32::from(theme.resolve_radius(MENU.radius));
-        let border_w = f32::from(MENU.border_width);
+        let radius = f32::from(theme.resolve_radius(theme.sizes.menu.radius));
+        let border_w = f32::from(theme.sizes.menu.border_width);
         let geometry = FlyoutGeometry::compute(card_w, card_h, radius, border_w, window, cx);
 
         let weak_self = cx.weak_entity();
@@ -425,7 +423,7 @@ impl Render for WorkspaceIconPicker {
             .rounded(button_radius)
             .when(!self.compact, |el| {
                 el.bg(theme.palette.pill)
-                    .border(MENU.border_width)
+                    .border(theme.sizes.menu.border_width)
                     .border_color(theme.menu.border)
                     .px(px(8.0))
             })
@@ -613,7 +611,7 @@ fn render_picker_flyout_content(picker: &Entity<WorkspaceIconPicker>, cx: &App) 
         .mb(WORKSPACE_PICKER.gap)
         .rounded(cx.theme().resolve_radius(WORKSPACE_PICKER_TABS.tab_radius))
         .bg(theme.palette.pill)
-        .border(MENU.border_width)
+        .border(theme.sizes.menu.border_width)
         .border_color(theme.menu.border)
         .flex()
         .items_center()
@@ -649,7 +647,7 @@ fn render_picker_flyout_content(picker: &Entity<WorkspaceIconPicker>, cx: &App) 
 
     div()
         .size_full()
-        .p(MENU.padding)
+        .p(theme.sizes.menu.padding)
         .flex()
         .flex_col()
         .child(header)

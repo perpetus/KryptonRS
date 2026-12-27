@@ -106,7 +106,7 @@ fn render_translation_caption(item: &MenuItem, ctx: &PanelContext<'_>) -> AnyEle
 
     let wrapper = div()
         .w_full()
-        .px(APP_MENU.row_margin_inline)
+        .px(ctx.theme.sizes.app_menu.row_margin_inline)
         .pt(TRANSLATION.caption_gap_before)
         .pb(TRANSLATION.caption_gap_after);
 
@@ -115,7 +115,7 @@ fn render_translation_caption(item: &MenuItem, ctx: &PanelContext<'_>) -> AnyEle
             .flex()
             .flex_row()
             .items_center()
-            .gap(APP_MENU.icon_gap)
+            .gap(ctx.theme.sizes.app_menu.icon_gap)
             .child(icon)
             .child(caption)
             .into_any_element()
@@ -190,7 +190,7 @@ pub(super) fn render_command(
     } else if opts.compact {
         APP_MENU.control_padding_inline
     } else {
-        APP_MENU.row_padding_inline
+        theme.sizes.app_menu.row_padding_inline
     });
     let pad_block = opts.padding_block_override.unwrap_or(if callout {
         TRANSLATION.callout_padding
@@ -199,19 +199,25 @@ pub(super) fn render_command(
     } else if opts.compact {
         APP_MENU.control_padding_block
     } else {
-        APP_MENU.row_padding_block
+        theme.sizes.app_menu.row_padding_block
     });
     let (margin_inline, margin_block) = opts.margin_override.unwrap_or(if callout {
-        (APP_MENU.row_margin_inline, TRANSLATION.callout_gap)
+        (
+            theme.sizes.app_menu.row_margin_inline,
+            TRANSLATION.callout_gap,
+        )
     } else if status || opts.compact {
         (px(0.0), px(0.0))
     } else {
-        (APP_MENU.row_margin_inline, APP_MENU.row_margin_block)
+        (
+            theme.sizes.app_menu.row_margin_inline,
+            theme.sizes.app_menu.row_margin_block,
+        )
     });
     let radius = theme.resolve_radius(opts.radius_override.unwrap_or(if callout {
         TRANSLATION.callout_radius
     } else {
-        APP_MENU.row_radius
+        theme.sizes.app_menu.row_radius
     }));
     let outlined = opts.outlined || callout;
     let border_w = if focused {
@@ -228,7 +234,7 @@ pub(super) fn render_command(
     let opacity = if item.enabled || item.role_icon.is_some() {
         1.0
     } else {
-        APP_MENU.disabled_opacity
+        theme.sizes.app_menu.disabled_opacity
     };
 
     let is_app = ctx.flags.app;
@@ -259,7 +265,7 @@ pub(super) fn render_command(
                     .flex_row()
                     .items_center()
                     .justify_center()
-                    .gap(APP_MENU.icon_gap)
+                    .gap(theme.sizes.app_menu.icon_gap)
                     .child(icon_el)
                     .child(make_label(opts.semibold_label))
                     .into_any_element()
@@ -275,7 +281,7 @@ pub(super) fn render_command(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(APP_MENU.icon_gap)
+                .gap(theme.sizes.app_menu.icon_gap)
                 .child(inner)
                 .child(
                     IconView::new(IconRole::Check)
@@ -310,7 +316,7 @@ pub(super) fn render_command(
         } else if flush {
             px(0.0)
         } else {
-            APP_MENU.icon_gap
+            theme.sizes.app_menu.icon_gap
         };
 
         let mut row = div().w_full().flex().flex_row().items_center().gap(col_gap);
@@ -415,7 +421,7 @@ pub(super) fn render_command(
         .when(opts.flex_grow, |el| el.flex_1().min_w_0())
         .when(!opts.compact && !opts.flex_grow, Styled::self_stretch)
         .when(ctx.flags.app && opts.height_override.is_none(), |el| {
-            el.min_h(APP_MENU.app_row_min_height)
+            el.min_h(theme.sizes.app_menu.app_row_min_height)
         })
         .when_some(opts.height_override, Styled::h)
         .px(pad_inline)

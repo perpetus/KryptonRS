@@ -10,10 +10,7 @@ use kr_core::{
     },
 };
 use kr_i18n::t;
-use kr_ui::{
-    ActiveTheme as _, IconRole, IconView,
-    tokens::settings::{ONBOARDING, SETTINGS},
-};
+use kr_ui::{ActiveTheme as _, IconRole, IconView, tokens::settings::ONBOARDING};
 
 use crate::onboarding::{
     controls::Control,
@@ -106,7 +103,8 @@ pub(super) fn summary(ui: &mut Ui<'_, '_>, vm: &Onboarding<'_>) -> AnyElement {
 
 /// Restarts the browser so the privacy choices apply.
 pub(super) fn relaunch(ui: &mut Ui<'_, '_>, enabled: bool) -> AnyElement {
-    let radius = ui.cx.theme().resolve_radius(SETTINGS.card_radius);
+    let theme = ui.cx.theme();
+    let radius = theme.corner(|corners| corners.button, theme.sizes.settings.card_radius);
     ui.outlined_button(
         ButtonSpec {
             control: Control::Relaunch,

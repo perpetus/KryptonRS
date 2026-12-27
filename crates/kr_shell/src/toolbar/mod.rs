@@ -152,7 +152,7 @@ impl<'a> ActionStrip<'a> {
         let mut visible = layout.visible.borrow_mut();
         place_address_actions(
             &layout.page_kinds,
-            address_action_capacity(width, self.sidebar),
+            address_action_capacity(width, self.sidebar, self.model.layout().look.metrics()),
             &mut visible,
         );
         let actions = self.model.store().actions();
@@ -206,7 +206,12 @@ impl<'a> ActionStrip<'a> {
             .count();
         let fixed = fixed + extent * fixed_actions as f32;
         let capacity = if layout.separate_extensions {
-            toolbar_extension_capacity(width, fixed, layout.extensions)
+            toolbar_extension_capacity(
+                width,
+                fixed,
+                layout.extensions,
+                self.model.layout().look.metrics(),
+            )
         } else {
             layout.extensions
         };

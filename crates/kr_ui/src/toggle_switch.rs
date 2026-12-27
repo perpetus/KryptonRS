@@ -17,16 +17,18 @@ use gpui::{
 
 use crate::tokens::motion::curves;
 use crate::tokens::settings::SETTINGS;
-use crate::{ActiveTheme as _, FocusRing, keyboard_focused};
+use crate::{ActiveTheme as _, FocusRing, keyboard_focused, look::SwitchSizes};
 
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-const TRACK_HEIGHT: Pixels = px(20.0);
-const TRACK_RADIUS: Pixels = px(10.0);
-const THUMB_SIZE: Pixels = px(12.0);
-const THUMB_SIZE_HOVER: Pixels = px(14.0);
-const THUMB_INSET: Pixels = px(3.0);
-const BORDER_WIDTH: Pixels = px(1.0);
+const KRYPTON: SwitchSizes = SwitchSizes {
+    width: SETTINGS.toggle_width,
+    height: px(20.0),
+    thumb_width: px(12.0),
+    thumb_height: px(12.0),
+    inset: px(3.0),
+    border: px(1.0),
+};
 /// WinUI's focus rectangle around a `ToggleSwitch`.
 const FOCUS_RADIUS: Pixels = px(4.0);
 const FOCUS_INLINE: Pixels = px(7.0);
@@ -132,15 +134,24 @@ impl RenderOnce for ToggleSwitch {
         let border_off = self.border_off.unwrap_or(theme.palette.text_muted);
         let thumb_off = self.thumb_off.unwrap_or(theme.palette.text_muted);
 
+        let look = theme.look_colors();
+        let sizes = theme.pick(|style| style.switch, KRYPTON);
         let track_bg = if self.checked {
             fill_on
         } else {
-            Rgba::default()
+            look.map_or_else(Rgba::default, |colors| colors.track.rest)
         };
-        let track_border = if self.checked { fill_on } else { border_off };
-        let thumb_color = if self.checked { thumb_on } else { thumb_off };
-        let off_left = THUMB_INSET;
-        let on_left = SETTINGS.toggle_width - THUMB_INSET - THUMB_SIZE - BORDER_WIDTH * 2.0;
+        let track_border = if self.checked {
+            fill_on
+        } else {
+            look.map_or(border_off, |colors| colors.track.border)
+        };
+        let thumb_color = look.map_or(if self.checked { thumb_on } else { thumb_off }, |colors| {
+            colors.thumb
+        });
+        let hover_bg = look.map_or(theme.palette.button_hover, |colors| colors.track.hover);
+        let off_left = sizes.inset;
+        let on_left = sizes.width - sizes.inset - sizes.thumb_width - sizes.border * 2.0;
         let thumb_left = if self.checked { on_left } else { off_left };
 
         let checked = self.checked;
@@ -148,7 +159,6 @@ impl RenderOnce for ToggleSwitch {
         let id = self.id;
         let animate = cx.theme().animations_enabled(cx);
         let duration = cx.theme().duration(167.0);
-        let hover_bg = cx.theme().palette.button_hover;
         let mount_entity = window.use_keyed_state((id.clone(), "toggle-mount"), cx, |_, _| {
             (Cell::new(checked), Cell::new(false))
         });
@@ -175,12 +185,19 @@ impl RenderOnce for ToggleSwitch {
 
         let thumb = div()
             .absolute()
-            .top((TRACK_HEIGHT - BORDER_WIDTH * 2.0 - THUMB_SIZE) * 0.5)
+            .top((sizes.height - sizes.border * 2.0 - sizes.thumb_height) * 0.5)
             .left(thumb_left)
-            .w(THUMB_SIZE)
-            .h(THUMB_SIZE)
-            .rounded(THUMB_SIZE_HOVER * 0.5)
-            .bg(thumb_color);
+            .w(sizes.thumb_width)
+            .h(sizes.thumb_height)
+            .rounded_full()
+            .bg(thumb_color)
+            .when_some(look, |thumb, colors| {
+                if sizes.border > Pixels::ZERO {
+                    thumb.border(sizes.border).border_color(colors.track.border)
+                } else {
+                    thumb.shadow_sm()
+                }
+            });
 
         div()
             .id(id)
@@ -189,7 +206,7 @@ impl RenderOnce for ToggleSwitch {
             .when_some(focus, |el, handle| el.track_focus(&handle))
             .relative()
             .flex_none()
-            .w(SETTINGS.toggle_width)
+            .w(sizes.width)
             .min_h(SETTINGS.toggle_min_height)
             .flex()
             .items_center()
@@ -218,10 +235,10 @@ impl RenderOnce for ToggleSwitch {
             .child(
                 div()
                     .relative()
-                    .w(SETTINGS.toggle_width)
-                    .h(TRACK_HEIGHT)
-                    .rounded(TRACK_RADIUS)
-                    .border(BORDER_WIDTH)
+                    .w(sizes.width)
+                    .h(sizes.height)
+                    .rounded(sizes.height * 0.5)
+                    .border(sizes.border)
                     .border_color(track_border)
                     .bg(track_bg)
                     .when(enabled, |el| {
@@ -246,9 +263,12 @@ impl RenderOnce for ToggleSwitch {
                             .into_any_element()
                     } else {
                         thumb.into_any_element()
+                    })
+                    .when(ring && look.is_some(), |track| {
+                        track.child(FocusRing::new(sizes.height * 0.5))
                     }),
             )
-            .when(ring, |el| {
+            .when(ring && look.is_none(), |el| {
                 el.child(FocusRing::new(FOCUS_RADIUS).margin(FOCUS_INLINE, FOCUS_BLOCK))
             })
     }

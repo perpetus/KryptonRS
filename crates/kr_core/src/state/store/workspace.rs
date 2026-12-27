@@ -9,6 +9,7 @@ use crate::{
     model::{
         appearance::{AppearanceFlag, AppearancePrefs},
         layout::{TabLayout, tab_layout_of},
+        look::{InterfaceLook, ResolvedLook},
         settings::SettingsSection,
         space::{ProfileChoice, Space, SpaceProfile},
         space_creation::{PendingSpaceDraft, SpaceCreationState},
@@ -20,6 +21,16 @@ use crate::{
         theme_editor_state::ThemeChange,
     },
 };
+
+/// Everything that is measured or coloured by the look.
+fn look_changes(changed: bool) -> Changes {
+    change(Dirty::Settings, changed)
+        | change(Dirty::Theme, changed)
+        | change(Dirty::TabPreview, changed)
+        | change(Dirty::Layout, changed)
+        | change(Dirty::Tabs, changed)
+        | change(Dirty::Library, changed)
+}
 
 impl Store {
     /// Uses the inline creation form only in a normal vertical-tab window.
@@ -166,5 +177,19 @@ impl Store {
             | change(Dirty::Tabs, update.layout)
             | change(Dirty::Library, update.layout)
             | change(Dirty::Containers, markers))
+    }
+
+    /// Applies the look the profile chose.
+    #[must_use]
+    pub fn set_look_choice(&mut self, look: InterfaceLook) -> Changes {
+        let changed = self.settings.set_look_choice(look);
+        look_changes(changed)
+    }
+
+    /// Records the desktop's own look, which the platform reports once.
+    #[must_use]
+    pub fn set_system_look(&mut self, look: ResolvedLook) -> Changes {
+        let changed = self.settings.set_system_look(look);
+        look_changes(changed)
     }
 }

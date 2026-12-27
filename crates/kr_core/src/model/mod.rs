@@ -21,6 +21,7 @@ pub mod library;
 pub mod library_history;
 pub mod loading_progress;
 pub mod local_models;
+pub mod look;
 pub mod media;
 pub mod menu;
 pub mod menu_metadata;

@@ -9,7 +9,7 @@ mod view;
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, Entity, Subscription,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, Entity, Pixels, Subscription,
     WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
     point,
     popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
@@ -19,7 +19,7 @@ use kr_core::{
     core::geometry::Rect,
     layout::popup_layout::{PopupExtent, place_anchored_popup, popup_viewport},
 };
-use kr_ui::tokens::{menus::MENU, settings::BROWSER_TOOLS};
+use kr_ui::{ActiveTheme as _, tokens::settings::BROWSER_TOOLS};
 
 use crate::chrome::hidden_popups;
 use crate::{Browser, DirtySignal, ShellHost, ShellSession};
@@ -157,7 +157,13 @@ impl PermissionPromptHost {
         self.active_request = id;
         self.active_revision = revision;
 
-        let desired = estimate_prompt_size(client, request_count, has_embedding, has_message);
+        let desired = estimate_prompt_size(
+            client,
+            request_count,
+            has_embedding,
+            has_message,
+            cx.theme().sizes.menu.border_width,
+        );
         let frame = place_anchored_popup(client, anchor, desired, rtl, false);
         if frame.is_empty() {
             self.hide(cx);
@@ -346,10 +352,11 @@ fn estimate_prompt_size(
     request_count: usize,
     has_embedding: bool,
     has_message: bool,
+    border: Pixels,
 ) -> PopupExtent {
     let available = popup_viewport(client);
     let width = f32::from(BROWSER_TOOLS.prompt_width).min(available.width);
-    let pad = 2.0 * (f32::from(BROWSER_TOOLS.prompt_padding) + f32::from(MENU.border_width));
+    let pad = 2.0 * (f32::from(BROWSER_TOOLS.prompt_padding) + f32::from(border));
     let mut height = pad + 56.0 + 3.0 * 44.0 + request_count.max(1) as f32 * 32.0;
     if has_embedding {
         height += 40.0;

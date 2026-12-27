@@ -187,7 +187,7 @@ impl DownloadShelf {
             let shelf = cx.weak_entity();
             let popup_session = self.session.clone();
             // The dropdown's natural width is its widest complete row.
-            let limit = content_limit(model.window_state().client);
+            let limit = content_limit(model.window_state().client, cx);
             let t = DOWNLOAD_STACK;
             let width = current
                 .rows()

@@ -225,7 +225,7 @@ impl Prompt {
             .aria_label(label.clone())
             .track_focus(focus)
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
-            .px(SETTINGS.button_padding_inline)
+            .px(theme.sizes.settings.button_padding_inline)
             .py(SETTINGS.button_padding_block)
             .rounded(theme.resolve_radius(theme.radii.button))
             // The island's Brushes::Install makes the WinUI button fill and border transparent.

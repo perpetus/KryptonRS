@@ -14,6 +14,7 @@ use kr_ui::{
     ActiveTheme as _, SettingsCard, SettingsRow, SettingsSectionView, tokens::settings::SETTINGS,
 };
 
+use super::control_style::{SettingsControlFrame as _, SettingsControlStates as _};
 use super::style::SettingsStyle;
 
 pub(crate) type LocalModelCommandHandler =
@@ -49,7 +50,6 @@ fn model_action_button(
     label: SharedString,
     enabled: bool,
     style: SettingsStyle,
-    hover_bg: gpui::Rgba,
     font_size: gpui::Pixels,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
@@ -57,13 +57,7 @@ fn model_action_button(
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
-        .min_h(SETTINGS.button_min_height)
-        .px(SETTINGS.button_padding_inline)
-        .py(SETTINGS.button_padding_block)
-        .rounded(style.card_radius)
-        .border(SETTINGS.border_width)
-        .border_color(style.border)
-        .bg(style.surface)
+        .settings_button(&style)
         .flex()
         .items_center()
         .text_size(font_size)
@@ -71,8 +65,7 @@ fn model_action_button(
         .when(!enabled, |el| el.opacity(0.45))
         .when(enabled, |el| {
             el.cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .active(|s| s.opacity(0.86))
+                .settings_button_states(&style, 0.86)
                 .on_click(move |_: &ClickEvent, window, cx| {
                     on_click(window, cx);
                 })
@@ -89,8 +82,7 @@ fn render_model_row(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let hover_bg = theme.palette.button_hover;
-    let desc_size = theme.scale_font(SETTINGS.description_size);
+    let desc_size = theme.settings_font(SETTINGS.description_size);
     let installed = row.flags.has(LocalModelFlag::Installed);
     let active = row.flags.has(LocalModelFlag::Active);
     let can_download = can_manage && row.flags.has(LocalModelFlag::CanDownload);
@@ -132,7 +124,6 @@ fn render_model_row(
             kr_i18n::t!("settings-model-use-voice"),
             true,
             style,
-            hover_bg,
             desc_size,
             move |window, cx| on_cmd(kind, id, LocalModelCommand::Select, window, cx),
         ));
@@ -144,7 +135,6 @@ fn render_model_row(
             kr_i18n::t!("settings-model-download"),
             true,
             style,
-            hover_bg,
             desc_size,
             move |window, cx| on_cmd(kind, id, LocalModelCommand::Download, window, cx),
         ));
@@ -156,7 +146,6 @@ fn render_model_row(
             kr_i18n::t!("settings-model-remove"),
             true,
             style,
-            hover_bg,
             desc_size,
             move |window, cx| on_cmd(kind, id, LocalModelCommand::Remove, window, cx),
         ));
@@ -184,7 +173,7 @@ pub(crate) fn render_local_models(
         return Vec::new();
     }
     let theme = cx.theme();
-    let desc_size = theme.scale_font(SETTINGS.description_size);
+    let desc_size = theme.settings_font(SETTINGS.description_size);
     let mut sections: Vec<AnyElement> = Vec::new();
 
     if state.checking {

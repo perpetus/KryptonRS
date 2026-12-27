@@ -20,8 +20,7 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, Icon, IconRole, IconSurface, IconView, PopupShadowCache, PopupShadowDepth,
-    PopupShadowInsets, PopupShadowSpec, Theme,
-    tokens::{inbox::INBOX_PANEL, menus::MENU},
+    PopupShadowInsets, PopupShadowSpec, Theme, tokens::inbox::INBOX_PANEL,
 };
 
 use crate::{
@@ -34,7 +33,7 @@ use crate::{
         tooltip::{tooltip_dismiss, tooltip_hover, tooltip_leave},
     },
     session::inbox::{MailAge, mail_age},
-    settings::style::accent_ink_for,
+    settings::style::accent_ink_of,
 };
 
 use super::{InboxHost, card_place::card_place};
@@ -340,8 +339,11 @@ impl InboxView {
         let (left, top) = self.frame.margin();
         PopupBackdropSpec {
             material: self.material,
-            corner_radius_dip: cx.theme().resolve_radius(MENU.radius).into(),
-            border_thickness_dip: MENU.border_width.into(),
+            corner_radius_dip: cx
+                .theme()
+                .resolve_radius(cx.theme().sizes.menu.radius)
+                .into(),
+            border_thickness_dip: cx.theme().sizes.menu.border_width.into(),
             content_rect: rect_px(
                 Rect {
                     x: left,
@@ -369,7 +371,7 @@ impl InboxView {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let (fill, ink) = if prominent {
-            (theme.accent, accent_ink_for(theme.accent))
+            (theme.accent, accent_ink_of(theme))
         } else {
             (transparent_black().into(), theme.palette.text)
         };
@@ -636,7 +638,7 @@ impl InboxView {
         let theme = cx.theme();
         let (fill, ink, border) = if prominent {
             let accent = theme.accent;
-            (accent, accent_ink_for(accent), accent)
+            (accent, accent_ink_of(theme), accent)
         } else {
             (theme.menu.background, theme.palette.text, theme.menu.border)
         };
@@ -653,7 +655,7 @@ impl InboxView {
             .justify_center()
             .size(INBOX_PANEL.action_size)
             .rounded_full()
-            .border(MENU.border_width)
+            .border(theme.sizes.menu.border_width)
             .border_color(border)
             .bg(fill)
             .map(|button| {
@@ -722,7 +724,7 @@ impl Render for InboxView {
                 let theme = cx.theme();
                 let spec = PopupShadowSpec {
                     depth: SHADOW_DEPTH,
-                    corner_radius_dip: theme.resolve_radius(MENU.radius).into(),
+                    corner_radius_dip: theme.resolve_radius(theme.sizes.menu.radius).into(),
                     appearance: theme.appearance,
                     scale_factor: window.scale_factor(),
                 };
@@ -747,8 +749,8 @@ impl Render for InboxView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(theme.resolve_radius(MENU.radius))
-            .border(MENU.border_width)
+            .rounded(theme.resolve_radius(theme.sizes.menu.radius))
+            .border(theme.sizes.menu.border_width)
             .border_color(theme.menu.border)
             .bg(fill)
             .text_color(theme.palette.text)

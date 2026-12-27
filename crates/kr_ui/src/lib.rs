@@ -16,6 +16,7 @@ pub mod compositor_progress;
 pub mod compositor_shine;
 pub mod compositor_sprite;
 pub mod container_marker;
+mod control_paint;
 pub mod fade_text;
 mod focus_ring;
 pub mod focus_stop;
@@ -25,6 +26,7 @@ pub mod icon;
 mod icon_button;
 pub mod layout_preview;
 pub mod layout_rounding;
+pub mod look;
 pub mod menu_row;
 mod native_slider;
 pub mod nav_pane;
@@ -52,6 +54,7 @@ pub use assets::{IconPack, IconRole, KrAssets, OnboardingArtwork, OnboardingMedi
 pub use color_picker::ColorPicker;
 pub use combo_box::{ComboBox, ComboBoxItem};
 pub use container_marker::{ContainerMarker, ContainerMarkerOrientation};
+pub use control_paint::{ControlPaint, HighlightPaint};
 pub use fade_text::{FadeText, FadeTextCache};
 pub use focus_ring::{FocusRing, keyboard_focused};
 pub use focus_stop::FocusStop;
@@ -62,6 +65,7 @@ pub use icon_button::IconButton;
 pub use layout_preview::{
     LayoutPreview, LayoutPreviewPalette, LayoutPreviewSpec, PreviewBlock, PreviewFill, PreviewRect,
 };
+pub use look::{Look, LookSizes, LookStyle};
 pub use menu_row::{MenuRow, MenuRowKind, MenuSectionHeader, MenuSeparator};
 pub use native_slider::NativeSlider;
 pub use nav_pane::{NavPaneItem, NavPaneMode, SettingsNavPane};
@@ -85,7 +89,7 @@ pub use text_input::{
 };
 pub use text_trim::{EllipsisCache, truncate_character_ellipsis};
 pub use theme::{
-    ActiveTheme, Appearance, AppearanceSettings, CornerStyle, RowHeight, Theme, init,
+    ActiveTheme, Appearance, AppearanceSettings, CornerStyle, RowHeight, Theme, ThemeInputs, init,
     update_appearance, update_system_colors,
 };
 pub use theme_scope::{remove_window_theme, set_window_theme, theme_for_window};

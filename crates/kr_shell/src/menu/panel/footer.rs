@@ -3,7 +3,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, div, px};
 use kr_core::model::menu::MenuItem;
-use kr_ui::tokens::menus::{APP_MENU, SITE_DATA_MENU, TRANSLATION};
+use kr_ui::tokens::menus::{SITE_DATA_MENU, TRANSLATION};
 
 use super::{
     PanelContext,
@@ -24,7 +24,7 @@ pub(super) fn render_footer(
         // (`app_menu.cpp:952-975`).
         let mut group = div()
             .w_full()
-            .px(APP_MENU.row_margin_inline)
+            .px(theme.sizes.app_menu.row_margin_inline)
             .pt(SITE_DATA_MENU.section_gap)
             .flex()
             .flex_row()

@@ -139,7 +139,7 @@ pub(crate) fn render_browser_icon(
                 .flex_1()
                 .min_w_0()
                 .min_h(t.card_min_height)
-                .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                .rounded(cx.theme().resolve_radius(theme.sizes.settings.card_radius))
                 .border(outline)
                 .border_color(border_color)
                 .p(t.card_padding + inset)
@@ -176,7 +176,7 @@ pub(crate) fn render_browser_icon(
                 .child(
                     div()
                         .max_w_full()
-                        .text_size(theme.scale_font(SETTINGS.body_size))
+                        .text_size(theme.settings_font(SETTINGS.body_size))
                         .font_weight(if is_selected {
                             FontWeight::SEMIBOLD
                         } else {

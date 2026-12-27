@@ -138,13 +138,13 @@ impl Ui<'_, '_> {
             .flex_none()
             .flex()
             .items_center()
-            .min_h(SETTINGS.button_min_height)
-            .px(SETTINGS.button_padding_inline)
+            .min_h(theme.sizes.settings.button_min_height)
+            .px(theme.sizes.settings.button_padding_inline)
             .py(SETTINGS.button_padding_block)
             .rounded(radius)
             .border(SETTINGS.border_width)
             .border_color(self.style.border)
-            .text_size(theme.scale_font(SETTINGS.description_size))
+            .text_size(theme.settings_font(SETTINGS.description_size))
             .text_color(self.style.accent)
             .map(|button| {
                 if enabled {

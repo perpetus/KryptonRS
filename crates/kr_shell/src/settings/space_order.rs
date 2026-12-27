@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, div,
 };
 use kr_core::core::ids::SpaceId;
-use kr_ui::{SettingsCard, SettingsRow, tokens::settings::SETTINGS};
+use kr_ui::{SettingsCard, SettingsRow};
 
 use super::{
     SettingsView,
@@ -33,9 +33,9 @@ impl SpaceOrder {
         let hover = self.view.clone();
         let drag = self.drag;
         let grip = drag_grip(("settings-drag-space", space.get()), style)
-            .ml(SETTINGS.row_inset)
+            .ml(style.row_inset)
             // The row keeps its own inset. Without this the name would sit too far away.
-            .mr(SETTINGS.row_inset * -0.5)
+            .mr(style.row_inset * -0.5)
             .cursor_grab()
             .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                 start.update(cx, |view, cx| view.start_space_drag(space, index, cx));

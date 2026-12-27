@@ -140,7 +140,7 @@ pub(crate) fn render_icons_section(
                 .row(
                     div()
                         .w_full()
-                        .p(SETTINGS.row_inset)
+                        .p(style.row_inset)
                         .flex()
                         .flex_col()
                         .gap(SETTINGS.row_gap)
@@ -332,7 +332,10 @@ pub(crate) fn render_interface_section(
                     .role(Role::Button)
                     .aria_label(kr_i18n::t!("settings-smaller-font"))
                     .size(APPEARANCE_CONTROLS.step_button_size)
-                    .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                    .rounded(
+                        cx.theme()
+                            .resolve_radius(cx.theme().sizes.settings.card_radius),
+                    )
                     .border(SETTINGS.border_width)
                     .border_color(style.border)
                     .bg(style.surface)
@@ -359,7 +362,7 @@ pub(crate) fn render_interface_section(
                 div()
                     .min_w(px(46.0))
                     .text_center()
-                    .text_size(cx.theme().scale_font(SETTINGS.body_size))
+                    .text_size(cx.theme().settings_font(SETTINGS.body_size))
                     .text_color(style.foreground)
                     .child(SharedString::from(format!(
                         "{effective_size}{}",
@@ -372,7 +375,10 @@ pub(crate) fn render_interface_section(
                     .role(Role::Button)
                     .aria_label(kr_i18n::t!("settings-larger-font"))
                     .size(APPEARANCE_CONTROLS.step_button_size)
-                    .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                    .rounded(
+                        cx.theme()
+                            .resolve_radius(cx.theme().sizes.settings.card_radius),
+                    )
                     .border(SETTINGS.border_width)
                     .border_color(style.border)
                     .bg(style.surface)
@@ -577,7 +583,7 @@ pub(crate) fn render_layout_section(
     let mut card = SettingsCard::new(style.surface, style.border).row(
         div()
             .w_full()
-            .p(SETTINGS.row_inset)
+            .p(style.row_inset)
             .flex()
             .flex_col()
             .gap(APPEARANCE_CONTROLS.card_gap)

@@ -18,7 +18,7 @@ use kr_core::{
     core::geometry::{Point, Rect},
     presentation::{boost::place_boost_editor, theme_editor::place_theme_editor},
 };
-use kr_ui::tokens::{boost_editor as boost_tokens, menus::MENU};
+use kr_ui::{ActiveTheme as _, tokens::boost_editor as boost_tokens};
 
 use crate::{
     DirtySignal, ShellHost, ShellSession,
@@ -388,10 +388,10 @@ impl AppearanceHost {
             if matches!(key, EditorKey::Boost(_)) {
                 boost_tokens::RADIUS
             } else {
-                MENU.radius
+                cx.theme().sizes.menu.radius
             },
         ));
-        let border = f32::from(MENU.border_width);
+        let border = f32::from(cx.theme().sizes.menu.border_width);
         let Ok(geometry) = parent.update(cx, |_, window, cx| {
             FlyoutGeometry::compute(width, height, radius, border, window, cx)
         }) else {

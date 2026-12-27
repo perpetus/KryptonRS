@@ -15,6 +15,7 @@ use kr_core::{
     metrics::{favorites, sidebar, tabs, toolbar},
     model::{
         layout::{LayoutPrefs, TabLayout},
+        look::ResolvedLook,
         settings::LayoutChoice,
         window::WindowState,
     },
@@ -162,7 +163,7 @@ impl Diagram {
 
     fn tab_strip(&mut self, row: Rect) {
         let widths = horizontal_tab_widths_for(row.width, DEMO_TABS, true);
-        let height = horizontal_tab_height(row.height);
+        let height = horizontal_tab_height(row.height, ResolvedLook::Windows.metrics());
         let mut x = row.x + tabs::INSET;
         for index in 0..DEMO_TABS {
             let active = index == 0;

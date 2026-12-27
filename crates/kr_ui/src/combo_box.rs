@@ -217,7 +217,7 @@ impl RenderOnce for ComboBox {
         let text = self.text_color.unwrap_or(theme.palette.text);
         let secondary = self.secondary_color.unwrap_or(theme.palette.text_muted);
         let accent = theme.accent;
-        let hover_bg = theme.palette.button_hover;
+        let paint = theme.button_paint(surface, border);
 
         let selected_label = self
             .selected
@@ -245,13 +245,13 @@ impl RenderOnce for ComboBox {
             .tab_stop(enabled)
             .flex_none()
             .w(self.width)
-            .min_h(SETTINGS.button_min_height)
-            .px(SETTINGS.button_padding_inline)
+            .min_h(theme.sizes.settings.button_min_height)
+            .px(theme.sizes.settings.button_padding_inline)
             .py(SETTINGS.button_padding_block)
-            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+            .rounded(theme.corner(|corners| corners.button, SETTINGS.card_radius))
             .border(SETTINGS.border_width)
-            .border_color(if open { accent } else { border })
-            .bg(surface)
+            .border_color(if open { accent } else { paint.border })
+            .bg(paint.rest)
             .flex()
             .items_center()
             .justify_between()
@@ -259,7 +259,16 @@ impl RenderOnce for ComboBox {
             .when(!enabled, |el| el.opacity(0.45))
             .when(enabled, |el| {
                 el.cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
+                    .hover(move |s| {
+                        let s = s.bg(paint.hover);
+                        match paint.hover_border {
+                            Some(border) => s.border_color(border),
+                            None => s,
+                        }
+                    })
+                    .when_some(paint.pressed, |el, pressed| {
+                        el.active(move |s| s.bg(pressed))
+                    })
                     .on_click(move |_: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         click_focus.focus(window, cx);
@@ -320,7 +329,7 @@ impl RenderOnce for ComboBox {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(theme.scale_font(SETTINGS.body_size))
+                    .text_size(theme.settings_font(SETTINGS.body_size))
                     .text_color(text)
                     .child(selected_label),
             )

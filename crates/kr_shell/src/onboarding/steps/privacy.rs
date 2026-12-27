@@ -136,7 +136,7 @@ fn notice(ui: &Ui<'_, '_>, style: &SettingsStyle, error: bool, text: SharedStrin
         .items_center()
         .justify_between()
         .gap(HALF_GAP)
-        .px(SETTINGS.row_inset)
+        .px(theme.sizes.settings.row_inset)
         .py(px(NOTICE_PADDING))
         .rounded(style.card_radius)
         .border(SETTINGS.border_width)
@@ -150,7 +150,7 @@ fn notice(ui: &Ui<'_, '_>, style: &SettingsStyle, error: bool, text: SharedStrin
             ui.aligned(div())
                 .flex_1()
                 .min_w_0()
-                .text_size(theme.scale_font(SETTINGS.description_size))
+                .text_size(theme.settings_font(SETTINGS.description_size))
                 .text_color(style.foreground)
                 .child(text),
         )

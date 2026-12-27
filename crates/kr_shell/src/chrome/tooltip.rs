@@ -21,12 +21,9 @@ use gpui::{
     px, size,
 };
 use kr_ui::{
-    ActiveTheme as _, Appearance, Theme,
+    ActiveTheme as _,
     layout_rounding::round_layout,
-    tokens::{
-        menus::MENU_LINE_HEIGHT,
-        tooltip::{TOOLTIP, TooltipPalette},
-    },
+    tokens::{menus::MENU_LINE_HEIGHT, tooltip::TOOLTIP},
 };
 
 use crate::ShellHost;
@@ -103,21 +100,6 @@ fn close_popup(cx: &mut App) {
     };
     state.last_closed = Some(Instant::now());
     let _removed = popup.update(cx, |_, window, _| window.remove_window());
-}
-
-/// The colours for the active theme; high contrast uses window colours.
-fn colors(theme: &Theme) -> TooltipPalette {
-    if theme.system.high_contrast {
-        TooltipPalette {
-            background: theme.palette.pill,
-            border: theme.palette.text,
-            text: theme.palette.text,
-        }
-    } else if theme.appearance == Appearance::Dark {
-        TooltipPalette::DARK
-    } else {
-        TooltipPalette::LIGHT
-    }
 }
 
 /// Card metrics measured in the owner's window.
@@ -257,7 +239,7 @@ struct TooltipView {
 impl Render for TooltipView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let colors = colors(theme);
+        let colors = theme.tooltip;
         div()
             .size_full()
             .font_family(theme.typography.family.clone())

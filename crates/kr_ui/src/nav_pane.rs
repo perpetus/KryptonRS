@@ -120,7 +120,9 @@ impl RenderOnce for SettingsNavPane {
             SETTINGS.navigation_compact_width
         };
         let hover_bg = theme.palette.button_hover;
-        let selected_bg = theme.palette.tab_active;
+        let (selected_bg, selected_outline) = theme.row_selection();
+        let indicated = theme.pick(|style| style.navigation_bar, true);
+        let item_height = theme.sizes.settings.navigation_item_height;
         let text = self.text_color;
         let accent = self.accent_color;
         let animate = theme.animations_enabled(cx);
@@ -146,7 +148,7 @@ impl RenderOnce for SettingsNavPane {
                         .h(HAMBURGER_SIZE)
                         .mx(px(8.0))
                         .mb(px(4.0))
-                        .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                        .rounded(theme.corner(|corners| corners.row, SETTINGS.card_radius))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -159,7 +161,7 @@ impl RenderOnce for SettingsNavPane {
                         })
                         .child(
                             IconView::new(IconRole::Sidebar)
-                                .size(SETTINGS.navigation_icon_size)
+                                .size(theme.sizes.settings.navigation_icon_size)
                                 .color(self.secondary_color),
                         ),
                 )
@@ -183,15 +185,20 @@ impl RenderOnce for SettingsNavPane {
                             .aria_label(item.label.clone())
                             .relative()
                             .mx(ITEM_MARGIN_X)
-                            .min_h(SETTINGS.navigation_item_height)
+                            .min_h(item_height)
                             .px(ITEM_PADDING_X)
-                            .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+                            .rounded(theme.corner(|corners| corners.row, SETTINGS.card_radius))
                             .flex()
                             .items_center()
                             .when(!expanded, Styled::justify_center)
                             .gap(ITEM_GAP)
                             .cursor_pointer()
-                            .when(selected, |el| el.bg(selected_bg))
+                            .when(selected, |el| {
+                                el.bg(selected_bg)
+                                    .when_some(selected_outline, |el, outline| {
+                                        el.border_1().border_color(outline)
+                                    })
+                            })
                             .hover(move |s| s.bg(hover_bg))
                             .active(move |s| s.opacity(0.85))
                             .on_click(move |event: &ClickEvent, window, cx| {
@@ -203,11 +210,11 @@ impl RenderOnce for SettingsNavPane {
                                     handler(idx, window, cx);
                                 }
                             })
-                            .when(selected, |el| {
+                            .when(selected && indicated, |el| {
                                 let indicator = div()
                                     .absolute()
                                     .left_0()
-                                    .top((SETTINGS.navigation_item_height - INDICATOR_HEIGHT) * 0.5)
+                                    .top((item_height - INDICATOR_HEIGHT) * 0.5)
                                     .w(INDICATOR_WIDTH)
                                     .h(INDICATOR_HEIGHT)
                                     .rounded(INDICATOR_RADIUS)
@@ -218,10 +225,9 @@ impl RenderOnce for SettingsNavPane {
                                             SharedString::from(format!("settings-nav-ind-{idx}")),
                                             Animation::new(duration)
                                                 .with_easing(curves::ICON_PACK_SWAP.easing()),
-                                            |ind, delta| {
+                                            move |ind, delta| {
                                                 let h = INDICATOR_HEIGHT * delta;
-                                                ind.top((SETTINGS.navigation_item_height - h) * 0.5)
-                                                    .h(h)
+                                                ind.top((item_height - h) * 0.5).h(h)
                                             },
                                         ),
                                     )
@@ -231,7 +237,7 @@ impl RenderOnce for SettingsNavPane {
                             })
                             .child(
                                 IconView::new(item.icon)
-                                    .size(SETTINGS.navigation_icon_size)
+                                    .size(theme.sizes.settings.navigation_icon_size)
                                     .color(text),
                             )
                             .when(expanded, |el| {
@@ -242,7 +248,7 @@ impl RenderOnce for SettingsNavPane {
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_ellipsis()
-                                        .text_size(theme.scale_font(SETTINGS.body_size))
+                                        .text_size(theme.settings_font(SETTINGS.body_size))
                                         .text_color(text)
                                         .child(item.label),
                                 )

@@ -13,14 +13,11 @@ use gpui::{
 
 use super::{ComboBoxItem, SelectHandler, ToggleOpenHandler};
 use crate::{
-    ActiveTheme as _, Appearance, PopupShadowCache, PopupShadowDepth, PopupShadowInsets,
-    PopupShadowSpec,
+    ActiveTheme as _, Appearance, IconRole, IconView, Look, MenuDensity, PopupShadowCache,
+    PopupShadowDepth, PopupShadowInsets, PopupShadowSpec, Theme,
     color::argb,
     layout_rounding::round_layout,
-    tokens::{
-        menus::{MENU, MENU_LINE_HEIGHT},
-        settings::SETTINGS,
-    },
+    tokens::{menus::MENU_LINE_HEIGHT, settings::SETTINGS},
 };
 
 // ComboBoxItem and ItemsPresenter stock templates.
@@ -37,6 +34,48 @@ const ACCENT_BAR_RADIUS: Pixels = px(1.5);
 const ACCENT_BAR_INSET: Pixels = px(1.0);
 const ACCENT_PRESS_SCALE: f32 = 0.625;
 const COMBO_ITEM_GROUP: &str = "combo-box-item-state";
+/// The check mark that other looks draw after the current choice.
+const MARK_SIZE: Pixels = px(14.0);
+const MARK_GAP: Pixels = px(12.0);
+
+/// Spacing of the list and its rows.
+struct RowSizes {
+    popup_block: Pixels,
+    margin_inline: Pixels,
+    margin_block: Pixels,
+    padding_inline: Pixels,
+    padding_top: Pixels,
+    padding_bottom: Pixels,
+    mark: Pixels,
+}
+
+impl RowSizes {
+    fn of(theme: &Theme) -> Self {
+        if theme.look == Look::Windows {
+            return Self {
+                popup_block: POPUP_PADDING_Y,
+                margin_inline: ITEM_MARGIN_X,
+                margin_block: ITEM_MARGIN_Y,
+                padding_inline: ITEM_PADDING_X,
+                padding_top: ITEM_PADDING_TOP,
+                padding_bottom: ITEM_PADDING_BOTTOM,
+                mark: Pixels::ZERO,
+            };
+        }
+        let row = theme.menu_metrics_at(MenuDensity::Compact);
+        let text = (theme.settings_font(SETTINGS.body_size) * MENU_LINE_HEIGHT).round();
+        let block = ((row.row_min_height - text) * 0.5).max(px(2.0));
+        Self {
+            popup_block: theme.sizes.menu.padding,
+            margin_inline: theme.sizes.menu.padding,
+            margin_block: Pixels::ZERO,
+            padding_inline: row.row_padding_inline,
+            padding_top: block,
+            padding_bottom: block,
+            mark: MARK_SIZE + MARK_GAP,
+        }
+    }
+}
 
 /// Reports whether the system material is active or expected to attach.
 pub type DropdownMaterial = Box<dyn Fn(&App) -> bool>;
@@ -162,16 +201,18 @@ pub(super) fn open(owner: &mut Window, anchor: Bounds<Pixels>, request: Request,
         corner_radius_dip: f32::from(radius),
         appearance: theme.appearance,
     });
-    let border = round_layout(MENU.border_width, owner);
-    let inner_top = POPUP_PADDING_Y + border;
+    let border = round_layout(theme.sizes.menu.border_width, owner);
+    let rows = RowSizes::of(theme);
+    let inner_top = rows.popup_block + border;
     let (natural_width, rows_height, selected_center) = measure(&request, owner, cx);
     let work = owner.display(cx).map_or_else(
         || owner.viewport_size(),
         |display| display.visible_bounds().size,
     );
-    let width = (natural_width + 2.0 * (ITEM_PADDING_X + ITEM_MARGIN_X + border))
-        .max(anchor.size.width)
-        .min((work.width - insets.horizontal_dip()).max(px(1.0)));
+    let width =
+        (natural_width + 2.0 * (rows.padding_inline + rows.margin_inline + border) + rows.mark)
+            .max(anchor.size.width)
+            .min((work.width - insets.horizontal_dip()).max(px(1.0)));
     let height = (rows_height + 2.0 * inner_top)
         .max(anchor.size.height)
         .min(request.maximum_height)
@@ -265,6 +306,7 @@ pub(super) fn open(owner: &mut Window, anchor: Bounds<Pixels>, request: Request,
                     scroll,
                     valid: open_valid,
                     was_active: false,
+                    hovered: None,
                     _activation: activation,
                 }
             })
@@ -296,12 +338,13 @@ pub(super) fn open(owner: &mut Window, anchor: Bounds<Pixels>, request: Request,
 
 fn measure(request: &Request, window: &Window, cx: &App) -> (Pixels, Pixels, Pixels) {
     let theme = cx.theme();
+    let rows = RowSizes::of(theme);
     let center_index = request.selected.unwrap_or(request.items.len() / 2);
     let mut width = px(0.0);
     let mut height = px(0.0);
     let mut center = px(0.0);
     for (index, item) in request.items.iter().enumerate() {
-        let font_size = theme.scale_font(if item.selectable {
+        let font_size = theme.settings_font(if item.selectable {
             SETTINGS.body_size
         } else {
             SETTINGS.description_size
@@ -324,9 +367,9 @@ fn measure(request: &Request, window: &Window, cx: &App) -> (Pixels, Pixels, Pix
             .text_system()
             .shape_line(item.label.clone(), font_size, &[run], None);
         let item_height = (font_size * MENU_LINE_HEIGHT).round()
-            + ITEM_PADDING_TOP
-            + ITEM_PADDING_BOTTOM
-            + 2.0 * ITEM_MARGIN_Y;
+            + rows.padding_top
+            + rows.padding_bottom
+            + 2.0 * rows.margin_block;
         width = width.max(line.width);
         if index == center_index {
             center = height + item_height / 2.0;
@@ -365,6 +408,8 @@ struct Dropdown {
     scroll: ScrollHandle,
     valid: Rc<Cell<bool>>,
     was_active: bool,
+    /// The row under the pointer, in looks that draw it themselves.
+    hovered: Option<usize>,
     _activation: Subscription,
 }
 
@@ -379,6 +424,18 @@ impl Dropdown {
                 finish(owner, toggle.as_ref(), select.as_ref().zip(index), cx);
             }
         });
+    }
+
+    fn hover(&mut self, index: usize, over: bool, cx: &mut Context<Self>) {
+        let hovered = if over {
+            Some(index)
+        } else {
+            self.hovered.filter(|row| *row != index)
+        };
+        if self.hovered != hovered {
+            self.hovered = hovered;
+            cx.notify();
+        }
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -404,6 +461,7 @@ impl Dropdown {
                     _ => selectable.next_back(),
                 }
                 .or(selected);
+                self.hovered = None;
                 if let Some(index) = self.request.selected {
                     self.scroll.scroll_to_item(index);
                 }
@@ -429,7 +487,11 @@ impl Render for Dropdown {
         } else {
             theme.menu.background
         };
-        let (selected_bg, pressed) = if theme.system.high_contrast {
+        let rows = RowSizes::of(theme);
+        let highlight = theme.look_colors().map(|_| theme.menu_highlight());
+        let (selected_bg, pressed) = if let Some(highlight) = highlight {
+            (highlight.hover, highlight.pressed)
+        } else if theme.system.high_contrast {
             (theme.palette.tab_active, theme.palette.button_pressed)
         } else {
             match theme.appearance {
@@ -438,7 +500,7 @@ impl Render for Dropdown {
             }
         };
         let accent = theme.accent;
-        let item_radius = theme.resolve_radius(ITEM_CORNER);
+        let item_radius = theme.corner(|corners| corners.menu_item, ITEM_CORNER);
         let pill_radius = theme.resolve_radius(ACCENT_BAR_RADIUS);
         div()
             .relative()
@@ -459,7 +521,7 @@ impl Render for Dropdown {
                     .h(self.bounds.size.height)
                     .flex()
                     .flex_col()
-                    .py(POPUP_PADDING_Y)
+                    .py(rows.popup_block)
                     .overflow_hidden()
                     .rounded(self.radius)
                     .border(self.border)
@@ -477,17 +539,24 @@ impl Render for Dropdown {
                             .children(self.request.items.iter().enumerate().map(
                                 |(index, item)| {
                                     let selected = self.request.selected == Some(index);
+                                    let lit = highlight.is_some()
+                                        && item.selectable
+                                        && self.hovered.map_or(selected, |row| row == index);
+                                    let ink = highlight
+                                        .and_then(|highlight| highlight.ink)
+                                        .filter(|_| lit)
+                                        .unwrap_or(theme.palette.text);
                                     div()
                                         .id(("combo-box-item", index))
                                         .relative()
                                         .flex_none()
                                         .self_stretch()
-                                        .mx(ITEM_MARGIN_X)
-                                        .my(ITEM_MARGIN_Y)
+                                        .mx(rows.margin_inline)
+                                        .my(rows.margin_block)
                                         .rounded(item_radius)
-                                        .px(ITEM_PADDING_X)
-                                        .pt(ITEM_PADDING_TOP)
-                                        .pb(ITEM_PADDING_BOTTOM)
+                                        .px(rows.padding_inline)
+                                        .pt(rows.padding_top)
+                                        .pb(rows.padding_bottom)
                                         .flex()
                                         .items_center()
                                         .when(item.selectable, |el| {
@@ -495,57 +564,80 @@ impl Render for Dropdown {
                                                 .aria_label(item.label.clone())
                                                 .cursor_pointer()
                                                 .group(COMBO_ITEM_GROUP)
-                                                .hover(move |el| {
-                                                    el.bg(if selected {
-                                                        pressed
-                                                    } else {
-                                                        selected_bg
-                                                    })
+                                                .map(|el| match highlight {
+                                                    Some(highlight) => el
+                                                        .border_1()
+                                                        .border_color(gpui::transparent_black())
+                                                        .when(lit, |el| {
+                                                            el.bg(highlight.hover).when_some(
+                                                                highlight.outline,
+                                                                Styled::border_color,
+                                                            )
+                                                        })
+                                                        .on_hover(cx.listener(
+                                                            move |this, over: &bool, _, cx| {
+                                                                this.hover(index, *over, cx);
+                                                            },
+                                                        )),
+                                                    None => el
+                                                        .hover(move |el| {
+                                                            el.bg(if selected {
+                                                                pressed
+                                                            } else {
+                                                                selected_bg
+                                                            })
+                                                        })
+                                                        .active(move |el| el.bg(pressed))
+                                                        .when(selected, |el| el.bg(selected_bg)),
                                                 })
-                                                .active(move |el| el.bg(pressed))
-                                                .when(selected, |el| el.bg(selected_bg))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.commit(Some(index), cx);
                                                 }))
                                         })
-                                        .when(item.selectable && selected, |el| {
-                                            el.child(
-                                                div()
-                                                    .absolute()
-                                                    .left(ACCENT_BAR_INSET)
-                                                    .top_0()
-                                                    .bottom_0()
-                                                    .flex()
-                                                    .items_center()
-                                                    .child(
-                                                        div()
-                                                            .id("selection-pill")
-                                                            .w(ACCENT_BAR_W)
-                                                            .h(ACCENT_BAR_H)
-                                                            .rounded(pill_radius)
-                                                            .bg(accent)
-                                                            .group_active(
-                                                                COMBO_ITEM_GROUP,
-                                                                |pill| {
-                                                                    pill.h(ACCENT_BAR_H
-                                                                        * ACCENT_PRESS_SCALE)
-                                                                },
-                                                            ),
-                                                    ),
-                                            )
-                                        })
+                                        .when(
+                                            item.selectable && selected && highlight.is_none(),
+                                            |el| {
+                                                el.child(
+                                                    div()
+                                                        .absolute()
+                                                        .left(ACCENT_BAR_INSET)
+                                                        .top_0()
+                                                        .bottom_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .child(
+                                                            div()
+                                                                .id("selection-pill")
+                                                                .w(ACCENT_BAR_W)
+                                                                .h(ACCENT_BAR_H)
+                                                                .rounded(pill_radius)
+                                                                .bg(accent)
+                                                                .group_active(
+                                                                    COMBO_ITEM_GROUP,
+                                                                    |pill| {
+                                                                        pill.h(ACCENT_BAR_H
+                                                                            * ACCENT_PRESS_SCALE)
+                                                                    },
+                                                                ),
+                                                        ),
+                                                )
+                                            },
+                                        )
                                         .child(
                                             div()
+                                                .when(highlight.is_some(), Styled::flex_1)
                                                 .min_w_0()
                                                 .truncate()
                                                 .line_height(relative(MENU_LINE_HEIGHT))
-                                                .text_size(theme.scale_font(if item.selectable {
-                                                    SETTINGS.body_size
-                                                } else {
-                                                    SETTINGS.description_size
-                                                }))
+                                                .text_size(theme.settings_font(
+                                                    if item.selectable {
+                                                        SETTINGS.body_size
+                                                    } else {
+                                                        SETTINGS.description_size
+                                                    },
+                                                ))
                                                 .text_color(if item.selectable {
-                                                    theme.palette.text
+                                                    ink
                                                 } else {
                                                     theme.palette.text_muted
                                                 })
@@ -554,6 +646,17 @@ impl Render for Dropdown {
                                                     Styled::font_family,
                                                 )
                                                 .child(item.label.clone()),
+                                        )
+                                        .when(
+                                            item.selectable && selected && highlight.is_some(),
+                                            |el| {
+                                                el.child(
+                                                    IconView::new(IconRole::Check)
+                                                        .size(MARK_SIZE)
+                                                        .color(ink)
+                                                        .two_tone(false),
+                                                )
+                                            },
                                         )
                                 },
                             )),

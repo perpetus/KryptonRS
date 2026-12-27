@@ -5,7 +5,7 @@ use crate::core::{
     contrast::{contrast, relative_luminance},
 };
 use crate::layout::shell_layout::ShellLayout;
-use crate::metrics::{seamless_toolbar as seamless, sidebar, toolbar};
+use crate::metrics::{look::ChromeMetrics, seamless_toolbar as seamless, sidebar, toolbar};
 use crate::model::actions::ActionKind;
 use crate::model::layout::ToolbarLayout;
 
@@ -99,11 +99,9 @@ pub fn page_toolbar_palette(page: Color) -> SeamlessToolbarPalette {
 
 /// Room to keep for the address field before assigning extension slots.
 #[must_use]
-pub const fn toolbar_address_reserve() -> f32 {
-    2.0 * (toolbar::BUTTON_SIZE + toolbar::FIELD_PADDING + toolbar::URLBAR_MARGIN)
+pub const fn toolbar_address_reserve(metrics: &ChromeMetrics) -> f32 {
+    2.0 * (metrics.button_size + toolbar::FIELD_PADDING + toolbar::URLBAR_MARGIN)
 }
-
-const BUTTON_EXTENT: f32 = toolbar::BUTTON_SIZE + 2.0 * toolbar::BUTTON_MARGIN;
 
 /// Number of actual extension actions that fit beside the fixed toolbar controls.
 #[must_use]
@@ -116,11 +114,13 @@ pub const fn toolbar_extension_capacity(
     toolbar_width: f32,
     fixed_controls: f32,
     action_count: usize,
+    metrics: &ChromeMetrics,
 ) -> usize {
-    if !toolbar_width.is_finite() || !fixed_controls.is_finite() || BUTTON_EXTENT <= 0.0 {
+    let extent = metrics.button_extent();
+    if !toolbar_width.is_finite() || !fixed_controls.is_finite() || extent <= 0.0 {
         return 0;
     }
-    ((toolbar_width - fixed_controls - toolbar_address_reserve()) / BUTTON_EXTENT)
+    ((toolbar_width - fixed_controls - toolbar_address_reserve(metrics)) / extent)
         .clamp(0.0, action_count as f32) as usize
 }
 
@@ -132,8 +132,13 @@ pub const fn toolbar_extension_capacity(
     clippy::cast_sign_loss,
     reason = "Preserve the source conversion of rounded alpha and the whole number of controls that fit"
 )]
-pub const fn address_action_capacity(field_width: f32, single_sidebar: bool) -> usize {
-    if !field_width.is_finite() || BUTTON_EXTENT <= 0.0 {
+pub const fn address_action_capacity(
+    field_width: f32,
+    single_sidebar: bool,
+    metrics: &ChromeMetrics,
+) -> usize {
+    let extent = metrics.button_extent();
+    if !field_width.is_finite() || extent <= 0.0 {
         return 0;
     }
     let (padding, reserved_text) = if single_sidebar {
@@ -142,10 +147,10 @@ pub const fn address_action_capacity(field_width: f32, single_sidebar: bool) -> 
             sidebar::EXTENSION_TEXT_RESERVE,
         )
     } else {
-        (toolbar::FIELD_PADDING, BUTTON_EXTENT)
+        (toolbar::FIELD_PADDING, extent)
     };
-    let available = field_width - 2.0 * padding - BUTTON_EXTENT - reserved_text;
-    (available / BUTTON_EXTENT) as usize
+    let available = field_width - 2.0 * padding - extent - reserved_text;
+    (available / extent) as usize
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

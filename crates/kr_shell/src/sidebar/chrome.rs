@@ -448,12 +448,13 @@ impl SidebarChrome {
         let sidebar_width = self.layout.sidebar.width;
         if (sidebar_width - self.hover_width).abs() > 0.5 {
             self.hover_width = sidebar_width;
+            let default_width = self.layout.look.metrics().sidebar_default_width;
             cx.defer(move |cx| {
                 session_entity.update(cx, |session, cx| {
                     session.set_tab_preview_delay(
                         sidebar_width,
                         sidebar_metrics::COLLAPSED_WIDTH,
-                        sidebar_metrics::DEFAULT_WIDTH,
+                        default_width,
                         cx,
                     );
                 });

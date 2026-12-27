@@ -8,6 +8,7 @@ use kr_core::{
 };
 use kr_ui::{ActiveTheme as _, SettingsRow, tokens::settings::SETTINGS};
 
+use super::control_style::{SettingsControlFrame as _, SettingsControlStates as _};
 use super::style::SettingsStyle;
 
 /// Builds a hyperlink-style action row that opens a browser-owned settings page
@@ -95,29 +96,21 @@ pub(crate) fn row_button(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let hover_bg = cx.theme().palette.button_hover;
     div()
         .id(button.id)
         .role(Role::Button)
         .aria_label(button.name)
         .flex_none()
-        .min_h(SETTINGS.button_min_height)
-        .px(SETTINGS.button_padding_inline)
-        .py(SETTINGS.button_padding_block)
-        .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
-        .border(SETTINGS.border_width)
-        .border_color(style.border)
-        .bg(style.surface)
+        .settings_button(&style)
         .flex()
         .items_center()
         .justify_center()
-        .text_size(cx.theme().scale_font(SETTINGS.body_size))
+        .text_size(cx.theme().settings_font(SETTINGS.body_size))
         .text_color(style.foreground)
         .when(!button.enabled, |el| el.opacity(0.45))
         .when(button.enabled, |el| {
             el.cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                .active(move |s| s.opacity(0.85))
+                .settings_button_states(&style, 0.85)
                 .on_click(move |_: &ClickEvent, window, cx| {
                     on_click(window, cx);
                 })
@@ -144,13 +137,16 @@ pub(crate) fn error_banner(style: SettingsStyle, cx: &App) -> AnyElement {
     };
     div()
         .w_full()
-        .px(SETTINGS.row_inset)
+        .px(cx.theme().sizes.settings.row_inset)
         .py(px(10.0))
-        .rounded(cx.theme().resolve_radius(SETTINGS.card_radius))
+        .rounded(
+            cx.theme()
+                .resolve_radius(cx.theme().sizes.settings.card_radius),
+        )
         .border(SETTINGS.border_width)
         .border_color(border)
         .bg(bg)
-        .text_size(cx.theme().scale_font(SETTINGS.description_size))
+        .text_size(cx.theme().settings_font(SETTINGS.description_size))
         .text_color(style.foreground)
         .child(message)
         .into_any_element()

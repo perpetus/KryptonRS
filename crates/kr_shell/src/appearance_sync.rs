@@ -1,9 +1,10 @@
 //! Applies the browser's appearance preferences and interface font to the
 //! GPUI [`Theme`] global, as `NativeAppearance` and `NativeTypography` do for
 //! every native surface: corners, row height, menu density, motion, shadows,
-//! icon pack, two-tone icons, font size, and the interface font family.
+//! icon pack, two-tone icons, font size, the interface font family, and the
+//! desktop look.
 
-use gpui::{App, Rgba};
+use gpui::{App, px};
 use kr_core::model::{
     appearance::{
         AppearanceFlag, AppearancePrefs, IconPack as CoreIconPack, MenuDensity as CoreMenuDensity,
@@ -13,11 +14,12 @@ use kr_core::model::{
         AnimationSpeed, CornerStyle as CoreCornerStyle, ReduceMotion as CoreReduceMotion,
         RowHeight as CoreRowHeight,
     },
+    look::ResolvedLook,
 };
 use kr_ui::{
     Appearance, AppearanceSettings, BUNDLED_FONTS, BundledFontLoader, BundledFontState,
-    CornerStyle, IconPack, MenuDensity, MotionSpeed, ReduceMotion, RowHeight, SystemColors, Theme,
-    Typography,
+    CornerStyle, IconPack, Look, MenuDensity, MotionSpeed, Radii, ReduceMotion, RowHeight, Spacing,
+    Theme, ThemeInputs, Typography,
 };
 
 /// The theme customization the browser's appearance preferences select.
@@ -89,16 +91,48 @@ pub(crate) fn interface_typography(font: Option<&str>, cx: &mut App) -> Typograp
     }
 }
 
-#[derive(PartialEq)]
-pub(crate) struct ThemeSurfaceKey {
-    appearance: Appearance,
-    system: SystemColors,
-    customization: AppearanceSettings,
-    typography: Typography,
-    workspace: Option<(Rgba, f32)>,
-    native: bool,
-    control_accent: Option<Rgba>,
+/// The theme's half of a look.
+const fn theme_look(look: ResolvedLook) -> Look {
+    match look {
+        ResolvedLook::Windows => Look::Windows,
+        ResolvedLook::MacOs => Look::MacOs,
+        ResolvedLook::Gnome => Look::Gnome,
+        ResolvedLook::Plasma => Look::Plasma,
+    }
 }
+
+/// The look's spacing and corners, with the sizes that the layout maths uses
+/// taken from it.
+fn chrome_sizes(look: ResolvedLook) -> (Spacing, Radii) {
+    let (spacing, radii) = theme_look(look)
+        .style()
+        .map_or((Spacing::KRYPTON, Radii::KRYPTON), |style| {
+            (style.spacing, style.corners.radii())
+        });
+    let metrics = look.metrics();
+    (
+        Spacing {
+            sidebar_padding: px(metrics.sidebar_padding),
+            header_height: px(metrics.header_height),
+            single_header_height: px(metrics.single_header_height),
+            toolbar_height: px(metrics.toolbar_height),
+            tab_height: px(metrics.tab_height),
+            button_size: px(metrics.button_size),
+            button_margin: px(metrics.button_margin),
+            ..spacing
+        },
+        Radii {
+            card: px(metrics.card_radius),
+            compact_page: px(metrics.compact_page_radius),
+            minimal_page: px(metrics.minimal_page_radius),
+            ..radii
+        },
+    )
+}
+
+/// What a window's theme was resolved from; it is rebuilt when this changes.
+#[derive(PartialEq)]
+pub(crate) struct ThemeSurfaceKey(ThemeInputs);
 
 impl ThemeSurfaceKey {
     pub(crate) fn resolve(session: &crate::ShellSession, host_theme: bool, cx: &mut App) -> Self {
@@ -140,26 +174,23 @@ impl ThemeSurfaceKey {
         };
         let control_accent = (presented.control_accent.a() != 0)
             .then(|| crate::chrome::backdrop::core_color_to_rgba(presented.control_accent));
-        Self {
+        let look = settings.look();
+        let (spacing, radii) = chrome_sizes(look);
+        Self(ThemeInputs {
+            look: theme_look(look),
             appearance,
             system,
             customization: customization_of(prefs),
             typography: interface_typography(settings.interface_font(), cx),
-            workspace,
-            native: !system.high_contrast && presented.material.kind.is_native(),
+            spacing,
+            radii,
+            workspace_surface: workspace,
+            native_window_material: !system.high_contrast && presented.material.kind.is_native(),
             control_accent,
-        }
+        })
     }
 
     pub(crate) fn theme(&self) -> Theme {
-        Theme::build(
-            self.appearance,
-            self.system,
-            self.customization,
-            self.typography.clone(),
-            self.workspace,
-            self.native,
-            self.control_accent,
-        )
+        Theme::build(self.0.clone())
     }
 }
