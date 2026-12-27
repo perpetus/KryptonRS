@@ -14,7 +14,7 @@ use windows::Win32::{
 ///
 /// The loop runs from the message queue, never inside the pointer event that
 /// asked for it. It ends with the button's release, which it keeps.
-pub(super) fn start(frame: HWND) {
+pub(crate) fn start(frame: HWND) {
     // SAFETY: This only gives up a capture this UI thread's own chrome took.
     if let Err(error) = unsafe { ReleaseCapture() } {
         log::debug!("window move: could not release the pointer: {error}");

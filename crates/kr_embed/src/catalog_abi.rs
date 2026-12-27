@@ -1,32 +1,23 @@
 //! Scoped session updates for catalogs that do not affect native placement.
 
-#[cfg(feature = "embed-shell")]
 use gpui::Context;
 use kr_abi_types::KrResult;
-#[cfg(feature = "embed-shell")]
 use kr_abi_types::KrResult_KR_OK;
 use kr_core::{
     core::result::Result,
     state::store::{Changes, Store},
 };
-#[cfg(feature = "embed-shell")]
 use kr_shell::ShellSession;
 
-use crate::{abi_input::status, spike::Shell};
+use crate::{abi_input::status, shell::Shell};
 
 pub(super) fn publish(
     shell: &Shell,
     mutation: impl FnOnce(&mut Store) -> Result<Changes> + 'static,
 ) -> KrResult {
-    #[cfg(feature = "embed-shell")]
-    {
-        publish_then(shell, mutation, |_, _| {})
-    }
-    #[cfg(not(feature = "embed-shell"))]
-    status(mutation(&mut shell.store.borrow_mut()))
+    publish_then(shell, mutation, |_, _| {})
 }
 
-#[cfg(feature = "embed-shell")]
 pub(super) fn publish_then(
     shell: &Shell,
     mutation: impl FnOnce(&mut Store) -> Result<Changes> + 'static,
@@ -59,7 +50,6 @@ pub(super) fn publish_then(
     KrResult_KR_OK
 }
 
-#[cfg(feature = "embed-shell")]
 fn apply(
     store: &mut Store,
     mutation: impl FnOnce(&mut Store) -> Result<Changes>,

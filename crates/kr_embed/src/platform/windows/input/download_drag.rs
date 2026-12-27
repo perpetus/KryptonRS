@@ -123,7 +123,7 @@ impl InputState {
         }
     }
 
-    pub(super) fn cancel_download_drag(&self) {
+    pub(crate) fn cancel_download_drag(&self) {
         if let Some(cancel) = self.download_drag.borrow().as_ref() {
             cancel.cancel();
         }

@@ -1,16 +1,12 @@
 //! Per-shell render budget accounting and host log emission (`render_stats.cpp`).
 
-#[cfg(feature = "embed-shell")]
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
-#[cfg(feature = "embed-shell")]
 use std::time::Duration;
 use std::time::Instant;
 
-#[cfg(feature = "embed-shell")]
 use gpui::FrameTiming;
 use kr_core::core::env::env_flag;
-#[cfg(feature = "embed-shell")]
 use kr_core::state::render_stats::{RENDER_BUDGET_US, RenderStats};
 use log::Level;
 
@@ -31,7 +27,6 @@ pub(super) fn log_shell_creation(started: Instant) {
 }
 
 /// Per-shell frame timing shared across a shell's chrome surfaces.
-#[cfg(feature = "embed-shell")]
 pub(super) struct ShellRenderStats {
     stats: RefCell<RenderStats>,
     /// Accumulated ABI-driven update time (`apply_in_app` and `update_session_direct`)
@@ -47,7 +42,6 @@ pub(super) struct ShellRenderStats {
     hover_elapsed: Cell<Duration>,
 }
 
-#[cfg(feature = "embed-shell")]
 impl ShellRenderStats {
     pub(super) fn new(created_at: Instant) -> Self {
         let enabled = ui_stats_enabled();
@@ -129,21 +123,18 @@ impl ShellRenderStats {
     }
 }
 
-#[cfg(feature = "embed-shell")]
 fn millis(elapsed: Duration) -> f64 {
     elapsed.as_secs_f64() * 1000.0
 }
 
-#[cfg(feature = "embed-shell")]
 pub(super) struct InputTiming {
     pub(super) shell: crate::registry::ShellId,
     pub(super) started: Instant,
     pub(super) hover: bool,
 }
 
-#[cfg(feature = "embed-shell")]
 impl Drop for InputTiming {
     fn drop(&mut self) {
-        crate::spike::record_input_elapsed(self.shell, self.started.elapsed(), self.hover);
+        crate::shell::record_input_elapsed(self.shell, self.started.elapsed(), self.hover);
     }
 }

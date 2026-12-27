@@ -1,11 +1,6 @@
 //! Embed compact-reveal hover driver and one-shot timer management
 //! (`shell_view.cpp:2987-3021, 3089-3164, 3388-3566`, `shell.cpp:854-924`).
 
-#![expect(
-    unsafe_code,
-    reason = "reads cursor coordinates and foreground/capture HWNDs on the UI thread"
-)]
-
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -25,21 +20,14 @@ use kr_core::{
     },
 };
 use kr_shell::ShellSession;
-use windows::Win32::{
-    Foundation::{HWND, POINT},
-    Graphics::Gdi::ScreenToClient,
-    UI::{
-        Input::KeyboardAndMouse::GetCapture,
-        WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, IsZoomed, WindowFromPoint},
-    },
-};
 
 use crate::{
-    native_input::InputState,
+    input::InputState,
+    platform::{self, NativeWindow},
     reentrancy,
     registry::ShellId,
+    shell::{SHELLS, Shell},
     snapshot::ShellSnapshot,
-    spike::{SHELLS, Shell},
 };
 
 /// The keep-open bits of a mouse press: its button, and the capture it takes.
@@ -107,9 +95,9 @@ impl RevealController {
     }
 
     /// Reads the pointer, the windows and the session for one evaluation.
-    /// Returns `None` when Windows can't place the pointer in the frame.
+    /// Returns `None` when the platform can't place the pointer in the frame.
     fn read(
-        frame: HWND,
+        frame: NativeWindow,
         input: &InputState,
         session: &Entity<ShellSession>,
         snapshot: &RefCell<ShellSnapshot>,
@@ -117,24 +105,13 @@ impl RevealController {
         elapsed: Elapsed,
         cx: &App,
     ) -> Option<Reading> {
-        let mut cursor = POINT::default();
-        // SAFETY: Cursor position query on the UI thread with writable output slot.
-        unsafe { GetCursorPos(&raw mut cursor) }.ok()?;
-        // SAFETY: `cursor` holds current screen coordinates from `GetCursorPos`.
-        let pointer_hwnd = unsafe { WindowFromPoint(cursor) };
-        let owns_pointer = input.owns_window(pointer_hwnd);
-        // SAFETY: `frame` is live on this UI thread while the shell is live.
-        if !unsafe { ScreenToClient(frame, &raw mut cursor) }.as_bool() {
-            return None;
-        }
-        // SAFETY: Read-only foreground query on the UI thread.
-        let foreground = unsafe { GetForegroundWindow() };
-        let foreground_owned = input.owns_window(foreground);
-        // SAFETY: Read-only zoomed-state query on the live frame HWND.
-        let zoomed = unsafe { IsZoomed(frame) }.as_bool();
-        // SAFETY: Read-only capture query on the current UI thread.
-        let capture = unsafe { GetCapture() };
-        let capture_owned = !capture.is_invalid() && input.owns_window(capture);
+        let screen = platform::cursor_position()?;
+        let owns_pointer = input.owns_window(platform::window_at(screen));
+        let cursor = platform::screen_to_client(frame, screen)?;
+        let foreground_owned = input.owns_window(platform::foreground_window());
+        let zoomed = platform::window_zoomed(frame);
+        let capture = platform::capture_window();
+        let capture_owned = !platform::window_invalid(capture) && input.owns_window(capture);
 
         let snap = snapshot.borrow();
         let guard = session.read(cx);
@@ -232,7 +209,7 @@ impl RevealController {
     /// covers the sidebar, so it is never seen on its way out.
     pub(super) fn library_closed(
         &self,
-        frame: HWND,
+        frame: NativeWindow,
         input: &InputState,
         session: &Entity<ShellSession>,
         snapshot: &RefCell<ShellSnapshot>,
@@ -275,7 +252,7 @@ impl RevealController {
     pub(super) fn refresh(
         &self,
         id: ShellId,
-        frame: HWND,
+        frame: NativeWindow,
         input: &InputState,
         session: &Entity<ShellSession>,
         snapshot: &RefCell<ShellSnapshot>,

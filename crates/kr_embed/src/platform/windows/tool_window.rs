@@ -36,7 +36,10 @@ use windows::{
     core::BOOL,
 };
 
-use crate::native_input::{InputState, SurfaceKind, SurfaceRegistration};
+use crate::{
+    input::{InputState, SurfaceKind},
+    platform::input::SurfaceRegistration,
+};
 
 const TOOL_WINDOW_SUBCLASS_ID: usize = 0x4B52_5457; // "KRTW"
 

@@ -1,14 +1,8 @@
 //! Host implementation of `kr_shell::ShellHost` for embedded browser frames.
 
-#![expect(
-    unsafe_code,
-    reason = "places and shows the non-activating 1x1 popup anchor child HWND"
-)]
-
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
-    ffi::c_void,
     rc::Rc,
 };
 
@@ -20,26 +14,20 @@ use gpui::{
 use kr_core::{core::geometry::Rect, layout::window_buttons::WindowButtonTargets};
 use kr_shell::{PopupAnchorCallback, ShellHost, TextInputSurface, ToolWindowKind};
 use log::Level;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::{
-    Foundation::{COLORREF, HWND, POINT},
-    Graphics::Gdi::{ClientToScreen, ScreenToClient},
-    UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-        WS_EX_TRANSPARENT,
-    },
-};
 
 use crate::{
     browser_abi::BrowserCallbacks,
-    hosted_window::hosted_options,
+    input::{InputState, SurfaceKind},
     logging,
-    native_input::{InputState, SurfaceKind, SurfaceRegistration},
+    platform::{
+        self, NativeWindow,
+        hosted_window::hosted_options,
+        input::SurfaceRegistration,
+        native_handle,
+        tool_window::{ToolWindowConfig, ToolWindowHandle, apply_tool_titlebar_theme},
+    },
     snapshot::ShellSnapshot,
     surfaces::SteadySurfaces,
-    tool_window::{ToolWindowConfig, ToolWindowHandle, apply_tool_titlebar_theme},
 };
 
 struct PopupAnchorView;
@@ -52,7 +40,7 @@ impl Render for PopupAnchorView {
 
 #[derive(Default)]
 struct PopupAnchorState {
-    hwnd: Option<HWND>,
+    hwnd: Option<NativeWindow>,
     window: Option<WindowHandle<PopupAnchorView>>,
     registration: Option<SurfaceRegistration>,
     opening: bool,
@@ -65,16 +53,16 @@ struct PopupAnchorState {
 /// to the embedded browser frame.
 pub(super) struct EmbedHost {
     id: crate::registry::ShellId,
-    frame: HWND,
+    frame: NativeWindow,
     theme_owner: Cell<Option<gpui::EntityId>>,
     host: Rc<BrowserCallbacks>,
     input: Rc<InputState>,
     snapshot: Rc<RefCell<ShellSnapshot>>,
     surfaces: RefCell<Option<Rc<SteadySurfaces>>>,
-    popups: RefCell<HashMap<usize, SurfaceRegistration>>,
+    popups: RefCell<HashMap<platform::WindowKey, SurfaceRegistration>>,
     tool_windows: RefCell<HashMap<ToolWindowKind, ToolWindowHandle>>,
-    active_popup: Cell<Option<HWND>>,
-    page_share: RefCell<Option<kr_platform_win::PageShare>>,
+    active_popup: Cell<Option<NativeWindow>>,
+    page_share: RefCell<Option<platform::PageShare>>,
     alive: Rc<Cell<bool>>,
     popup_anchor: Rc<RefCell<PopupAnchorState>>,
 }
@@ -82,7 +70,7 @@ pub(super) struct EmbedHost {
 impl EmbedHost {
     pub(super) fn new(
         id: crate::registry::ShellId,
-        frame: HWND,
+        frame: NativeWindow,
         host: Rc<BrowserCallbacks>,
         input: Rc<InputState>,
         snapshot: Rc<RefCell<ShellSnapshot>>,
@@ -128,8 +116,7 @@ impl EmbedHost {
             (anchor.visible, anchor.hwnd)
         };
         if visible && let Some(hwnd) = hwnd {
-            // SAFETY: The 1x1 anchor stays on this UI thread and hides without activation.
-            let _was_visible = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            platform::hide_window(hwnd);
             self.popup_anchor.borrow_mut().visible = false;
         }
     }
@@ -157,8 +144,7 @@ impl EmbedHost {
         }
         self.popup_anchor.borrow_mut().pending_hide = false;
         if let Some(hwnd) = hwnd {
-            // SAFETY: The 1x1 anchor stays on this UI thread and hides without activation.
-            let _was_visible = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            platform::hide_window(hwnd);
             self.popup_anchor.borrow_mut().visible = false;
         }
     }
@@ -171,7 +157,7 @@ impl EmbedHost {
             if !self.alive.get() {
                 return;
             }
-            let key = hwnd.0.addr();
+            let key = platform::window_key(hwnd);
             let registered = self.popups.borrow().contains_key(&key);
             if !registered {
                 match SurfaceRegistration::new(hwnd, &self.input, SurfaceKind::GrabbingPopup) {
@@ -199,11 +185,11 @@ impl EmbedHost {
         }
     }
 
-    pub(super) fn on_popup_destroyed(&self, hwnd: HWND) {
+    pub(super) fn on_popup_destroyed(&self, hwnd: NativeWindow) {
         if self.active_popup.get() == Some(hwnd) {
             self.active_popup.set(None);
         }
-        let _removed = self.popups.borrow_mut().remove(&hwnd.0.addr());
+        let _removed = self.popups.borrow_mut().remove(&platform::window_key(hwnd));
         self.release_popup_anchor_if_idle();
     }
 
@@ -248,14 +234,14 @@ impl EmbedHost {
         }
     }
 
-    fn show_anchor_hwnd(&self, hwnd: HWND) {
+    fn show_anchor_hwnd(&self, hwnd: NativeWindow) {
         let snap = self.snapshot.borrow();
         place_and_show_anchor(hwnd, &snap, &self.popup_anchor);
     }
 }
 
 fn place_and_show_anchor(
-    hwnd: HWND,
+    hwnd: NativeWindow,
     snap: &ShellSnapshot,
     popup_anchor: &RefCell<PopupAnchorState>,
 ) {
@@ -271,18 +257,7 @@ fn place_and_show_anchor(
     let px_coord = |value: f32| (value * scale).round() as i32;
     let left = px_coord(snap.window.client.x);
     let top = px_coord(snap.window.client.y);
-    // SAFETY: The 1x1 popup anchor is a hosted child owned on this UI thread.
-    if let Err(error) = unsafe {
-        SetWindowPos(
-            hwnd,
-            None,
-            left,
-            top,
-            1,
-            1,
-            SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
-        )
-    } {
+    if let Err(error) = platform::place_popup_anchor(hwnd, left, top) {
         logging::write(
             Level::Error,
             &format!("embed: placing 1x1 popup anchor failed: {error}"),
@@ -314,25 +289,25 @@ impl ShellHost for EmbedHost {
         for (hwnd, dark) in updates.into_iter().flatten() {
             apply_tool_titlebar_theme(hwnd, dark);
         }
-        kr_platform_win::winappsdk::sync_window_backdrops(owner, cx);
+        platform::sync_window_backdrops(owner, cx);
     }
 
     fn new_clipboard_link(&self) -> Option<String> {
-        kr_platform_win::new_clipboard_link()
+        platform::new_clipboard_link()
     }
 
     fn can_share_page(&self) -> bool {
-        self.alive.get() && kr_platform_win::PageShare::is_supported()
+        self.alive.get() && platform::PageShare::is_supported()
     }
 
     fn share_page(&self, url: &str, title: &str) {
         let previous = self.page_share.take();
         drop(previous);
         if self.alive.get() {
-            match kr_platform_win::PageShare::show(self.frame, url, title) {
+            match platform::PageShare::show(self.frame, url, title) {
                 Ok(share) if self.alive.get() => *self.page_share.borrow_mut() = Some(share),
                 Ok(_) => {}
-                Err(error) => log::warn!("notification: Windows Share failed: {error}"),
+                Err(error) => log::warn!("notification: {} failed: {error}", platform::SHARE_NAME),
             }
         }
     }
@@ -345,17 +320,7 @@ impl ShellHost for EmbedHost {
         let frame = self.input.frame();
         cx.update_window(parent, |_, window, _| {
             let hwnd = native_handle(window)?;
-            let mut origin = POINT::default();
-            // SAFETY: Both windows belong to this UI thread and the point is writable.
-            if !unsafe { ClientToScreen(hwnd, &raw mut origin) }.as_bool() {
-                return None;
-            }
-            // SAFETY: The registered frame is live and origin is writable.
-            if !unsafe { ScreenToClient(frame, &raw mut origin) }.as_bool() {
-                return None;
-            }
-            let scale = window.scale_factor();
-            Some((origin.x as f32 / scale, origin.y as f32 / scale))
+            platform::popup_parent_origin(window, hwnd, frame)
         })
         .ok()?
     }
@@ -364,7 +329,8 @@ impl ShellHost for EmbedHost {
         let source = native_handle(window)?;
         self.alive
             .get()
-            .then(|| self.input.download_file_drag(source))
+            .then(|| platform::input::download_file_drag(&self.input, source))
+            .flatten()
     }
 
     fn set_window_buttons(&self, targets: WindowButtonTargets) {
@@ -379,7 +345,7 @@ impl ShellHost for EmbedHost {
 
     fn start_window_move(&self) {
         if self.alive.get() {
-            crate::window_move::start(self.frame);
+            platform::window_move::start(self.frame);
         }
     }
 
@@ -410,7 +376,7 @@ impl ShellHost for EmbedHost {
                 // Grabbing `AnchoredPopup` windows show asynchronously (`show_initially` /
                 // `apply_pending_anchored_show`, `window.rs:899-906, 1453-1467`) after
                 // `prepare_show` / `CommandBarView::new` schedules `set_text_input`. Pass the
-                // popup HWND so Win32 focus is verified/completed after `ShowWindow(SW_SHOW)`.
+                // popup NativeWindow so Win32 focus is verified/completed after `ShowWindow(SW_SHOW)`.
                 self.input.enter_popup_text_focus(self.active_popup.get());
             }
             None => {
@@ -563,7 +529,7 @@ impl ShellHost for EmbedHost {
         let Some(hwnd) = native_handle(window) else {
             return;
         };
-        let key = hwnd.0.addr();
+        let key = platform::window_key(hwnd);
         if !open {
             self.input.leave_glance_prompt(hwnd);
             let _registration = self.popups.borrow_mut().remove(&key);
@@ -582,7 +548,7 @@ impl ShellHost for EmbedHost {
         let Some(hwnd) = native_handle(window) else {
             return;
         };
-        let key = hwnd.0.addr();
+        let key = platform::window_key(hwnd);
         if !open {
             let _registration = self.popups.borrow_mut().remove(&key);
             self.release_popup_anchor_if_idle();
@@ -603,7 +569,7 @@ impl ShellHost for EmbedHost {
 
     fn trace_boost_popup(&self, window: &Window, serial: Option<u32>) {
         if let Some(hwnd) = native_handle(window) {
-            crate::native_input::trace_boost_popup(hwnd, serial);
+            platform::input::trace_boost_popup(hwnd, serial);
         }
     }
 
@@ -613,7 +579,7 @@ impl ShellHost for EmbedHost {
         target: Option<kr_shell::FlyoutLightDismiss>,
     ) {
         if let Some(hwnd) = native_handle(window) {
-            crate::native_input::set_flyout_light_dismiss(hwnd, target);
+            platform::input::set_flyout_light_dismiss(hwnd, target);
         }
     }
 
@@ -625,40 +591,7 @@ impl ShellHost for EmbedHost {
         let Some(hwnd) = native_handle(window) else {
             return;
         };
-        // Passive display-only popups (`tab_preview`, `notification`) never take
-        // focus and pass every pointer event straight through to the page/chrome
-        // below (`fast/popup_host/panel.rs:6`, `tab_preview_surface.cpp:31-33`).
-        // SAFETY: Reads extended window styles on a popup owned by this UI thread.
-        let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
-        let (Ok(ex_flags), Ok(transparent)) = (
-            isize::try_from(WS_EX_NOACTIVATE.0 | WS_EX_LAYERED.0),
-            isize::try_from(WS_EX_TRANSPARENT.0),
-        ) else {
-            return;
-        };
-        let next = if interactive {
-            (ex | ex_flags) & !transparent
-        } else {
-            ex | ex_flags | transparent
-        };
-        // SAFETY: Updates extended window styles on a popup owned by this UI thread.
-        let _prev = unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next) };
-        // A layered DirectComposition window draws nothing until given an alpha
-        // (`fast/popup_host/panel.rs:116-117`).
-        // SAFETY: Configures full opacity on the layered popup owned by this UI thread.
-        let _alpha = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) };
-        // SAFETY: Applies the updated frame styles without moving, resizing, or activating.
-        let _applied = unsafe {
-            SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            )
-        };
+        platform::configure_notification_popup(hwnd, interactive);
     }
 
     fn configure_tool_window(
@@ -692,13 +625,13 @@ impl ShellHost for EmbedHost {
         let input = Rc::clone(&self.input);
         let on_close = Box::new(move || {
             input.queue_hover_refresh();
-            crate::spike::dismiss_tool_window_from_host(shell_id, kind);
+            crate::shell::input_actions::dismiss_tool_window_from_host(shell_id, kind);
         });
         match ToolWindowHandle::attach(hwnd, self.frame, &self.input, config, on_close) {
             Ok(handle) => {
                 if kind == ToolWindowKind::Settings {
-                    crate::settings_window::apply_settings_styles(hwnd);
-                    crate::settings_window::center_settings_on_owner(hwnd, self.frame);
+                    platform::settings_window::apply_settings_styles(hwnd);
+                    platform::settings_window::center_settings_on_owner(hwnd, self.frame);
                 }
                 self.tool_windows.borrow_mut().insert(kind, handle);
             }
@@ -712,7 +645,7 @@ impl ShellHost for EmbedHost {
     }
 
     fn deactivated_by_outside_press(&self, window: &Window) -> bool {
-        native_handle(window).is_some_and(crate::settings_window::outside_press)
+        native_handle(window).is_some_and(platform::settings_window::outside_press)
     }
 
     fn tool_window_visibility_changed(&self, kind: ToolWindowKind, window: &Window, visible: bool) {
@@ -729,24 +662,16 @@ impl ShellHost for EmbedHost {
                     (snap.theme_dark, snap.theme_high_contrast)
                 };
                 if kind == ToolWindowKind::Settings {
-                    crate::settings_window::center_settings_on_owner(hwnd, self.frame);
+                    platform::settings_window::center_settings_on_owner(hwnd, self.frame);
                 }
                 handle.set_titlebar_theme(dark, high_contrast);
                 handle.show_and_activate();
             } else {
                 if kind == ToolWindowKind::Settings {
-                    crate::settings_window::hand_back_before_hide(hwnd, self.frame);
+                    platform::settings_window::hand_back_before_hide(hwnd, self.frame);
                 }
                 handle.hide();
             }
         }
     }
-}
-
-fn native_handle(window: &Window) -> Option<HWND> {
-    let raw = HasWindowHandle::window_handle(window).ok()?;
-    let RawWindowHandle::Win32(raw) = raw.as_raw() else {
-        return None;
-    };
-    Some(HWND(raw.hwnd.get() as *mut c_void))
 }

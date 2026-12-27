@@ -1,5 +1,5 @@
 //! Settings-specific Win32 window rules layered on top of
-//! [`crate::tool_window::ToolWindowHandle`] (`settings_window.cpp:350-351,
+//! [`crate::platform::tool_window::ToolWindowHandle`] (`settings_window.cpp:350-351,
 //! 417-420, 876-896`).
 
 #![expect(
@@ -24,7 +24,7 @@ use windows::Win32::{
     },
 };
 
-use crate::tool_window::ToolWindowConfig;
+use crate::platform::tool_window::ToolWindowConfig;
 
 #[expect(
     clippy::cast_possible_truncation,
@@ -36,7 +36,7 @@ fn rounded_px(value: f32) -> i32 {
 
 /// Strips `WS_MAXIMIZEBOX | WS_MINIMIZEBOX` so Settings behaves like KryptonUI's
 /// fixed-chrome tool window (`settings_window.cpp:350-351`).
-pub(super) fn apply_settings_styles(hwnd: HWND) {
+pub(crate) fn apply_settings_styles(hwnd: HWND) {
     let Ok(strip_mask) = isize::try_from(WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0) else {
         return;
     };
@@ -64,7 +64,7 @@ pub(super) fn apply_settings_styles(hwnd: HWND) {
 /// Centers `hwnd` over `frame` inside the monitor work area using
 /// `kr_core::presentation::settings::geometry::settings_window_bounds`
 /// (`settings_window.cpp:417-420`).
-pub(super) fn center_settings_on_owner(hwnd: HWND, frame: HWND) {
+pub(crate) fn center_settings_on_owner(hwnd: HWND, frame: HWND) {
     let scale = ToolWindowConfig::scale_for(frame);
     if !scale.is_finite() || scale <= 0.0 {
         return;
@@ -105,7 +105,7 @@ pub(super) fn center_settings_on_owner(hwnd: HWND, frame: HWND) {
 /// Returns activation to the owner frame *before* hiding Settings so Windows
 /// never activates an unrelated window in z-order (`settings_window.cpp:876-896`,
 /// AGENTS.md popup focus rule).
-pub(super) fn hand_back_before_hide(hwnd: HWND, frame: HWND) {
+pub(crate) fn hand_back_before_hide(hwnd: HWND, frame: HWND) {
     // SAFETY: Read-only foreground query on the UI thread.
     if unsafe { GetForegroundWindow() } == hwnd {
         // SAFETY: Queries the root owner window for `frame`.
@@ -123,7 +123,7 @@ pub(super) fn hand_back_before_hide(hwnd: HWND, frame: HWND) {
 /// Whether a pointer button is held over a window that is neither Settings
 /// nor owned by it, such as its dropdown popups (`settings_window.cpp:248-263,
 /// 385-389`). Only such a press light-dismisses Settings.
-pub(super) fn outside_press(settings: HWND) -> bool {
+pub(crate) fn outside_press(settings: HWND) -> bool {
     let pressed = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
         .into_iter()
         // SAFETY: Reads the asynchronous button state on the UI thread.

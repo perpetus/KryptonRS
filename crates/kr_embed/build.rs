@@ -17,7 +17,7 @@ use kr_gpui_patches::{EDIT_BRANCH, Layout, State};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let spike = env::var_os("CARGO_FEATURE_EMBED_SPIKE").is_some();
+    let embed = env::var_os("CARGO_FEATURE_EMBED_SHELL").is_some();
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
         && env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() == Ok("64")
@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             2,
             &root.join("krypton_ui.manifest"),
         );
-        if spike {
+        if embed {
             embed_manifest(
                 "rustc-link-arg-bin=kr_embed_spike",
                 1,
@@ -37,7 +37,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
         }
     }
-    if !spike {
+    let supported_target = matches!(
+        env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("windows" | "linux" | "macos")
+    ) && env::var("CARGO_CFG_TARGET_POINTER_WIDTH").as_deref() == Ok("64");
+    if !embed || !supported_target {
         return Ok(());
     }
     let layout = Layout::new(root.join("../.."));

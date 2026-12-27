@@ -21,7 +21,7 @@ use kr_core::{
 use crate::{
     abi_input::{Record, field, owned},
     catalog_abi::publish,
-    spike::with_result,
+    shell::with_result,
 };
 
 pub(super) fn install(ui: &mut KrShellUI) {
@@ -35,7 +35,6 @@ unsafe extern "C" fn upsert(handle: *mut c_void, input: *const KrMediaSession) -
         let Some(session) = (unsafe { read_session(input) }) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             let id = session.id;
             crate::catalog_abi::publish_then(
@@ -44,8 +43,6 @@ unsafe extern "C" fn upsert(handle: *mut c_void, input: *const KrMediaSession) -
                 move |session, cx| session.schedule_media_reveal(id, cx),
             )
         }
-        #[cfg(not(feature = "embed-shell"))]
-        publish(shell, move |store| store.upsert_media_session(session))
     })
 }
 

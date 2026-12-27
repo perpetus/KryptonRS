@@ -9,7 +9,7 @@ use log::Level;
 use crate::{
     address_abi, logging,
     registry::ShellId,
-    spike::{SHELLS, Shell},
+    shell::{SHELLS, Shell},
 };
 
 impl Shell {

@@ -12,11 +12,8 @@ use kr_abi_types::{
     KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_ERR_UNSUPPORTED, KrShellUI, KrSpace,
     KrSpaceProfile, KrWorkspaceTheme,
 };
-#[cfg(feature = "embed-shell")]
 use kr_abi_types::{KrResult_KR_OK, KrStr, KrTabId};
-#[cfg(feature = "embed-shell")]
 use kr_core::core::ids::TabId;
-#[cfg(feature = "embed-shell")]
 use kr_core::state::store::Changes;
 use kr_core::{
     core::{
@@ -32,7 +29,7 @@ use kr_core::{
 
 use crate::{
     abi_input::{Record, field, owned, records, status, variant},
-    spike::{with_result, with_shell},
+    shell::{with_result, with_shell},
 };
 
 const _: () = assert!(DEFAULT_SPACE == 1 && KR_DEFAULT_SPACE == 1);
@@ -43,7 +40,6 @@ pub(super) fn install(table: &mut KrShellUI) {
     table.set_workspace_theme = Some(set_workspace_theme);
     table.show_theme_editor = Some(show_theme_editor);
     table.show_workspace_editor = Some(show_workspace_editor);
-    #[cfg(feature = "embed-shell")]
     {
         table.show_tab_icon_editor = Some(show_tab_icon_editor);
     }
@@ -78,14 +74,9 @@ unsafe extern "C" fn set_spaces(
             .collect::<Option<Vec<_>>>();
         if let Some(spaces) = spaces {
             let active_space = SpaceId::from_raw(active);
-            #[cfg(feature = "embed-shell")]
             {
                 shell.snapshot_mut().record_spaces(&spaces, active_space);
                 shell.mutate_session_changes(move |store| store.set_spaces(spaces, active_space));
-            }
-            #[cfg(not(feature = "embed-shell"))]
-            {
-                let _changes = shell.store.borrow_mut().set_spaces(spaces, active_space);
             }
         }
     });
@@ -106,7 +97,6 @@ unsafe extern "C" fn set_workspace_theme(
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
         let space = SpaceId::from_raw(space);
-        #[cfg(feature = "embed-shell")]
         {
             let deferred_theme = theme.clone();
             if let Some(result) = shell.try_mutate_session(move |store, _| {
@@ -127,8 +117,6 @@ unsafe extern "C" fn set_workspace_theme(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().set_workspace_theme(space, theme))
     })
 }
 
@@ -175,7 +163,6 @@ fn read_theme(record: &Record<'_, KrWorkspaceTheme>) -> Option<WorkspaceTheme> {
 
 extern "C" fn show_theme_editor(handle: *mut c_void, space: u64) -> KrResult {
     let space = SpaceId::from_raw(space);
-    #[cfg(feature = "embed-shell")]
     {
         with_result(handle, |shell| {
             if !shell.host.can_edit_workspace_theme() {
@@ -190,15 +177,10 @@ extern "C" fn show_theme_editor(handle: *mut c_void, space: u64) -> KrResult {
             KrResult_KR_OK
         })
     }
-    #[cfg(not(feature = "embed-shell"))]
-    {
-        show_editor(handle, space, true)
-    }
 }
 
 extern "C" fn show_workspace_editor(handle: *mut c_void, space: u64) -> KrResult {
     let space = SpaceId::from_raw(space);
-    #[cfg(feature = "embed-shell")]
     {
         with_result(handle, |shell| {
             if !shell.host.can_edit_workspaces() {
@@ -211,18 +193,12 @@ extern "C" fn show_workspace_editor(handle: *mut c_void, space: u64) -> KrResult
             KrResult_KR_OK
         })
     }
-    #[cfg(not(feature = "embed-shell"))]
-    {
-        show_editor(handle, space, false)
-    }
 }
 
 /// The longest icon the contract accepts, in UTF-8 bytes.
-#[cfg(feature = "embed-shell")]
 const MAX_ICON_BYTES: usize = 128;
 
 /// Opens the icon picker for one tab (`abi_bridge.cpp:996`).
-#[cfg(feature = "embed-shell")]
 unsafe extern "C" fn show_tab_icon_editor(
     handle: *mut c_void,
     tab: KrTabId,
@@ -247,31 +223,12 @@ unsafe extern "C" fn show_tab_icon_editor(
     })
 }
 
-#[cfg(not(feature = "embed-shell"))]
-fn show_editor(handle: *mut c_void, space: Option<SpaceId>, use_active: bool) -> KrResult {
-    with_result(handle, |shell| {
-        let store = shell.store.borrow();
-        let workspaces = store.workspaces();
-        let space = if use_active {
-            space.or_else(|| workspaces.active())
-        } else {
-            space
-        };
-        if space.is_some_and(|id| workspaces.find(id).is_none()) {
-            return KrResult_KR_ERR_INVALID_ARGUMENT;
-        }
-        // The embed spike has no editor root to mount.
-        KrResult_KR_ERR_UNSUPPORTED
-    })
-}
-
 extern "C" fn space_draft_ready(
     handle: *mut c_void,
     request: u64,
     space: u64,
     result: KrResult,
 ) -> KrResult {
-    #[cfg(feature = "embed-shell")]
     {
         with_result(handle, |shell| {
             let Some(request) = std::num::NonZeroU64::new(request) else {
@@ -286,11 +243,6 @@ extern "C" fn space_draft_ready(
             });
             KrResult_KR_OK
         })
-    }
-    #[cfg(not(feature = "embed-shell"))]
-    {
-        let _ = (handle, request, space, result);
-        KrResult_KR_ERR_UNSUPPORTED
     }
 }
 
@@ -359,14 +311,6 @@ unsafe extern "C" fn set_space_profiles(
         else {
             return;
         };
-        #[cfg(feature = "embed-shell")]
         shell.mutate_session_changes(move |store| store.set_space_profiles(choices, profiles));
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _changes = shell
-                .store
-                .borrow_mut()
-                .set_space_profiles(choices, profiles);
-        }
     });
 }

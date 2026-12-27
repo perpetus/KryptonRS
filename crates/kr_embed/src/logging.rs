@@ -19,9 +19,9 @@ use std::{
     thread,
 };
 
+use crate::platform;
 use kr_abi_types::{KrBrowser, KrStr};
 use log::{Level, LevelFilter, Log, Metadata, Record};
-use windows::{Win32::System::Diagnostics::Debug::OutputDebugStringA, core::PCSTR};
 
 const INFO_SUBSYSTEMS: &[&str] = &[
     "kr_platform_win::winappsdk",
@@ -83,8 +83,7 @@ fn install_panic_hook() {
         }
         .into_bytes();
         line.push(0);
-        // SAFETY: The buffer is terminated and remains live until the debugger call returns.
-        unsafe { OutputDebugStringA(PCSTR(line.as_ptr())) };
+        platform::debug_output(&line);
         previous(info);
     }));
 }
@@ -171,8 +170,7 @@ pub(super) fn write(level: Level, message: &str) {
         let _written = io::stderr().lock().write_all(&line);
     }
     line.push(0);
-    // SAFETY: The buffer is terminated and remains live until the debugger call returns.
-    unsafe { OutputDebugStringA(PCSTR(line.as_ptr())) };
+    platform::debug_output(&line);
 
     if level >= 2
         && let Some(Sink { context, callback }) = sink

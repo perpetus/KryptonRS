@@ -5,7 +5,8 @@ use std::cell::Cell;
 
 use kr_core::model::window::AnchorTarget;
 
-use super::{FocusOwner, GetFocus, InputState, SurfaceKind, route};
+use super::{FocusOwner, InputState};
+use crate::platform::input;
 
 /// Focus the host asked for, good until the next key, press or activation.
 #[derive(Clone, Copy)]
@@ -53,10 +54,7 @@ impl InputState {
             return true;
         }
         self.focus.borrow().owner() == FocusOwner::KeyboardChrome
-            // SAFETY: Read-only focus query on this UI thread.
-            && route(unsafe { GetFocus() }).is_some_and(|route| {
-                route.owner.id == self.id && route.surface == Some(SurfaceKind::Chrome)
-            })
+            && input::keyboard_in_chrome(self.id)
     }
 
     /// Whether the page has taken the keyboard back since the last call.
@@ -64,14 +62,14 @@ impl InputState {
         self.keyboard.left.replace(false)
     }
 
-    pub(super) fn note_keyboard_in_chrome(&self) {
+    pub(crate) fn note_keyboard_in_chrome(&self) {
         self.keyboard.in_chrome.set(true);
         self.keyboard.left.set(false);
     }
 
     /// Focus moved from the browser's own surfaces, a menu included, to the page
     /// or another window.
-    pub(super) fn note_keyboard_left_chrome(&self) {
+    pub(crate) fn note_keyboard_left_chrome(&self) {
         if self.keyboard.in_chrome.replace(false) {
             self.keyboard.left.set(true);
             self.queue_hover_refresh();

@@ -22,7 +22,7 @@ use kr_core::{
 
 use crate::{
     abi_input::{Record, field, owned, status, variant},
-    spike::with_result,
+    shell::with_result,
 };
 
 pub(super) fn install(table: &mut KrShellUI) {
@@ -63,7 +63,6 @@ unsafe extern "C" fn upsert_import_source(
             name,
             icon: ImageId::from_raw(icon),
         };
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) = shell.try_mutate_session(|store, _| {
                 match store.upsert_import_source(source.clone()) {
@@ -78,8 +77,6 @@ unsafe extern "C" fn upsert_import_source(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().upsert_import_source(source))
     })
 }
 
@@ -91,7 +88,6 @@ unsafe extern "C" fn remove_import_source(
         let Some(id) = ImportSourceId::from_raw(raw_id) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) =
                 shell.try_mutate_session(|store, _| match store.remove_import_source(id) {
@@ -106,8 +102,6 @@ unsafe extern "C" fn remove_import_source(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().remove_import_source(id))
     })
 }
 
@@ -145,7 +139,6 @@ unsafe extern "C" fn set_import_progress(
             phase,
             fraction,
         };
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) =
                 shell.try_mutate_session(|store, _| match store.set_import_progress(progress) {
@@ -162,7 +155,5 @@ unsafe extern "C" fn set_import_progress(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().set_import_progress(progress))
     })
 }

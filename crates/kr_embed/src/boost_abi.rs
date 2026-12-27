@@ -20,7 +20,7 @@ use kr_core::{
 
 use crate::{
     abi_input::{Record, field, owned, variant},
-    spike::with_result,
+    shell::with_result,
 };
 
 pub(super) fn install(table: &mut KrShellUI) {

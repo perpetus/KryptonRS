@@ -8,13 +8,10 @@
 use std::{ffi::c_void, mem::size_of, num::NonZeroU32};
 
 use gpui::App;
-#[cfg(not(feature = "embed-shell"))]
-use kr_abi_types::KrResult_KR_ERR_UNSUPPORTED;
 use kr_abi_types::{
     KrAddressEdit, KrNativeFocus, KrResult, KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_OK,
     KrShellUI, KrStr, KrSuggestion, KrSuggestionClassification,
 };
-#[cfg(feature = "embed-shell")]
 use kr_core::state::store::Changes;
 use kr_core::{
     core::{
@@ -29,12 +26,10 @@ use kr_core::{
     state::store::{AddressEffects, AddressSubmitAction, FocusAddressPlan, LauncherAction, Store},
 };
 
-#[cfg(not(feature = "embed-shell"))]
-use crate::reentrancy;
 use crate::{
     abi_input::{Record, field, owned, records, status, variant},
     browser_abi::OwnedAddressState,
-    spike::{Shell, with_live, with_result, with_shell},
+    shell::{Shell, with_live, with_result, with_shell},
 };
 
 pub(super) fn install(table: &mut KrShellUI) {
@@ -58,7 +53,6 @@ pub(super) fn snapshot_address_state(
         .then(|| OwnedAddressState::from_snapshot(store.address_state()))
 }
 
-#[cfg(feature = "embed-shell")]
 pub(super) fn schedule_effects(
     shell: &Shell,
     effects: AddressEffects,
@@ -110,10 +104,7 @@ pub(super) fn dispatch_effects(
     if let Some(query) = &effects.query_suggestions {
         shell.host.query_suggestions(cx, query.request, &query.text);
     }
-    #[cfg(feature = "embed-shell")]
     let command_bar_open = shell.snapshot().command_bar_open;
-    #[cfg(not(feature = "embed-shell"))]
-    let command_bar_open = shell.store.borrow().command_bar().open;
     if effects.focus_page && !command_bar_open {
         shell.host.focus_page(cx);
     }
@@ -121,57 +112,29 @@ pub(super) fn dispatch_effects(
 
 extern "C" fn focus_address(handle: *mut c_void, select_all: bool) {
     with_shell(handle, (), |shell| {
-        #[cfg(feature = "embed-shell")]
-        {
-            let generation = shell.address_focus_generation(false);
-            let supports_snapshots = shell.host.supports_suggestion_snapshots();
-            shell.mutate_session(
-                move |store, _| match store.focus_address(select_all, supports_snapshots) {
-                    FocusAddressPlan::Defer => {
-                        let pending =
-                            generation.and_then(|value| store.queue_automatic_address_focus(value));
-                        (Changes::EMPTY, (pending, None))
-                    }
-                    FocusAddressPlan::Immediate(effects) => {
-                        let state = snapshot_address_state(store, &effects);
-                        (effects.changes, (None, Some((effects, state))))
-                    }
-                },
-                |shell, (pending, deferred), cx| {
-                    if let Some(pending) = pending {
-                        shell.defer_address_focus(pending);
-                    }
-                    if let Some((effects, state)) = deferred {
-                        schedule_effects(shell, effects, state, cx);
-                    }
-                },
-            );
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let mut store = shell.store.borrow_mut();
-            match store.focus_address(select_all, shell.host.supports_suggestion_snapshots()) {
+        let generation = shell.address_focus_generation(false);
+        let supports_snapshots = shell.host.supports_suggestion_snapshots();
+        shell.mutate_session(
+            move |store, _| match store.focus_address(select_all, supports_snapshots) {
                 FocusAddressPlan::Defer => {
-                    let pending = shell
-                        .address_focus_generation(false)
-                        .and_then(|generation| store.queue_automatic_address_focus(generation));
-                    drop(store);
-                    if let Some(pending) = pending {
-                        shell.defer_address_focus(pending);
-                    }
+                    let pending =
+                        generation.and_then(|value| store.queue_automatic_address_focus(value));
+                    (Changes::EMPTY, (pending, None))
                 }
                 FocusAddressPlan::Immediate(effects) => {
-                    let state = snapshot_address_state(&store, &effects);
-                    drop(store);
-                    let shell_id = shell.id;
-                    reentrancy::defer_or_run(&shell.app, Some(shell_id), move |cx| {
-                        with_live(shell_id, |live| {
-                            dispatch_effects(live, &effects, state.as_ref(), cx);
-                        });
-                    });
+                    let state = snapshot_address_state(store, &effects);
+                    (effects.changes, (None, Some((effects, state))))
                 }
-            }
-        }
+            },
+            |shell, (pending, deferred), cx| {
+                if let Some(pending) = pending {
+                    shell.defer_address_focus(pending);
+                }
+                if let Some((effects, state)) = deferred {
+                    schedule_effects(shell, effects, state, cx);
+                }
+            },
+        );
     });
 }
 
@@ -181,7 +144,6 @@ extern "C" fn set_address_text(handle: *mut c_void, value: KrStr, select_all: bo
         let Some(text) = (unsafe { owned(value) }) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             shell.snapshot_mut().record_command_bar_open(true);
             shell.mutate_session(
@@ -193,57 +155,27 @@ extern "C" fn set_address_text(handle: *mut c_void, value: KrStr, select_all: bo
                 |shell, (effects, state), cx| schedule_effects(shell, effects, state, cx),
             );
         }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let mut store = shell.store.borrow_mut();
-            let effects = store.set_address_text(text, select_all);
-            let state = snapshot_address_state(&store, &effects);
-            drop(store);
-            let shell_id = shell.id;
-            reentrancy::defer_or_run(&shell.app, Some(shell_id), move |cx| {
-                with_live(shell_id, |live| {
-                    dispatch_effects(live, &effects, state.as_ref(), cx);
-                });
-            });
-        }
         KrResult_KR_OK
     })
 }
 
 extern "C" fn dismiss_address(handle: *mut c_void) {
     with_shell(handle, (), |shell| {
-        #[cfg(feature = "embed-shell")]
-        {
-            shell.snapshot_mut().record_command_bar_open(false);
-            shell.mutate_session(
-                move |store, _| {
-                    let effects = store.dismiss_address();
-                    let state = snapshot_address_state(store, &effects);
-                    (effects.changes, (effects, state))
-                },
-                |shell, (effects, state), cx| schedule_effects(shell, effects, state, cx),
-            );
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let mut store = shell.store.borrow_mut();
-            let effects = store.dismiss_address();
-            let state = snapshot_address_state(&store, &effects);
-            drop(store);
-            let shell_id = shell.id;
-            reentrancy::defer_or_run(&shell.app, Some(shell_id), move |cx| {
-                with_live(shell_id, |live| {
-                    dispatch_effects(live, &effects, state.as_ref(), cx);
-                });
-            });
-        }
+        shell.snapshot_mut().record_command_bar_open(false);
+        shell.mutate_session(
+            move |store, _| {
+                let effects = store.dismiss_address();
+                let state = snapshot_address_state(store, &effects);
+                (effects.changes, (effects, state))
+            },
+            |shell, (effects, state), cx| schedule_effects(shell, effects, state, cx),
+        );
     });
 }
 
 extern "C" fn open_launcher(handle: *mut c_void) {
     with_shell(handle, (), |shell| {
         let supports_snapshots = shell.host.supports_suggestion_snapshots();
-        #[cfg(feature = "embed-shell")]
         shell.mutate_session(
             move |store, _| {
                 let outcome = store.open_launcher(supports_snapshots);
@@ -261,25 +193,6 @@ extern "C" fn open_launcher(handle: *mut c_void) {
                 }
             },
         );
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let mut store = shell.store.borrow_mut();
-            let outcome = store.open_launcher(supports_snapshots);
-            let state = snapshot_address_state(&store, &outcome.address);
-            drop(store);
-            let shell_id = shell.id;
-            reentrancy::defer_or_run(&shell.app, Some(shell_id), move |cx| {
-                with_live(shell_id, |live| {
-                    dispatch_effects(live, &outcome.address, state.as_ref(), cx);
-                    match outcome.action {
-                        LauncherAction::None => {}
-                        LauncherAction::NewTab | LauncherAction::OpenAgentChatOrNewTab => {
-                            live.host.new_tab(cx);
-                        }
-                    }
-                });
-            });
-        }
     });
 }
 
@@ -311,7 +224,6 @@ unsafe extern "C" fn set_address_edit(
             composing: false,
         };
         let request = NonZeroU32::new(request);
-        #[cfg(feature = "embed-shell")]
         {
             let deferred_text = text.clone();
             if let Some(result) = shell.try_mutate_session(|store, _| {
@@ -332,13 +244,6 @@ unsafe extern "C" fn set_address_edit(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(
-            shell
-                .store
-                .borrow_mut()
-                .set_address_edit(request, revision, text, selection),
-        )
     })
 }
 
@@ -357,15 +262,7 @@ unsafe extern "C" fn set_suggestions(
         let Some(suggestions) = (unsafe { read_suggestions(input, count, stride) }) else {
             return;
         };
-        #[cfg(feature = "embed-shell")]
         shell.mutate_session_changes(move |store| store.set_suggestions(request, suggestions));
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _changes = shell
-                .store
-                .borrow_mut()
-                .set_suggestions(request, suggestions);
-        }
     });
 }
 
@@ -386,18 +283,9 @@ unsafe extern "C" fn set_suggestion_snapshot(
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
         if let Some(request) = NonZeroU32::new(request) {
-            #[cfg(feature = "embed-shell")]
             shell.mutate_session_changes(move |store| {
                 store.set_suggestion_snapshot(request, generation, suggestions)
             });
-            #[cfg(not(feature = "embed-shell"))]
-            {
-                let _changes = shell.store.borrow_mut().set_suggestion_snapshot(
-                    request,
-                    generation,
-                    suggestions,
-                );
-            }
         }
         KrResult_KR_OK
     })
@@ -412,7 +300,6 @@ extern "C" fn set_suggestion_selection(
     with_result(handle, |shell| {
         let selected = (index != usize::MAX).then_some(index);
         let request = NonZeroU32::new(request);
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) = shell.try_mutate_session(move |store, _| {
                 match store.set_suggestion_selection(request, generation, selected) {
@@ -429,13 +316,6 @@ extern "C" fn set_suggestion_selection(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(
-            shell
-                .store
-                .borrow_mut()
-                .set_suggestion_selection(request, generation, selected),
-        )
     })
 }
 
@@ -551,22 +431,12 @@ unsafe extern "C" fn focus_native(handle: *mut c_void, input: *const KrNativeFoc
         let Some(target) = (unsafe { Record::new(input) }).and_then(|row| read_target(&row)) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             if !shell.snapshot().has_focus_target(target) {
                 return KrResult_KR_ERR_INVALID_ARGUMENT;
             }
             shell.focus_native(target);
             KrResult_KR_OK
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let has_target = shell.store.borrow().has_focus_target(target);
-            if !has_target {
-                return KrResult_KR_ERR_INVALID_ARGUMENT;
-            }
-            // Native view focus routing requires embed-shell chrome surfaces.
-            KrResult_KR_ERR_UNSUPPORTED
         }
     })
 }

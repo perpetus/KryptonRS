@@ -22,7 +22,7 @@ use kr_core::{
 
 use crate::{
     abi_input::{Record, field, owned, status},
-    spike::with_result,
+    shell::with_result,
 };
 
 pub(super) fn install(table: &mut KrShellUI) {
@@ -45,7 +45,6 @@ unsafe extern "C" fn set_default_browser_state(
         };
         const KNOWN_FLAGS: u32 = (1 << 4) - 1;
         let flags: Flags<DefaultBrowserFlag> = Flags::from_bits(raw_flags & KNOWN_FLAGS);
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) =
                 shell.try_mutate_session(|store, _| match store.set_default_browser(flags) {
@@ -60,8 +59,6 @@ unsafe extern "C" fn set_default_browser_state(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().set_default_browser(flags))
     })
 }
 
@@ -102,7 +99,6 @@ unsafe extern "C" fn upsert_search_engine(
             icon: ImageId::from_raw(icon),
         };
         let _ = SearchEngineFlag::Default;
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) = shell.try_mutate_session(|store, _| {
                 match store.upsert_search_engine(engine.clone()) {
@@ -117,8 +113,6 @@ unsafe extern "C" fn upsert_search_engine(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().upsert_search_engine(engine))
     })
 }
 
@@ -130,7 +124,6 @@ unsafe extern "C" fn remove_search_engine(
         let Some(id) = SearchEngineId::from_raw(raw_id) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) =
                 shell.try_mutate_session(|store, _| match store.remove_search_engine(id) {
@@ -145,7 +138,5 @@ unsafe extern "C" fn remove_search_engine(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().remove_search_engine(id))
     })
 }

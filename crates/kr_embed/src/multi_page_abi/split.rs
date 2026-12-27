@@ -31,7 +31,7 @@ use kr_core::{
 
 use crate::{
     abi_input::{Record, field, records, rect, variant},
-    spike::{Shell, with_result},
+    shell::{Shell, with_result},
 };
 
 use super::{

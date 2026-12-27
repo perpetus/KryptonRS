@@ -5,27 +5,19 @@
     reason = "invokes size-checked C callbacks on the host UI thread"
 )]
 
-#[cfg(feature = "embed-shell")]
 mod anchors;
-#[cfg(feature = "embed-shell")]
 mod chrome_actions;
 mod containers;
-#[cfg(feature = "embed-shell")]
 mod dictation;
-#[cfg(feature = "embed-shell")]
 mod editors;
-#[cfg(feature = "embed-shell")]
 mod inbox;
 mod library;
 mod local_models;
-#[cfg(feature = "embed-shell")]
 mod onboarding;
 mod privacy;
-#[cfg(feature = "embed-shell")]
 mod quick_window;
 mod settings_calls;
 mod shortcuts;
-#[cfg(feature = "embed-shell")]
 mod tabs;
 
 use std::{ffi::c_void, mem::size_of, num::NonZeroU32, ptr::null};
@@ -38,7 +30,6 @@ use kr_abi_types::{
     KrMultiPageCommand, KrRect, KrResult, KrResult_KR_ERR_INVALID_ARGUMENT,
     KrResult_KR_ERR_UNSUPPORTED, KrResult_KR_OK, KrShellMetrics, KrStr,
 };
-#[cfg(feature = "embed-shell")]
 use kr_abi_types::{KrColor, KrWindowBackdrop, KrWorkspaceTheme};
 use kr_core::{
     core::{
@@ -93,29 +84,17 @@ type FolderCommandFn = unsafe extern "C" fn(*mut c_void, *const KrFolderCommand)
 type RefreshDownloads = unsafe extern "C" fn(*mut c_void);
 type MoveSpace = unsafe extern "C" fn(*mut c_void, u64, usize) -> KrResult;
 type MoveSpaceTab = unsafe extern "C" fn(*mut c_void, u64, u64, usize) -> KrResult;
-#[cfg(feature = "embed-shell")]
 type RequestTabPreview = unsafe extern "C" fn(*mut c_void, u32, u64);
-#[cfg(feature = "embed-shell")]
 type CancelTabPreview = unsafe extern "C" fn(*mut c_void, u32);
-#[cfg(feature = "embed-shell")]
 type RequestTabSwitcherPreviews = unsafe extern "C" fn(*mut c_void, u32, *const u64, usize);
-#[cfg(feature = "embed-shell")]
 type CancelTabSwitcherPreviews = unsafe extern "C" fn(*mut c_void, u32);
-#[cfg(feature = "embed-shell")]
 type TaskManagerVisibilityChanged = unsafe extern "C" fn(*mut c_void, bool);
-#[cfg(feature = "embed-shell")]
 type ActivateTask = unsafe extern "C" fn(*mut c_void, u64);
-#[cfg(feature = "embed-shell")]
 type EndTasks = unsafe extern "C" fn(*mut c_void, *const u64, usize) -> KrResult;
-#[cfg(feature = "embed-shell")]
 type SitePermissionsVisibilityChanged = unsafe extern "C" fn(*mut c_void, KrStr, bool);
-#[cfg(feature = "embed-shell")]
 type PermissionPromptResponse = unsafe extern "C" fn(*mut c_void, u64, u32);
-#[cfg(feature = "embed-shell")]
 type SetWindowBackground = unsafe extern "C" fn(*mut c_void, KrColor, KrColor);
-#[cfg(feature = "embed-shell")]
 type SetWindowTheme = unsafe extern "C" fn(*mut c_void, *const KrWorkspaceTheme, bool);
-#[cfg(feature = "embed-shell")]
 type SetWindowBackdrop = unsafe extern "C" fn(*mut c_void, *const KrWindowBackdrop);
 
 /// Owned copy of [`AddressStateSnapshot`] so callers drop any [`Store`] borrow before calling out.
@@ -157,9 +136,7 @@ impl OwnedAddressState {
 
 pub(super) struct BrowserCallbacks {
     context: *mut c_void,
-    #[cfg(feature = "embed-shell")]
     chrome_actions: chrome_actions::ChromeActions,
-    #[cfg(feature = "embed-shell")]
     editors: editors::EditorCallbacks,
     activate_tab: Option<TabCallback>,
     close_tab: Option<TabCallback>,
@@ -184,11 +161,8 @@ pub(super) struct BrowserCallbacks {
     )]
     set_drag_regions: Option<SetDragRegions>,
     set_shell_metrics: Option<SetShellMetrics>,
-    #[cfg(feature = "embed-shell")]
     set_window_background: Option<SetWindowBackground>,
-    #[cfg(feature = "embed-shell")]
     set_window_theme: Option<SetWindowTheme>,
-    #[cfg(feature = "embed-shell")]
     set_window_backdrop: Option<SetWindowBackdrop>,
     set_layout_prefs: Option<SetLayoutPrefs>,
     focus_page: Option<VoidCallback>,
@@ -198,59 +172,34 @@ pub(super) struct BrowserCallbacks {
     select_suggestion_snapshot: Option<SelectSuggestionSnapshot>,
     delete_suggestion_snapshot: Option<DeleteSuggestionSnapshot>,
     handle_address_key: Option<HandleAddressKey>,
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(dead_code, reason = "GAP 9 key forwarding is wired under embed-shell")
-    )]
     unhandled_key: Option<UnhandledKey>,
     multi_page_capabilities_bits: u32,
     multi_page_command: Option<MultiPageCommandFn>,
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(dead_code, reason = "Used by the embedded Glance prompt")
-    )]
     answer_glance_prompt: Option<unsafe extern "C" fn(*mut c_void, bool)>,
     folder_command: Option<FolderCommandFn>,
-    #[cfg(feature = "embed-shell")]
     rename_tab: Option<unsafe extern "C" fn(*mut c_void, u64, KrStr) -> KrResult>,
-    #[cfg(feature = "embed-shell")]
     request_tab_rename: Option<TabCallback>,
     refresh_downloads: Option<RefreshDownloads>,
     move_space: Option<MoveSpace>,
     move_space_tab: Option<MoveSpaceTab>,
-    #[cfg(feature = "embed-shell")]
     request_tab_preview: Option<RequestTabPreview>,
-    #[cfg(feature = "embed-shell")]
     cancel_tab_preview: Option<CancelTabPreview>,
-    #[cfg(feature = "embed-shell")]
     request_tab_switcher_previews: Option<RequestTabSwitcherPreviews>,
-    #[cfg(feature = "embed-shell")]
     cancel_tab_switcher_previews: Option<CancelTabSwitcherPreviews>,
-    #[cfg(feature = "embed-shell")]
     task_manager_visibility_changed: Option<TaskManagerVisibilityChanged>,
-    #[cfg(feature = "embed-shell")]
     activate_task: Option<ActivateTask>,
-    #[cfg(feature = "embed-shell")]
     end_tasks: Option<EndTasks>,
-    #[cfg(feature = "embed-shell")]
     site_permissions_visibility_changed: Option<SitePermissionsVisibilityChanged>,
-    #[cfg(feature = "embed-shell")]
     permission_prompt_response: Option<PermissionPromptResponse>,
     settings_calls: settings_calls::SettingsCallbacks,
     privacy: privacy::PrivacyCalls,
     shortcuts: shortcuts::ShortcutCalls,
     containers: containers::ContainerCalls,
-    #[cfg(feature = "embed-shell")]
     inbox: inbox::InboxCalls,
-    #[cfg(feature = "embed-shell")]
     quick_window: quick_window::QuickWindowCalls,
-    #[cfg(feature = "embed-shell")]
     dictation: dictation::DictationCalls,
-    #[cfg(feature = "embed-shell")]
     onboarding: onboarding::OnboardingCalls,
-    #[cfg(feature = "embed-shell")]
     anchors: anchors::AnchorCalls,
-    #[cfg(feature = "embed-shell")]
     tabs: tabs::TabCalls,
     library: library::LibraryCalls,
     local_models: local_models::LocalModelCalls,
@@ -308,9 +257,7 @@ impl BrowserCallbacks {
             query_suggestions: field!(record, KrBrowser, query_suggestions).flatten(),
             accept_suggestion: field!(record, KrBrowser, accept_suggestion).flatten(),
             invoke_action: field!(record, KrBrowser, invoke_action).flatten(),
-            #[cfg(feature = "embed-shell")]
             chrome_actions: chrome_actions::ChromeActions::read(record),
-            #[cfg(feature = "embed-shell")]
             editors: editors::EditorCallbacks::read(record),
             request_menu: field!(record, KrBrowser, request_menu).flatten(),
             menu_command: field!(record, KrBrowser, menu_command).flatten(),
@@ -321,11 +268,8 @@ impl BrowserCallbacks {
                 .flatten(),
             set_drag_regions: field!(record, KrBrowser, set_drag_regions).flatten(),
             set_shell_metrics: field!(record, KrBrowser, set_shell_metrics).flatten(),
-            #[cfg(feature = "embed-shell")]
             set_window_background: field!(record, KrBrowser, set_window_background).flatten(),
-            #[cfg(feature = "embed-shell")]
             set_window_theme: field!(record, KrBrowser, set_window_theme).flatten(),
-            #[cfg(feature = "embed-shell")]
             set_window_backdrop: field!(record, KrBrowser, set_window_backdrop).flatten(),
             set_layout_prefs: field!(record, KrBrowser, set_layout_prefs).flatten(),
             focus_page: field!(record, KrBrowser, focus_page).flatten(),
@@ -343,42 +287,31 @@ impl BrowserCallbacks {
             multi_page_command,
             answer_glance_prompt: field!(record, KrBrowser, answer_glance_prompt).flatten(),
             folder_command: field!(record, KrBrowser, folder_command).flatten(),
-            #[cfg(feature = "embed-shell")]
             rename_tab: field!(record, KrBrowser, rename_tab).flatten(),
-            #[cfg(feature = "embed-shell")]
             request_tab_rename: field!(record, KrBrowser, request_tab_rename).flatten(),
             refresh_downloads: field!(record, KrBrowser, refresh_downloads).flatten(),
             move_space: field!(record, KrBrowser, move_space).flatten(),
             move_space_tab: field!(record, KrBrowser, move_space_tab).flatten(),
-            #[cfg(feature = "embed-shell")]
             request_tab_preview: field!(record, KrBrowser, request_tab_preview).flatten(),
-            #[cfg(feature = "embed-shell")]
             cancel_tab_preview: field!(record, KrBrowser, cancel_tab_preview).flatten(),
-            #[cfg(feature = "embed-shell")]
             request_tab_switcher_previews: field!(record, KrBrowser, request_tab_switcher_previews)
                 .flatten(),
-            #[cfg(feature = "embed-shell")]
             cancel_tab_switcher_previews: field!(record, KrBrowser, cancel_tab_switcher_previews)
                 .flatten(),
-            #[cfg(feature = "embed-shell")]
             task_manager_visibility_changed: field!(
                 record,
                 KrBrowser,
                 task_manager_visibility_changed
             )
             .flatten(),
-            #[cfg(feature = "embed-shell")]
             activate_task: field!(record, KrBrowser, activate_task).flatten(),
-            #[cfg(feature = "embed-shell")]
             end_tasks: field!(record, KrBrowser, end_tasks).flatten(),
-            #[cfg(feature = "embed-shell")]
             site_permissions_visibility_changed: field!(
                 record,
                 KrBrowser,
                 site_permissions_visibility_changed
             )
             .flatten(),
-            #[cfg(feature = "embed-shell")]
             permission_prompt_response: field!(record, KrBrowser, permission_prompt_response)
                 .flatten(),
             settings_calls: settings_calls::SettingsCallbacks {
@@ -395,17 +328,11 @@ impl BrowserCallbacks {
             privacy: privacy::PrivacyCalls::read(record),
             shortcuts: shortcuts::ShortcutCalls::read(record),
             containers: containers::ContainerCalls::read(record),
-            #[cfg(feature = "embed-shell")]
             inbox: inbox::InboxCalls::read(record),
-            #[cfg(feature = "embed-shell")]
             quick_window: quick_window::QuickWindowCalls::read(record),
-            #[cfg(feature = "embed-shell")]
             dictation: dictation::DictationCalls::read(record),
-            #[cfg(feature = "embed-shell")]
             onboarding: onboarding::OnboardingCalls::read(record),
-            #[cfg(feature = "embed-shell")]
             anchors: anchors::AnchorCalls::read(record),
-            #[cfg(feature = "embed-shell")]
             tabs: tabs::TabCalls::read(record),
             library: library::LibraryCalls::read(record),
             local_models: local_models::LocalModelCalls::read(record),
@@ -442,7 +369,6 @@ impl BrowserCallbacks {
         self.settings_calls.set_default_search_engine.is_some()
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn set_appearance_prefs(
         &self,
         prefs: kr_core::model::appearance::AppearancePrefs,
@@ -453,7 +379,6 @@ impl BrowserCallbacks {
             .set_appearance(self.context, prefs, interface_font, cx);
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn settings_visibility_changed(
         &self,
         section: kr_core::model::settings::SettingsSection,
@@ -464,7 +389,6 @@ impl BrowserCallbacks {
             .visibility_changed(self.context, section, visible, cx);
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn edit_browser_setting(
         &self,
         request: std::num::NonZeroU64,
@@ -477,7 +401,6 @@ impl BrowserCallbacks {
             .edit_setting(self.context, request, setting, value, cx);
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn invoke_settings_action(
         &self,
         request: std::num::NonZeroU64,
@@ -489,14 +412,12 @@ impl BrowserCallbacks {
             .invoke_action(self.context, request, action, cx);
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn request_default_browser(&self, cx: &mut App) {
         let _ = self
             .settings_calls
             .request_default_browser(self.context, cx);
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn set_default_search_engine(
         &self,
         engine: kr_core::core::ids::SearchEngineId,
@@ -520,18 +441,10 @@ impl BrowserCallbacks {
         self.supports_suggestion_snapshots() && self.delete_suggestion_snapshot.is_some()
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) const fn can_switch_space(&self) -> bool {
         self.switch_space.is_some()
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn request_tab_rename(&self, tab: TabId, cx: &mut App) {
         if let Some(callback) = self.request_tab_rename {
             host_call(cx, || {
@@ -541,7 +454,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn rename_tab(&self, tab: TabId, title: &str, cx: &mut App) -> CoreResult {
         let Some(callback) = self.rename_tab else {
             return Err(Error::new(ErrorCode::Unsupported, "tab rename unsupported"));
@@ -553,23 +465,14 @@ impl BrowserCallbacks {
         map_kr_result(code, "tab rename unsupported", "tab rename rejected")
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) const fn can_folders(&self) -> bool {
         self.folder_command.is_some()
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) const fn can_answer_glance_prompt(&self) -> bool {
         self.answer_glance_prompt.is_some()
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn answer_glance_prompt(&self, keep: bool, cx: &mut App) {
         if let Some(callback) = self.answer_glance_prompt {
             host_call(cx, || {
@@ -579,10 +482,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(dead_code, reason = "Read by the embedded multi-page bridge")
-    )]
     pub(super) const fn multi_page_capabilities(&self) -> (bool, bool, bool) {
         let complete = KrMultiPageCapability_KR_MULTI_PAGE_COMPLETE.cast_unsigned();
         let splits_bit = KrMultiPageCapability_KR_MULTI_PAGE_SPLITS.cast_unsigned();
@@ -596,13 +495,6 @@ impl BrowserCallbacks {
         )
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn activate_tab(&self, cx: &mut App, tab: TabId) {
         if let Some(callback) = self.activate_tab {
             host_call(cx, || {
@@ -612,13 +504,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn close_tab(&self, cx: &mut App, tab: TabId) {
         if let Some(callback) = self.close_tab {
             host_call(cx, || {
@@ -637,13 +522,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn move_tab(
         &self,
         cx: &mut App,
@@ -666,13 +544,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn set_tab_flags(
         &self,
         cx: &mut App,
@@ -688,13 +559,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn switch_space(&self, cx: &mut App, space: SpaceId) {
         if let Some(callback) = self.switch_space {
             host_call(cx, || {
@@ -714,13 +578,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn nav_command(&self, cx: &mut App, command: NavCommand) {
         if let Some(callback) = self.nav_command {
             host_call(cx, || {
@@ -730,13 +587,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn set_layout_prefs(&self, cx: &mut App, prefs: LayoutPrefs) {
         let Some(callback) = self.set_layout_prefs else {
             return;
@@ -752,13 +602,6 @@ impl BrowserCallbacks {
         });
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn move_space(&self, cx: &mut App, space: SpaceId, to_index: usize) -> CoreResult {
         let Some(callback) = self.move_space else {
             return Err(Error::new(ErrorCode::Unsupported, "move_space unsupported"));
@@ -770,13 +613,6 @@ impl BrowserCallbacks {
         map_kr_result(code, "move_space unsupported", "move_space was rejected")
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn move_space_tab(
         &self,
         cx: &mut App,
@@ -801,13 +637,6 @@ impl BrowserCallbacks {
         )
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn folder_command(&self, cx: &mut App, command: &FolderCommand<'_>) -> CoreResult {
         let Some(callback) = self.folder_command else {
             return Err(Error::new(
@@ -842,13 +671,6 @@ impl BrowserCallbacks {
         )
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn multi_page_command(
         &self,
         cx: &mut App,
@@ -971,13 +793,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "EmbedBrowser::select_suggestion_snapshot is wired under embed-shell"
-        )
-    )]
     pub(super) fn select_suggestion_snapshot(
         &self,
         cx: &mut App,
@@ -993,13 +808,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "EmbedBrowser::delete_suggestion is wired under embed-shell"
-        )
-    )]
     pub(super) fn delete_suggestion_snapshot(
         &self,
         cx: &mut App,
@@ -1017,13 +825,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "EmbedBrowser::invoke_action is wired under embed-shell"
-        )
-    )]
     pub(super) fn invoke_action(&self, cx: &mut App, action: ActionId, bounds: Rect) {
         let Some(callback) = self.invoke_action else {
             return;
@@ -1040,13 +841,6 @@ impl BrowserCallbacks {
         });
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "EmbedBrowser::forward_address_key is wired under embed-shell"
-        )
-    )]
     pub(super) fn handle_address_key(&self, cx: &mut App, key: u32, modifiers: u32) -> bool {
         let Some(callback) = self.handle_address_key else {
             return false;
@@ -1092,13 +886,6 @@ impl BrowserCallbacks {
         true
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn menu_command(&self, cx: &mut App, id: NonZeroU32, command_id: i32) {
         if let Some(callback) = self.menu_command {
             host_call(cx, || {
@@ -1117,13 +904,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2a EmbedBrowser wiring is gated behind embed-shell"
-        )
-    )]
     pub(super) fn window_command(&self, cx: &mut App, command: WindowCommand) {
         if let Some(callback) = self.window_command {
             host_call(cx, || {
@@ -1133,13 +913,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2c geometry publication is wired under embed-shell"
-        )
-    )]
     pub(super) fn set_shell_metrics(
         &self,
         cx: &mut App,
@@ -1161,7 +934,6 @@ impl BrowserCallbacks {
     }
 
     /// The window gradient's two corner colours (`browser_port.cpp:237`).
-    #[cfg(feature = "embed-shell")]
     pub(super) fn set_window_background(&self, cx: &mut App, start: KrColor, end: KrColor) {
         if let Some(callback) = self.set_window_background {
             host_call(cx, || {
@@ -1172,7 +944,6 @@ impl BrowserCallbacks {
     }
 
     /// The active Space's theme for host-drawn surfaces (`browser_port.cpp:74`).
-    #[cfg(feature = "embed-shell")]
     pub(super) fn set_window_theme(&self, cx: &mut App, theme: &KrWorkspaceTheme, dark: bool) {
         if let Some(callback) = self.set_window_theme {
             host_call(cx, || {
@@ -1182,14 +953,12 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) const fn can_set_window_backdrop(&self) -> bool {
         self.set_window_backdrop.is_some()
     }
 
     /// The backdrop the host paints behind the chrome and page card
     /// (`browser_backdrop_port.cpp`).
-    #[cfg(feature = "embed-shell")]
     pub(super) fn set_window_backdrop(&self, cx: &mut App, backdrop: &KrWindowBackdrop) {
         if let Some(callback) = self.set_window_backdrop {
             host_call(cx, || {
@@ -1200,13 +969,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "embed-shell"),
-        expect(
-            dead_code,
-            reason = "Task 2c geometry publication is wired under embed-shell"
-        )
-    )]
     pub(super) fn set_content_bounds(
         &self,
         cx: &mut App,
@@ -1266,7 +1028,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn request_tab_preview(&self, cx: &mut App, request_id: u32, tab: TabId) {
         if let Some(callback) = self.request_tab_preview {
             host_call(cx, || {
@@ -1276,7 +1037,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn cancel_tab_preview(&self, cx: &mut App, request_id: u32) {
         if let Some(callback) = self.cancel_tab_preview {
             host_call(cx, || {
@@ -1286,7 +1046,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn request_tab_switcher_previews(
         &self,
         cx: &mut App,
@@ -1304,7 +1063,6 @@ impl BrowserCallbacks {
         });
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn cancel_tab_switcher_previews(&self, cx: &mut App, request_id: u32) {
         if let Some(callback) = self.cancel_tab_switcher_previews {
             host_call(cx, || {
@@ -1314,7 +1072,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn task_manager_visibility_changed(&self, cx: &mut App, visible: bool) {
         if let Some(callback) = self.task_manager_visibility_changed {
             host_call(cx, || {
@@ -1324,7 +1081,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn activate_task(&self, cx: &mut App, task: u64) {
         if let Some(callback) = self.activate_task {
             host_call(cx, || {
@@ -1334,7 +1090,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn end_tasks(&self, cx: &mut App, tasks: &[u64]) -> CoreResult {
         let Some(callback) = self.end_tasks else {
             return Err(Error::new(ErrorCode::Unsupported, "end_tasks unsupported"));
@@ -1351,14 +1106,12 @@ impl BrowserCallbacks {
         map_kr_result(code, "end_tasks unsupported", "end_tasks rejected")
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) const fn can_open_site_settings(&self) -> bool {
         self.site_permissions_visibility_changed.is_some()
     }
 
     /// Asks for the browser's Site settings page. The contract's request to
     /// show site permissions is what the browser answers with that page.
-    #[cfg(feature = "embed-shell")]
     pub(super) fn open_site_settings(&self, cx: &mut App, origin: &str) {
         if let Some(callback) = self.site_permissions_visibility_changed {
             let text = borrow_str(origin);
@@ -1369,12 +1122,10 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) const fn can_respond_to_permission_prompt(&self) -> bool {
         self.permission_prompt_response.is_some()
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) fn permission_prompt_response(&self, cx: &mut App, request_id: u64, decision: u32) {
         if let Some(callback) = self.permission_prompt_response {
             host_call(cx, || {
@@ -1384,7 +1135,6 @@ impl BrowserCallbacks {
         }
     }
 
-    #[cfg(feature = "embed-shell")]
     pub(super) const fn can_unhandled_key(&self) -> bool {
         self.unhandled_key.is_some()
     }
@@ -1395,7 +1145,6 @@ impl BrowserCallbacks {
     /// without an `&mut App` parameter, so this enters `host_call_without_app`
     /// (`HOST_CALL_DEPTH`) to queue any synchronous ABI callbacks instead of
     /// borrowing `App` re-entrantly; callers drain queued work after dispatch.
-    #[cfg(feature = "embed-shell")]
     pub(super) fn unhandled_key(&self, native_message: *const c_void) -> bool {
         let Some(callback) = self.unhandled_key else {
             return false;

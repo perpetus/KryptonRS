@@ -65,7 +65,7 @@ use windows::core::{BOOL, w};
 
 use crate::{
     logging,
-    native_input::{
+    platform::input::{
         frame_inside_resize_border, queue_hover_refresh_by_frame, set_frame_caption_buttons,
         set_sdk_move_size_by_frame,
     },
@@ -134,7 +134,7 @@ struct NativeTitleBarInner {
 
 /// Manages the native Win11 caption controls (`AppWindowTitleBar`) and
 /// non-client pointer passthrough (`InputNonClientPointerSource`) on the frame.
-pub(super) struct NativeTitleBar {
+pub(crate) struct NativeTitleBar {
     inner: Rc<RefCell<NativeTitleBarInner>>,
 }
 
@@ -143,7 +143,7 @@ impl NativeTitleBar {
     ///
     /// On unsupported Windows versions or missing WinAppSDK runtime, logs once
     /// and returns a disabled `NativeTitleBar` so fallback chrome keeps working.
-    pub(super) fn open(id: ShellId, frame: HWND, cx: &mut App) -> Self {
+    pub(crate) fn open(id: ShellId, frame: HWND, cx: &mut App) -> Self {
         // SAFETY: Querying the calling UI thread ID has no preconditions.
         let ui_thread_id = unsafe { GetCurrentThreadId() };
         let callback_alive = Arc::new(AtomicBool::new(true));
@@ -164,7 +164,9 @@ impl NativeTitleBar {
                     presenter,
                     size,
                     visibility,
-                } => crate::spike::on_titlebar_window_changed(id, presenter, size, visibility),
+                } => crate::shell::chrome::on_titlebar_window_changed(
+                    id, presenter, size, visibility,
+                ),
                 TitleBarEvent::PointerChanged => queue_hover_refresh_by_frame(hwnd, id),
                 TitleBarEvent::MoveSizeChanged(active) => {
                     set_sdk_move_size_by_frame(hwnd, id, active);
@@ -285,21 +287,21 @@ impl NativeTitleBar {
     }
 
     #[must_use]
-    pub(super) fn enabled(&self) -> bool {
+    pub(crate) fn enabled(&self) -> bool {
         self.inner
             .try_borrow()
             .is_ok_and(|inner| inner.backend.is_some())
     }
 
     #[must_use]
-    pub(super) fn caption_visible(&self) -> bool {
+    pub(crate) fn caption_visible(&self) -> bool {
         self.inner
             .try_borrow()
             .is_ok_and(|inner| inner.backend.is_some() && inner.caption_visible)
     }
 
     #[must_use]
-    pub(super) fn metrics(&self) -> NativeTitleBarMetrics {
+    pub(crate) fn metrics(&self) -> NativeTitleBarMetrics {
         self.inner.try_borrow().map_or_else(
             |_| NativeTitleBarMetrics::default(),
             |inner| inner.standard_metrics,
@@ -308,7 +310,7 @@ impl NativeTitleBar {
 
     /// Whether the caption buttons are waiting for the toolbar reveal to settle.
     #[must_use]
-    pub(super) fn awaiting_reveal(&self) -> bool {
+    pub(crate) fn awaiting_reveal(&self) -> bool {
         self.inner
             .try_borrow()
             .is_ok_and(|inner| inner.awaiting_reveal)
@@ -321,7 +323,7 @@ impl NativeTitleBar {
     /// in. Only Sidebar's top strip and the compact horizontal toolbar show
     /// the buttons then, together with the bar, and hide them as soon as the
     /// bar starts to close (`shell_view.cpp:623-666, 4048-4061`).
-    pub(super) fn sync_from_shell(
+    pub(crate) fn sync_from_shell(
         &self,
         snap: &ShellSnapshot,
         dark: bool,
@@ -419,7 +421,7 @@ impl NativeTitleBar {
         metrics_changed
     }
 
-    pub(super) fn on_window_changed(
+    pub(crate) fn on_window_changed(
         &self,
         presenter: bool,
         size: bool,
@@ -441,7 +443,7 @@ impl NativeTitleBar {
         metrics
     }
 
-    pub(super) fn refresh_from_frame(&self) -> Option<NativeTitleBarMetrics> {
+    pub(crate) fn refresh_from_frame(&self) -> Option<NativeTitleBarMetrics> {
         let Ok(mut inner) = self.inner.try_borrow_mut() else {
             return None;
         };
@@ -457,7 +459,7 @@ impl NativeTitleBar {
         metrics
     }
 
-    pub(super) fn reset(&self) {
+    pub(crate) fn reset(&self) {
         if let Ok(mut inner) = self.inner.try_borrow_mut() {
             inner.reset();
         }
@@ -876,7 +878,7 @@ impl NativeTitleBarInner {
 /// Whether `hwnd` is one of the SDK's caption windows: the caption buttons or
 /// the non-client input sink. Steady chrome stays directly below them
 /// (`native_input.cpp:79-96`).
-pub(super) fn is_sdk_caption_window(hwnd: HWND) -> bool {
+pub(crate) fn is_sdk_caption_window(hwnd: HWND) -> bool {
     let mut name = [0u16; 64];
     // SAFETY: `hwnd` is a sibling enumerated on this UI thread and `name` is writable.
     let len = unsafe { GetClassNameW(hwnd, &mut name) };
@@ -991,7 +993,7 @@ fn to_pixel_rects(dips: &[Rect], scale: f32, out: &mut Vec<RegionRectPx>) {
 /// What the caption floor under the system caption buttons blends
 /// (`shell_view.cpp:3783-3797`).
 #[derive(Clone, Copy, Default)]
-pub(super) struct CaptionFloorSource {
+pub(crate) struct CaptionFloorSource {
     /// The native window material's tint, while that material is in use.
     native_tint: Option<Color>,
     /// The Space backdrop colour at the caption band's centre.
@@ -1000,7 +1002,7 @@ pub(super) struct CaptionFloorSource {
 
 impl CaptionFloorSource {
     /// Reads the floor inputs. Only an overlaid caption has a floor.
-    pub(super) fn read(session: &ShellSession, snap: &ShellSnapshot, cx: &App) -> Self {
+    pub(crate) fn read(session: &ShellSession, snap: &ShellSnapshot, cx: &App) -> Self {
         let layout = &snap.layout;
         if !layout.caption_overlay || snap.fullscreen() {
             return Self::default();

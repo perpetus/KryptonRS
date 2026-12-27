@@ -26,7 +26,7 @@ const fn appearance_for_host(dark: bool) -> kr_ui::Appearance {
 /// contrast, accent, disabled text, motion preference, and WinAppSDK backdrops
 /// while never overwriting host appearance), points the bundled font loader at
 /// this DLL's directory, and installs the popup backdrop factory on `kr_shell`.
-pub(super) fn install(host_dark: bool, cx: &mut App) {
+pub(crate) fn install(host_dark: bool, cx: &mut App) {
     let appearance = appearance_for_host(host_dark);
     if cx.try_global::<kr_ui::Theme>().is_none() {
         prepare_system_composition(cx);
@@ -54,7 +54,7 @@ pub(super) fn install(host_dark: bool, cx: &mut App) {
 
 /// Schedules off-critical-path WinAppSDK bootstrap and composition warm-up
 /// once the first steady chrome frame presents.
-pub(super) fn warm_up(material: MenuMaterialKind, cx: &mut App) {
+pub(crate) fn warm_up(material: MenuMaterialKind, cx: &mut App) {
     warm_up_if_needed(backdrop_material(material), cx);
 }
 

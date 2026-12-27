@@ -17,7 +17,7 @@ use kr_core::{model::address::address_text_length, state::dictation::DictationPh
 
 use crate::{
     abi_input::{Record, field, owned},
-    spike::with_result,
+    shell::with_result,
 };
 
 /// The longest texts the browser may send (`abi_bridge.cpp:1056`).

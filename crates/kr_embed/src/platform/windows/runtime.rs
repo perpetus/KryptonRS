@@ -19,7 +19,6 @@ use windows::Win32::{
     UI::WindowsAndMessaging::GetWindowThreadProcessId,
 };
 
-#[cfg(feature = "embed-shell")]
 use windows::{
     Win32::{
         Foundation::HMODULE,
@@ -48,15 +47,12 @@ thread_local! {
     static RUNTIME: RefCell<Runtime> = const { RefCell::new(Runtime::Idle) };
 }
 
-#[cfg(feature = "embed-shell")]
 static WARMUP_STARTED: AtomicBool = AtomicBool::new(false);
 
-#[cfg(feature = "embed-shell")]
 static WARMUP: std::sync::Mutex<Option<gpui_platform::AttachedGraphicsWarmup>> =
     std::sync::Mutex::new(None);
 
-#[cfg(feature = "embed-shell")]
-pub(super) fn warm_up_graphics() {
+pub(crate) fn warm_up_graphics() {
     if WARMUP_STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -86,23 +82,22 @@ pub(super) fn warm_up_graphics() {
     }
 }
 
-#[cfg(feature = "embed-shell")]
 fn take_warmup() -> Option<gpui_platform::AttachedGraphicsWarmup> {
     WARMUP.lock().ok()?.take()
 }
 
-pub(super) fn is_terminated() -> bool {
+pub(crate) fn is_terminated() -> bool {
     TERMINATED.load(Ordering::Acquire)
 }
 
-pub(super) fn attached_app() -> Option<Rc<ApplicationHandle>> {
+pub(crate) fn attached_app() -> Option<Rc<ApplicationHandle>> {
     RUNTIME.with_borrow(|runtime| match runtime {
         Runtime::Attached(app) => Some(Rc::clone(app)),
         Runtime::Idle | Runtime::Starting => None,
     })
 }
 
-pub(super) fn attach(frame: HWND) -> gpui::Result<Rc<ApplicationHandle>> {
+pub(crate) fn attach(frame: HWND) -> gpui::Result<Rc<ApplicationHandle>> {
     // SAFETY: This query takes an HWND value and returns zero for an invalid window.
     let window_thread = unsafe { GetWindowThreadProcessId(frame, None) };
     // SAFETY: This query has no preconditions.
@@ -127,19 +122,15 @@ pub(super) fn attach(frame: HWND) -> gpui::Result<Rc<ApplicationHandle>> {
     }
 
     // Launch outside the TLS borrow so a synchronous native callback can observe Starting.
-    #[cfg(feature = "embed-shell")]
     let application = {
         // Some test hosts call create directly instead of probing first.
         warm_up_graphics();
         gpui_platform::application_attached_lazy(take_warmup())
     };
-    #[cfg(not(feature = "embed-shell"))]
-    let application = gpui_platform::application_attached();
     match application {
         Ok(application) => {
             // Without the asset source GPUI's SVG renderer finds no icons,
             // sprites or textures, and draws nothing for them.
-            #[cfg(feature = "embed-shell")]
             let application = application.with_assets(kr_ui::KrAssets);
             let app = Rc::new(application.run_embedded(|_| {}));
             RUNTIME.set(Runtime::Attached(ManuallyDrop::new(Rc::clone(&app))));
@@ -152,7 +143,7 @@ pub(super) fn attach(frame: HWND) -> gpui::Result<Rc<ApplicationHandle>> {
     }
 }
 
-pub(super) fn shutdown() -> io::Result<()> {
+pub(crate) fn shutdown() -> io::Result<()> {
     if is_terminated() {
         return Ok(());
     }
@@ -167,7 +158,6 @@ pub(super) fn shutdown() -> io::Result<()> {
     })?;
     TERMINATED.store(true, Ordering::Release);
     reentrancy::clear_pending();
-    #[cfg(feature = "embed-shell")]
     {
         drop(take_warmup());
         kr_platform_win::winappsdk::join_launch();

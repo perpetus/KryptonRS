@@ -4,11 +4,10 @@
     reason = "validates size-prefixed folder and title payloads from the host"
 )]
 
-#[cfg(feature = "embed-shell")]
-use crate::spike::{Shell, read_live};
+use crate::shell::{Shell, read_live};
 use crate::{
     abi_input::{Record, field, owned, variant},
-    spike::with_result,
+    shell::with_result,
 };
 use kr_abi_types::{
     KrFolder, KrResult, KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_OK, KrShellUI, KrStr,
@@ -85,7 +84,6 @@ unsafe extern "C" fn upsert(handle: *mut c_void, data: *const KrFolder) -> KrRes
         let Some(folder) = (unsafe { read_folder(data) }) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             shell.mutate_session(
                 move |store, _| match store.upsert_folder(folder) {
@@ -100,8 +98,6 @@ unsafe extern "C" fn upsert(handle: *mut c_void, data: *const KrFolder) -> KrRes
             );
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        crate::abi_input::status(shell.store.borrow_mut().upsert_folder(folder))
     })
 }
 
@@ -110,7 +106,6 @@ unsafe extern "C" fn remove(handle: *mut c_void, id: u64) -> KrResult {
         let Some(id) = FolderId::from_raw(id) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             shell.mutate_session(
                 move |store, _| match store.remove_folder(id) {
@@ -125,12 +120,9 @@ unsafe extern "C" fn remove(handle: *mut c_void, id: u64) -> KrResult {
             );
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        crate::abi_input::status(shell.store.borrow_mut().remove_folder(id))
     })
 }
 
-#[cfg(feature = "embed-shell")]
 fn interaction_guard(shell: &Shell) -> impl Fn() -> bool + 'static + use<> {
     let id = shell.id;
     let generation = shell.address_focus_generation(false);
@@ -151,15 +143,12 @@ unsafe extern "C" fn request_folder_rename(
         else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             let eligible = interaction_guard(shell);
             shell.defer_session(move |session, cx| {
                 session.request_folder_rename(space, folder, eligible, cx);
             });
         }
-        #[cfg(not(feature = "embed-shell"))]
-        let _ = (shell, space, folder);
         KrResult_KR_OK
     })
 }
@@ -169,15 +158,12 @@ unsafe extern "C" fn request_feed_folder(handle: *mut c_void, space: u64) -> KrR
         let Some(space) = SpaceId::from_raw(space) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             let eligible = interaction_guard(shell);
             shell.defer_session(move |session, cx| {
                 session.request_feed_folder(space, eligible, cx);
             });
         }
-        #[cfg(not(feature = "embed-shell"))]
-        let _ = (shell, space);
         KrResult_KR_OK
     })
 }
@@ -188,15 +174,12 @@ unsafe extern "C" fn show_tab_rename(handle: *mut c_void, tab: u64, title: KrStr
         let (Some(tab), Some(title)) = (TabId::from_raw(tab), unsafe { owned(title) }) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             let eligible = interaction_guard(shell);
             shell.defer_session(move |session, cx| {
                 session.show_tab_rename_editor(tab, title, eligible, cx);
             });
         }
-        #[cfg(not(feature = "embed-shell"))]
-        let _ = (shell, tab, title);
         KrResult_KR_OK
     })
 }

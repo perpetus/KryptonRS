@@ -10,7 +10,6 @@ use std::{ffi::c_void, sync::Arc};
 use kr_abi_types::{
     KrResult, KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_OK, KrShellUI, KrTab, KrTabPreview,
 };
-#[cfg(feature = "embed-shell")]
 use kr_core::state::store::Changes;
 use kr_core::{
     TabId,
@@ -22,16 +21,11 @@ use kr_core::{
     model::tabs::{Tab, TabPreviewData, TabPreviewFlag},
 };
 
-#[cfg(not(feature = "embed-shell"))]
-use crate::address_abi::dispatch_effects;
-#[cfg(feature = "embed-shell")]
 use crate::address_abi::schedule_effects;
-#[cfg(not(feature = "embed-shell"))]
-use crate::reentrancy;
 use crate::{
     abi_input::{Record, field, text},
     address_abi::snapshot_address_state,
-    spike::with_shell,
+    shell::with_shell,
 };
 
 pub(super) fn install(table: &mut KrShellUI) {
@@ -73,7 +67,6 @@ unsafe extern "C" fn insert(handle: *mut c_void, index: usize, data: *const KrTa
         let Some(tab) = (unsafe { read_tab(data) }) else {
             return;
         };
-        #[cfg(feature = "embed-shell")]
         {
             shell.snapshot_mut().record_tab_insert(tab.id, tab.space);
             shell.mutate_session(
@@ -94,11 +87,6 @@ unsafe extern "C" fn insert(handle: *mut c_void, index: usize, data: *const KrTa
                 |_, result, _| warn("tab_inserted", result),
             );
         }
-        #[cfg(not(feature = "embed-shell"))]
-        warn(
-            "tab_inserted",
-            shell.store.borrow_mut().insert_tab(index, tab),
-        );
     });
 }
 
@@ -108,7 +96,6 @@ unsafe extern "C" fn update(handle: *mut c_void, data: *const KrTab) {
         let Some(tab) = (unsafe { read_tab(data) }) else {
             return;
         };
-        #[cfg(feature = "embed-shell")]
         {
             shell.snapshot_mut().record_tab_update(tab.id, tab.space);
             shell.mutate_session(
@@ -129,15 +116,12 @@ unsafe extern "C" fn update(handle: *mut c_void, data: *const KrTab) {
                 |_, result, _| warn("tab_updated", result),
             );
         }
-        #[cfg(not(feature = "embed-shell"))]
-        warn("tab_updated", shell.store.borrow_mut().update_tab(tab));
     });
 }
 
 extern "C" fn move_tab(handle: *mut c_void, id: u64, index: usize) {
     with_shell(handle, (), |shell| {
         if let Some(id) = TabId::from_raw(id) {
-            #[cfg(feature = "embed-shell")]
             shell.mutate_session(
                 move |store, _| match store.move_tab(id, index) {
                     Ok(changes) => (changes, Ok(())),
@@ -145,8 +129,6 @@ extern "C" fn move_tab(handle: *mut c_void, id: u64, index: usize) {
                 },
                 |_, result, _| warn("tab_moved", result),
             );
-            #[cfg(not(feature = "embed-shell"))]
-            warn("tab_moved", shell.store.borrow_mut().move_tab(id, index));
         }
     });
 }
@@ -154,7 +136,6 @@ extern "C" fn move_tab(handle: *mut c_void, id: u64, index: usize) {
 extern "C" fn remove(handle: *mut c_void, id: u64) {
     with_shell(handle, (), |shell| {
         if let Some(id) = TabId::from_raw(id) {
-            #[cfg(feature = "embed-shell")]
             {
                 shell.snapshot_mut().record_tab_remove(id);
                 shell.mutate_session(
@@ -171,52 +152,26 @@ extern "C" fn remove(handle: *mut c_void, id: u64) {
                     |_, result, _| warn("tab_removed", result),
                 );
             }
-            #[cfg(not(feature = "embed-shell"))]
-            warn("tab_removed", shell.store.borrow_mut().remove_tab(id));
         }
     });
 }
 
 extern "C" fn set_active(handle: *mut c_void, id: u64) {
     with_shell(handle, (), |shell| {
-        #[cfg(feature = "embed-shell")]
-        {
-            shell.snapshot_mut().record_command_bar_open(false);
-            shell.mutate_session(
-                move |store, _| match store.set_active_tab(TabId::from_raw(id)) {
-                    Ok(effects) => {
-                        let state = snapshot_address_state(store, &effects);
-                        (effects.changes, Ok((effects, state)))
-                    }
-                    Err(error) => (Changes::EMPTY, Err(error)),
-                },
-                |shell, result, cx| match result {
-                    Ok((effects, state)) => schedule_effects(shell, effects, state, cx),
-                    Err(error) => warn::<()>("set_active_tab", Err(error)),
-                },
-            );
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let mut store = shell.store.borrow_mut();
-            let result = store.set_active_tab(TabId::from_raw(id));
-            match result {
+        shell.snapshot_mut().record_command_bar_open(false);
+        shell.mutate_session(
+            move |store, _| match store.set_active_tab(TabId::from_raw(id)) {
                 Ok(effects) => {
-                    let state = snapshot_address_state(&store, &effects);
-                    drop(store);
-                    let shell_id = shell.id;
-                    reentrancy::defer_or_run(&shell.app, Some(shell_id), move |cx| {
-                        crate::spike::with_live(shell_id, |live| {
-                            dispatch_effects(live, &effects, state.as_ref(), cx);
-                        });
-                    });
+                    let state = snapshot_address_state(store, &effects);
+                    (effects.changes, Ok((effects, state)))
                 }
-                Err(error) => {
-                    drop(store);
-                    warn::<()>("set_active_tab", Err(error));
-                }
-            }
-        }
+                Err(error) => (Changes::EMPTY, Err(error)),
+            },
+            |shell, result, cx| match result {
+                Ok((effects, state)) => schedule_effects(shell, effects, state, cx),
+                Err(error) => warn::<()>("set_active_tab", Err(error)),
+            },
+        );
     });
 }
 
@@ -225,7 +180,6 @@ extern "C" fn set_page_color(handle: *mut c_void, id: u64, color: u32) -> KrResu
         let Some(id) = TabId::from_raw(id) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(ok) = shell.try_mutate_session(move |store, _| {
                 match store.set_tab_page_color(id, Color(color)) {
@@ -249,19 +203,6 @@ extern "C" fn set_page_color(handle: *mut c_void, id: u64, color: u32) -> KrResu
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            if shell
-                .store
-                .borrow_mut()
-                .set_tab_page_color(id, Color(color))
-                .is_ok()
-            {
-                KrResult_KR_OK
-            } else {
-                KrResult_KR_ERR_INVALID_ARGUMENT
-            }
-        }
     })
 }
 
@@ -275,12 +216,7 @@ unsafe extern "C" fn set_preview(
         let Some((tab, data)) = (unsafe { read_preview(data) }) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         shell.mutate_session_changes(move |store| store.set_tab_preview(request, tab, data));
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _changes = shell.store.borrow_mut().set_tab_preview(request, tab, data);
-        }
         KrResult_KR_OK
     })
 }

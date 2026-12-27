@@ -10,14 +10,12 @@ use std::{
     mem::{offset_of, size_of},
 };
 
-#[cfg(feature = "embed-shell")]
 use kr_abi_types::KrResult_KR_OK;
 use kr_abi_types::{
     KrBrowserTask, KrPermissionPrompt, KrPermissionRequest, KrResult,
     KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_ERR_UNSUPPORTED, KrShellUI, KrSitePermission,
     KrStr,
 };
-#[cfg(feature = "embed-shell")]
 use kr_core::state::store::Changes;
 use kr_core::{
     core::ids::{ImageId, TaskId},
@@ -29,7 +27,7 @@ use kr_core::{
 
 use crate::{
     abi_input::{Record, field, owned, records, rect, status, text, variant},
-    spike::{with_result, with_shell},
+    shell::{with_result, with_shell},
 };
 
 pub(super) fn install(table: &mut KrShellUI) {
@@ -46,18 +44,10 @@ pub(super) fn install(table: &mut KrShellUI) {
 
 extern "C" fn show_task_manager(handle: *mut c_void) -> KrResult {
     with_result(handle, |shell| {
-        #[cfg(feature = "embed-shell")]
-        {
-            shell.defer_session(|session, cx| {
-                session.show_task_manager(cx);
-            });
-            KrResult_KR_OK
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _unused = shell;
-            KrResult_KR_ERR_UNSUPPORTED
-        }
+        shell.defer_session(|session, cx| {
+            session.show_task_manager(cx);
+        });
+        KrResult_KR_OK
     })
 }
 
@@ -69,18 +59,12 @@ extern "C" fn show_site_permissions(handle: *mut c_void, origin: KrStr) -> KrRes
         let Some(value) = (unsafe { text(origin) }) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             let owned = value.to_owned();
             shell.defer_session(move |session, cx| {
                 session.open_site_settings(owned, cx);
             });
             KrResult_KR_OK
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _unused = (shell, value);
-            KrResult_KR_ERR_UNSUPPORTED
         }
     })
 }
@@ -94,7 +78,6 @@ unsafe extern "C" fn upsert_task(handle: *mut c_void, input: *const KrBrowserTas
         let Some(value) = (unsafe { read_task(input) }) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             let deferred_value = value.clone();
             if let Some(result) =
@@ -110,8 +93,6 @@ unsafe extern "C" fn upsert_task(handle: *mut c_void, input: *const KrBrowserTas
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().upsert_task(value))
     })
 }
 
@@ -150,7 +131,6 @@ extern "C" fn remove_task(handle: *mut c_void, id: u64) -> KrResult {
         let Some(id) = TaskId::from_raw(id) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) =
                 shell.try_mutate_session(move |store, _| match store.remove_task(id) {
@@ -165,8 +145,6 @@ extern "C" fn remove_task(handle: *mut c_void, id: u64) -> KrResult {
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().remove_task(id))
     })
 }
 
@@ -219,18 +197,11 @@ unsafe extern "C" fn show_permission_prompt(
         {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         }
-        #[cfg(feature = "embed-shell")]
         {
             shell.defer_session(move |session, cx| {
                 let _ignored = session.show_permission_prompt(prompt, cx);
             });
             KrResult_KR_OK
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _unused = (shell, prompt);
-            // The host clears its pending request and opens its own permission UI.
-            KrResult_KR_ERR_UNSUPPORTED
         }
     })
 }
@@ -274,11 +245,6 @@ unsafe fn read_prompt(input: *const KrPermissionPrompt) -> Option<PermissionProm
 
 extern "C" fn dismiss_permission_prompt(handle: *mut c_void, id: u64) {
     with_shell(handle, (), |shell| {
-        #[cfg(feature = "embed-shell")]
         shell.mutate_session_changes(move |store| store.dismiss_permission_prompt(id));
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _changes = shell.store.borrow_mut().dismiss_permission_prompt(id);
-        }
     });
 }

@@ -4,7 +4,7 @@
 //! motion settings, and WinAppSDK system backdrops here and pushing updates into
 //! `kr_ui`'s theme global.
 
-#![expect(unsafe_code, reason = "Win32 and WinRT FFI")]
+#![cfg_attr(windows, expect(unsafe_code, reason = "Win32 and WinRT FFI"))]
 
 #[cfg(windows)]
 mod address_composition;

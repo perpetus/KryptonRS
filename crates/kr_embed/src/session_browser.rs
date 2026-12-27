@@ -52,7 +52,7 @@ use kr_shell::{Browser, MultiPageCapabilities, MultiPageCommand, ShellSession};
 use crate::{
     browser_abi::{BrowserCallbacks, OwnedAddressState, borrow_str},
     registry::ShellId,
-    spike::read_live,
+    shell::read_live,
 };
 
 /// Bridges `kr_shell` UI intents to the host browser's `KrBrowser` table.
@@ -570,7 +570,7 @@ impl Browser for EmbedBrowser {
 
     fn toggle_library(&self, cx: &mut App) {
         // The press that closed the panel must not open it again on release.
-        if read_live(self.id, crate::spike::Shell::take_library_press).unwrap_or(false) {
+        if read_live(self.id, crate::shell::Shell::take_library_press).unwrap_or(false) {
             return;
         }
         let Some(session) = self.session.borrow().clone() else {

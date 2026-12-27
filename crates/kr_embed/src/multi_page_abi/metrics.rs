@@ -12,7 +12,7 @@ use kr_core::metrics::multi_page::{
     GLANCE_INSET, GLANCE_LAYOUT, GLANCE_TOOLBAR_HEIGHT, HOST_LAYOUT,
 };
 
-use crate::spike::with_result;
+use crate::shell::with_result;
 
 use super::output::{Output, put};
 

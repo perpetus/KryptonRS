@@ -5,7 +5,7 @@ use super::{
     IsWindowVisible, MSG, ROUTER, Route, SetActiveWindow, SetFocus, SurfaceKind, VK_CONTROL,
     VK_ESCAPE, VK_F6, VK_LBUTTON, VK_MENU, VK_RBUTTON, WM_KEYDOWN, route,
 };
-use crate::spike;
+use crate::shell::input_actions;
 
 impl InputState {
     pub(crate) fn focus_glance_prompt(&self, hwnd: HWND) -> bool {
@@ -88,7 +88,7 @@ pub(super) fn try_handle_key(message: &MSG) -> bool {
     if !dismiss && surface == Some(SurfaceKind::GlancePrompt) {
         return owner.leave_glance_prompt(message.hwnd);
     }
-    spike::try_glance_prompt_key(owner.id, dismiss)
+    input_actions::try_glance_prompt_key(owner.id, dismiss)
 }
 
 fn visible(owner: &InputState) -> bool {
@@ -102,7 +102,7 @@ fn visible(owner: &InputState) -> bool {
             {
                 return false;
             }
-            let hwnd = HWND(std::ptr::without_provenance_mut(key.0));
+            let hwnd = HWND(std::ptr::without_provenance_mut(*key));
             // SAFETY: The registered native popup belongs to the attached UI thread.
             unsafe { IsWindowVisible(hwnd) }.as_bool()
         })

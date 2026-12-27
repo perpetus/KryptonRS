@@ -8,7 +8,6 @@
 use std::ffi::c_void;
 
 use kr_abi_types::{KrImage, KrLayoutPrefs, KrShellUI, KrTheme, KrWindowState};
-#[cfg(feature = "embed-shell")]
 use kr_abi_types::{KrResult, KrResult_KR_ERR_UNSUPPORTED, KrResult_KR_OK};
 use kr_core::{
     core::{color::Color, flags::Flags, ids::ImageId},
@@ -18,14 +17,11 @@ use kr_core::{
     },
 };
 
-#[cfg(feature = "embed-shell")]
-use crate::spike::with_result;
+use crate::shell::with_result;
 use crate::{
     abi_input::{Record, bytes, field, rect},
-    spike::with_shell,
+    shell::with_shell,
 };
-#[cfg(not(feature = "embed-shell"))]
-use crate::{reentrancy, spike::with_live};
 
 pub(super) fn install(table: &mut KrShellUI) {
     table.set_window_state = Some(set_window);
@@ -34,14 +30,12 @@ pub(super) fn install(table: &mut KrShellUI) {
     table.set_text_direction = Some(set_text_direction);
     table.put_image = Some(put_image);
     table.drop_image = Some(drop_image);
-    #[cfg(feature = "embed-shell")]
     {
         table.toggle_sidebar = Some(toggle_sidebar);
     }
 }
 
 /// The browser's show/hide sidebar shortcut (`shell.cpp:877-900`).
-#[cfg(feature = "embed-shell")]
 extern "C" fn toggle_sidebar(handle: *mut c_void) -> KrResult {
     with_result(handle, |shell| {
         if !shell.snapshot().can_toggle_sidebar() {
@@ -77,26 +71,7 @@ unsafe extern "C" fn set_window(handle: *mut c_void, data: *const KrWindowState)
             },
             client,
         };
-        #[cfg(feature = "embed-shell")]
         shell.publish_window_state(state);
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let (previous, update) = {
-                let mut store = shell.store.borrow_mut();
-                (store.window().window, store.set_window_state(state))
-            };
-            if previous.client != state.client
-                || previous.scale_factor.to_bits() != state.scale_factor.to_bits()
-            {
-                shell.resize();
-            }
-            if update.refresh_downloads && shell.is_live() {
-                let id = shell.id;
-                reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
-                    with_live(id, |live| live.host.refresh_downloads(cx));
-                });
-            }
-        }
     });
 }
 
@@ -116,12 +91,7 @@ unsafe extern "C" fn set_theme(handle: *mut c_void, data: *const KrTheme) {
     with_shell(handle, (), |shell| {
         // SAFETY: The caller owns the theme prefix for this callback.
         if let Some(theme) = unsafe { read_theme(data) } {
-            #[cfg(feature = "embed-shell")]
             shell.apply_host_theme(theme);
-            #[cfg(not(feature = "embed-shell"))]
-            {
-                let _changes = shell.store.borrow_mut().set_theme(theme);
-            }
         }
     });
 }
@@ -142,26 +112,16 @@ unsafe extern "C" fn set_layout(handle: *mut c_void, data: *const KrLayoutPrefs)
             flags: Flags::from_bits(flags),
             sidebar_width: (width.is_finite() && width > 0.0).then_some(width),
         };
-        #[cfg(feature = "embed-shell")]
         {
             shell.snapshot_mut().record_layout_prefs(prefs);
             shell.mutate_session_changes(move |store| store.set_layout_prefs(prefs));
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _changes = shell.store.borrow_mut().set_layout_prefs(prefs);
         }
     });
 }
 
 extern "C" fn set_text_direction(handle: *mut c_void, right_to_left: bool) {
     with_shell(handle, (), |shell| {
-        #[cfg(feature = "embed-shell")]
         shell.mutate_session_changes(move |store| store.set_text_direction(right_to_left));
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _changes = shell.store.borrow_mut().set_text_direction(right_to_left);
-        }
     });
 }
 
@@ -185,7 +145,6 @@ unsafe extern "C" fn put_image(handle: *mut c_void, data: *const KrImage) {
         };
         // SAFETY: The host supplies its BGRA pixels for the validated row extent.
         if let Some(pixels) = unsafe { bytes(data, len) } {
-            #[cfg(feature = "embed-shell")]
             {
                 if shell
                     .try_mutate_session(|store, _| {
@@ -199,13 +158,6 @@ unsafe extern "C" fn put_image(handle: *mut c_void, data: *const KrImage) {
                     });
                 }
             }
-            #[cfg(not(feature = "embed-shell"))]
-            {
-                let _changes = shell
-                    .store
-                    .borrow_mut()
-                    .put_image(id, width, height, stride, pixels);
-            }
         }
     });
 }
@@ -213,12 +165,7 @@ unsafe extern "C" fn put_image(handle: *mut c_void, data: *const KrImage) {
 extern "C" fn drop_image(handle: *mut c_void, id: u64) {
     with_shell(handle, (), |shell| {
         if let Some(id) = ImageId::from_raw(id) {
-            #[cfg(feature = "embed-shell")]
             shell.mutate_session_changes(move |store| store.drop_image(id));
-            #[cfg(not(feature = "embed-shell"))]
-            {
-                let _changes = shell.store.borrow_mut().drop_image(id);
-            }
         }
     });
 }

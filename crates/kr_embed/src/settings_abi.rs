@@ -11,14 +11,11 @@ use std::{
     num::NonZeroU64,
 };
 
-#[cfg(not(feature = "embed-shell"))]
-use kr_abi_types::KrResult_KR_ERR_UNSUPPORTED;
 use kr_abi_types::{
     KrAppearancePrefs, KrLocalModel, KrLocalModelWithVoiceVariant, KrLocalModelsSnapshot,
     KrLocalModelsSnapshotV2, KrResult, KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_OK,
     KrSettingsOperationResult, KrSettingsSnapshot, KrShellUI, KrShortcutCommand, KrStr,
 };
-#[cfg(feature = "embed-shell")]
 use kr_core::state::store::Changes;
 use kr_core::{
     core::flags::Flags,
@@ -44,7 +41,7 @@ use kr_core::{
 
 use crate::{
     abi_input::{Record, field, owned, records, status, strings, text, variant},
-    spike::with_result,
+    shell::with_result,
 };
 
 pub(super) fn install(table: &mut KrShellUI) {
@@ -82,7 +79,6 @@ unsafe extern "C" fn set_appearance(
             None
         };
         let allow_icon_pack = has_icon_pack && shell.host.can_edit_appearance();
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) = shell.try_mutate_session(|store, _| {
                 match store.set_appearance(prefs, allow_icon_pack, font) {
@@ -100,13 +96,6 @@ unsafe extern "C" fn set_appearance(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(
-            shell
-                .store
-                .borrow_mut()
-                .set_appearance(prefs, allow_icon_pack, font),
-        )
     })
 }
 
@@ -282,20 +271,12 @@ extern "C" fn show_settings(handle: *mut c_void, section: u32) -> KrResult {
         SectionRequest::Section(sec) => Some(sec),
     };
     with_result(handle, |shell| {
-        #[cfg(feature = "embed-shell")]
-        {
-            shell.defer_session(move |session, cx| {
-                if let Err(err) = session.open_settings(requested, cx) {
-                    log::warn!("settings: show_settings rejected: {err:?}");
-                }
-            });
-            KrResult_KR_OK
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _ = (shell, requested);
-            KrResult_KR_ERR_UNSUPPORTED
-        }
+        shell.defer_session(move |session, cx| {
+            if let Err(err) = session.open_settings(requested, cx) {
+                log::warn!("settings: show_settings rejected: {err:?}");
+            }
+        });
+        KrResult_KR_OK
     })
 }
 
@@ -441,7 +422,6 @@ unsafe extern "C" fn set_settings_snapshot(
             }
             .unwrap_or(false),
         };
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) = shell.try_mutate_session(|store, _| {
                 match store.set_browser_settings(snapshot.clone()) {
@@ -458,8 +438,6 @@ unsafe extern "C" fn set_settings_snapshot(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().set_browser_settings(snapshot))
     })
 }
 
@@ -499,7 +477,6 @@ unsafe extern "C" fn settings_operation_result(
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
         let success = raw_result == KrResult_KR_OK;
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(()) = shell.try_mutate_session(|store, _| {
                 let mut completion = store.complete_settings_operation(request, success);
@@ -519,14 +496,6 @@ unsafe extern "C" fn settings_operation_result(
                 }
                 completion.changes
             });
-            KrResult_KR_OK
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _ = shell
-                .store
-                .borrow_mut()
-                .complete_settings_operation(request, success);
             KrResult_KR_OK
         }
     })
@@ -587,7 +556,6 @@ unsafe extern "C" fn set_shortcuts(
                 binding,
             });
         }
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(()) =
                 shell.try_mutate_session(|store, _| (store.set_shortcuts(commands.clone()), ()))
@@ -595,11 +563,6 @@ unsafe extern "C" fn set_shortcuts(
                 return KrResult_KR_OK;
             }
             shell.mutate_session_changes(move |store| store.set_shortcuts(commands));
-            KrResult_KR_OK
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _ = shell.store.borrow_mut().set_shortcuts(commands);
             KrResult_KR_OK
         }
     })
@@ -655,8 +618,7 @@ fn decode_local_model(raw: &KrLocalModel) -> Option<LocalModelRow> {
     })
 }
 
-fn apply_local_models(shell: &crate::spike::Shell, state: LocalModelsState) -> KrResult {
-    #[cfg(feature = "embed-shell")]
+fn apply_local_models(shell: &crate::shell::Shell, state: LocalModelsState) -> KrResult {
     {
         if let Some(()) =
             shell.try_mutate_session(|store, _| (store.set_local_models(state.clone()), ()))
@@ -664,11 +626,6 @@ fn apply_local_models(shell: &crate::spike::Shell, state: LocalModelsState) -> K
             return KrResult_KR_OK;
         }
         shell.mutate_session_changes(move |store| store.set_local_models(state));
-        KrResult_KR_OK
-    }
-    #[cfg(not(feature = "embed-shell"))]
-    {
-        let _ = shell.store.borrow_mut().set_local_models(state);
         KrResult_KR_OK
     }
 }

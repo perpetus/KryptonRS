@@ -1,13 +1,7 @@
 //! Steady and compact reveal child GPUI surfaces mounted on the host frame.
 
-#![expect(
-    unsafe_code,
-    reason = "places and hides patch-0007 hosted child HWNDs from ShellLayout"
-)]
-
 use std::{
     cell::{Cell, RefCell},
-    ffi::c_void,
     io,
     rc::{Rc, Weak},
 };
@@ -19,24 +13,14 @@ use gpui::{
 use kr_core::{core::geometry::Rect, model::layout::ToolbarLayout};
 use kr_shell::{ChromeRoot, ChromeRootEvent, ChromeSurface, ShellSession, mount_chrome};
 use log::Level;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::{
-    Foundation::HWND,
-    UI::{
-        HiDpi::GetDpiForWindow,
-        WindowsAndMessaging::{
-            GW_CHILD, GW_HWNDNEXT, GW_HWNDPREV, GetWindow, HWND_TOP, IsWindowVisible, SW_HIDE,
-            SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-            ShowWindow, USER_DEFAULT_SCREEN_DPI,
-        },
-    },
-};
 
 use crate::{
-    hosted_window::hosted_options,
+    input::{InputState, SurfaceKind},
     logging,
-    native_input::{InputState, SurfaceKind, SurfaceRegistration},
-    native_titlebar::is_sdk_caption_window,
+    platform::{
+        self, NativeWindow, hosted_window::hosted_options, input::SurfaceRegistration,
+        native_handle, native_titlebar::is_sdk_caption_window,
+    },
     reentrancy,
     snapshot::ShellSnapshot,
     stats::ShellRenderStats,
@@ -116,7 +100,7 @@ impl SurfacePlacement {
 }
 
 struct MountContext<'a> {
-    frame: HWND,
+    frame: NativeWindow,
     shell_id: crate::registry::ShellId,
     owner: &'a Rc<SteadySurfaces>,
     session: &'a Entity<ShellSession>,
@@ -129,7 +113,7 @@ struct MountContext<'a> {
 struct SurfaceWindow {
     kind: ChromeSurface,
     raised: bool,
-    hwnd: Rc<Cell<Option<HWND>>>,
+    hwnd: Rc<Cell<Option<NativeWindow>>>,
     opening: Rc<Cell<bool>>,
     window: Rc<Cell<Option<WindowHandle<ChromeRoot>>>>,
     registration: Rc<RefCell<Option<SurfaceRegistration>>>,
@@ -290,7 +274,7 @@ impl SurfaceWindow {
                                 // The caption buttons wait for the strip's
                                 // slide (`shell_view.cpp:4048-4061`).
                                 if kind == ChromeSurface::ToolbarReveal {
-                                    crate::spike::on_toolbar_reveal_settled(shell_id);
+                                    crate::shell::chrome::on_toolbar_reveal_settled(shell_id);
                                 }
                                 return;
                             }
@@ -313,7 +297,7 @@ impl SurfaceWindow {
             if kind == ChromeSurface::Sidebar {
                 let _warmed = window.update(cx, |_, window, _| {
                     window.on_next_frame(|_, cx| {
-                        crate::popup_backdrop::warm_up(
+                        platform::popup_backdrop::warm_up(
                             kr_core::model::appearance::MenuMaterialKind::Default,
                             cx,
                         );
@@ -373,18 +357,7 @@ impl SurfaceWindow {
         // cleanly instead of `SWP_SHOWWINDOW` skipping `WM_SHOWWINDOW` (`events.rs:1533`).
         // `SteadySurfaces::restack` owns the sibling order.
         if moved_or_resized {
-            // SAFETY: The hosted child is owned on this UI thread and placed in parent-client pixels.
-            let placed = unsafe {
-                SetWindowPos(
-                    hwnd,
-                    None,
-                    left,
-                    top,
-                    width,
-                    height,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                )
-            };
+            let placed = platform::place_surface(hwnd, left, top, width, height);
             if let Err(error) = placed {
                 logging::write(
                     Level::Error,
@@ -421,9 +394,9 @@ impl SurfaceWindow {
                     if !desired.get() || current_serial.get() != serial {
                         return;
                     }
-                    // SAFETY: Runs outside any `App` lease on the owning UI thread;
+                    // Runs outside any `App` lease on the owning UI thread;
                     // `ShowWindow(SW_SHOWNA)` fires `WM_SHOWWINDOW` -> `draw_window`.
-                    let _was_visible = unsafe { ShowWindow(hwnd, SW_SHOWNA) };
+                    platform::show_surface(hwnd);
                     let now = placed.get();
                     placed.set(PlacedSurface {
                         visible: true,
@@ -437,8 +410,7 @@ impl SurfaceWindow {
                 });
                 *self.show_task.borrow_mut() = Some(task);
             } else {
-                // SAFETY: Outside an `App` lease; `ShowWindow(SW_SHOWNA)` fires `WM_SHOWWINDOW`.
-                let _was_visible = unsafe { ShowWindow(hwnd, SW_SHOWNA) };
+                platform::show_surface(hwnd);
                 self.placed.set(PlacedSurface {
                     visible: true,
                     rect: Some(rect),
@@ -484,14 +456,14 @@ pub(super) struct SteadySurfaces {
     frame_shown: Cell<bool>,
     /// Set while [`Self::open_with_frame`] opens them, which places them after.
     opening_with_frame: Cell<bool>,
-    frame: HWND,
+    frame: NativeWindow,
     input: Rc<InputState>,
     shell_id: crate::registry::ShellId,
     session: gpui::WeakEntity<ShellSession>,
     snapshot: Rc<RefCell<ShellSnapshot>>,
     alive: Rc<Cell<bool>>,
     stats: Rc<ShellRenderStats>,
-    caption_windows: Cell<Option<[Option<HWND>; 4]>>,
+    caption_windows: Cell<Option<[Option<NativeWindow>; 4]>>,
     sidebar: SurfaceWindow,
     toolbar: SurfaceWindow,
     sidebar_reveal: SurfaceWindow,
@@ -502,7 +474,7 @@ pub(super) struct SteadySurfaces {
 
 impl SteadySurfaces {
     pub(super) fn mount(
-        frame: HWND,
+        frame: NativeWindow,
         shell_id: crate::registry::ShellId,
         session: &Entity<ShellSession>,
         input: &Rc<InputState>,
@@ -510,14 +482,12 @@ impl SteadySurfaces {
         alive: &Rc<Cell<bool>>,
         stats: &Rc<ShellRenderStats>,
     ) -> io::Result<Rc<Self>> {
-        // SAFETY: The host frame is live on the calling UI thread.
-        let dpi = unsafe { GetDpiForWindow(frame) };
-        if dpi == 0 || USER_DEFAULT_SCREEN_DPI == 0 {
+        let dpi = platform::window_dpi(frame);
+        if dpi == 0 || platform::BASE_DPI == 0 {
             return Err(io::Error::other("the host frame has no DPI"));
         }
         let surfaces = Rc::new(Self {
-            // SAFETY: Read-only query of the live frame.
-            frame_shown: Cell::new(unsafe { IsWindowVisible(frame) }.as_bool()),
+            frame_shown: Cell::new(platform::window_visible(frame)),
             opening_with_frame: Cell::new(false),
             frame,
             input: Rc::clone(input),
@@ -705,7 +675,7 @@ impl SteadySurfaces {
 
     /// Keeps the SDK caption windows at `HWND_TOP` and every chrome surface
     /// directly below them, so all chrome surfaces stay above the page's
-    /// compositor and legacy input HWNDs (`Chrome_RenderWidgetHostHWND`).
+    /// compositor and legacy input windows.
     ///
     /// The page's legacy input child calls `SetWindowPos(hwnd, nullptr, ...,
     /// SWP_NOREDRAW)` without `SWP_NOZORDER` on bounds updates, which raises it
@@ -716,17 +686,15 @@ impl SteadySurfaces {
     pub(super) fn restack(&self) {
         let mut sdk = [None; 4];
         let mut sdk_len = 0usize;
-        // SAFETY: Enumerates the live frame's children on its UI thread.
-        let mut child = unsafe { GetWindow(self.frame, GW_CHILD) }.ok();
-        while let Some(current) = child.filter(|current| !current.is_invalid()) {
+        let mut child = platform::first_child(self.frame);
+        while let Some(current) = child.filter(|current| !platform::window_invalid(*current)) {
             if is_sdk_caption_window(current)
                 && let Some(slot) = sdk.get_mut(sdk_len)
             {
                 *slot = Some(current);
                 sdk_len += 1;
             }
-            // SAFETY: Advances through the sibling list on the frame's UI thread.
-            child = unsafe { GetWindow(current, GW_HWNDNEXT) }.ok();
+            child = platform::next_sibling(current);
         }
         self.caption_windows.set(Some(sdk));
         self.apply_stack(sdk);
@@ -736,22 +704,23 @@ impl SteadySurfaces {
     /// enumerating every page window or asking for any window class names.
     pub(super) fn restack_if_needed(&self) {
         if let Some(sdk) = self.caption_windows.get() {
-            // SAFETY: These queries inspect the current frame's child order.
-            let mut child = unsafe { GetWindow(self.frame, GW_CHILD) }.ok();
+            let mut child = platform::first_child(self.frame);
             for expected in self.stack_order(sdk) {
                 if child != Some(expected) {
                     self.restack();
                     return;
                 }
-                // SAFETY: `expected` is the current live child.
-                child = unsafe { GetWindow(expected, GW_HWNDNEXT) }.ok();
+                child = platform::next_sibling(expected);
             }
         } else {
             self.restack();
         }
     }
 
-    fn stack_order(&self, sdk: [Option<HWND>; 4]) -> impl Iterator<Item = HWND> + use<> {
+    fn stack_order(
+        &self,
+        sdk: [Option<NativeWindow>; 4],
+    ) -> impl Iterator<Item = NativeWindow> + use<> {
         sdk.into_iter()
             .chain([
                 self.onboarding.hwnd.get(),
@@ -764,27 +733,13 @@ impl SteadySurfaces {
             .flatten()
     }
 
-    fn apply_stack(&self, sdk: [Option<HWND>; 4]) {
+    fn apply_stack(&self, sdk: [Option<NativeWindow>; 4]) {
         // `None` stands for the top of the sibling order (`HWND_TOP`).
-        let mut after: Option<HWND> = None;
+        let mut after: Option<NativeWindow> = None;
         for hwnd in self.stack_order(sdk) {
-            // SAFETY: Read-only sibling query of a live child on this UI thread.
-            let previous = unsafe { GetWindow(hwnd, GW_HWNDPREV) }
-                .ok()
-                .filter(|prev| !prev.is_invalid());
+            let previous = platform::previous_sibling(hwnd);
             if previous != after {
-                // SAFETY: The child is owned on this UI thread; only its sibling order changes.
-                let stacked = unsafe {
-                    SetWindowPos(
-                        hwnd,
-                        Some(after.unwrap_or(HWND_TOP)),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    )
-                };
+                let stacked = platform::stack_after(hwnd, after);
                 if let Err(error) = stacked {
                     logging::write(
                         Level::Error,
@@ -840,13 +795,16 @@ impl SteadySurfaces {
     }
 
     #[must_use]
-    pub(super) fn surface_hwnd(&self, kind: ChromeSurface) -> Option<HWND> {
+    pub(super) fn surface_hwnd(&self, kind: ChromeSurface) -> Option<NativeWindow> {
         self.surface(kind).hwnd.get()
     }
 
     /// The window of a surface that is on screen.
     #[must_use]
-    pub(super) fn shown(&self, kind: ChromeSurface) -> Option<(HWND, WindowHandle<ChromeRoot>)> {
+    pub(super) fn shown(
+        &self,
+        kind: ChromeSurface,
+    ) -> Option<(NativeWindow, WindowHandle<ChromeRoot>)> {
         let surface = self.surface(kind);
         if !surface.placed.get().visible {
             return None;
@@ -967,7 +925,7 @@ fn surface_revealed(snapshot: &ShellSnapshot, kind: ChromeSurface) -> bool {
 }
 
 fn hide_surface(
-    hwnd_slot: &Cell<Option<HWND>>,
+    hwnd_slot: &Cell<Option<NativeWindow>>,
     placed_slot: &Cell<PlacedSurface>,
     desired_visible: &Cell<bool>,
     show_serial: &Cell<u64>,
@@ -979,19 +937,10 @@ fn hide_surface(
     };
     let prev = placed_slot.get();
     if prev.visible {
-        // SAFETY: The hosted child stays on this UI thread and hides without activation.
-        let _was_visible = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        platform::hide_window(hwnd);
         placed_slot.set(PlacedSurface {
             visible: false,
             rect: prev.rect,
         });
     }
-}
-
-fn native_handle(window: &Window) -> Option<HWND> {
-    let raw = HasWindowHandle::window_handle(window).ok()?;
-    let RawWindowHandle::Win32(raw) = raw.as_raw() else {
-        return None;
-    };
-    Some(HWND(raw.hwnd.get() as *mut c_void))
 }

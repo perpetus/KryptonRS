@@ -24,7 +24,7 @@ use kr_core::{
 use crate::{
     abi_input::{Record, field, owned, records, variant},
     catalog_abi::publish,
-    spike::with_result,
+    shell::with_result,
 };
 
 /// Statuses in ABI order.

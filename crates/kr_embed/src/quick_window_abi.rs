@@ -14,7 +14,7 @@ use kr_core::{core::ids::SpaceId, model::window::QuickWindowInfo};
 
 use crate::{
     abi_input::{Record, field, owned},
-    spike::with_result,
+    shell::with_result,
 };
 
 /// The longest text the browser may send (`abi_bridge.cpp:1131`).

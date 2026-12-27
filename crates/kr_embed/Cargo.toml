@@ -12,23 +12,28 @@ crate-type = ["cdylib"]
 [[bin]]
 name = "kr_embed_spike"
 path = "src/bin/host.rs"
-required-features = ["embed-spike"]
+required-features = ["embed-shell"]
 
 [features]
-embed-spike = ["dep:gpui", "dep:gpui_platform", "dep:kr_abi_types", "dep:kr_core", "dep:kr_i18n", "dep:log", "dep:raw-window-handle", "dep:windows"]
-embed-shell = ["embed-spike", "dep:kr_platform_win", "dep:kr_shell", "dep:kr_ui"]
+embed-spike = ["embed-shell"]
+embed-shell = [
+    "dep:gpui", "dep:gpui_platform", "dep:kr_abi_types", "dep:kr_core",
+    "dep:kr_i18n", "dep:kr_platform_win", "dep:kr_shell", "dep:kr_ui",
+    "dep:log", "dep:raw-window-handle", "dep:windows",
+]
 
-[target.'cfg(all(windows, target_pointer_width = "64"))'.dependencies]
+[target.'cfg(all(any(windows, target_os = "linux", target_os = "macos"), target_pointer_width = "64"))'.dependencies]
 gpui = { workspace = true, optional = true }
-gpui_platform = { workspace = true, features = ["windows-manifest-provided-by-host"], optional = true }
 kr_abi_types = { path = "../kr_abi_types", optional = true }
 kr_core = { workspace = true, optional = true }
 kr_i18n = { workspace = true, optional = true }
-kr_platform_win = { workspace = true, optional = true }
 kr_shell = { workspace = true, optional = true }
 kr_ui = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 raw-window-handle = { workspace = true, optional = true }
+[target.'cfg(all(windows, target_pointer_width = "64"))'.dependencies]
+gpui_platform = { workspace = true, features = ["windows-manifest-provided-by-host"], optional = true }
+kr_platform_win = { workspace = true, optional = true }
 windows = { workspace = true, optional = true, features = [
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",

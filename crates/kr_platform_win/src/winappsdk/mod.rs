@@ -1,7 +1,7 @@
 //! Windows App SDK 2.7.0 system backdrops (`DesktopAcrylicController`,
 //! `MicaController`) hosted on a bottom-most `Windows.UI.Composition`
 //! `DesktopWindowTarget` (`isTopmost = false`) with `RectangleClip`, underneath
-//! GPUI's topmost DirectComposition target (`topmost = true`) — zero XAML and
+//! GPUI's topmost DirectComposition target (`topmost = true`) â€” zero XAML and
 //! zero child HWND.
 
 #[cfg(windows)]
@@ -245,7 +245,7 @@ impl BackdropSurface {
             inner.set_on_change(callback);
         }
         #[cfg(not(windows))]
-        let _ = callback;
+        drop(callback);
     }
 
     /// Elapsed milliseconds from `since` until the WinAppSDK brush was applied

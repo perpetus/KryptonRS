@@ -12,7 +12,7 @@ use kr_core::model::onboarding::{ONBOARDING_STEP_COUNT, OnboardingStep};
 
 use crate::{
     abi_input::{Record, field, variant},
-    spike::with_result,
+    shell::with_result,
 };
 
 /// Steps in ABI order.

@@ -24,7 +24,7 @@ use kr_core::{
 
 use crate::{
     abi_input::{Record, field, owned, records, status, variant},
-    spike::with_result,
+    shell::with_result,
 };
 
 pub(super) fn install(table: &mut KrShellUI) {
@@ -112,7 +112,6 @@ unsafe extern "C" fn set_containers(
             entries.push(container);
         }
         let catalog = ContainerCatalog { available, entries };
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) = shell.try_mutate_session(|store, _| {
                 match store.set_container_catalog(profile, catalog.clone()) {
@@ -129,13 +128,6 @@ unsafe extern "C" fn set_containers(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(
-            shell
-                .store
-                .borrow_mut()
-                .set_container_catalog(profile, catalog),
-        )
     })
 }
 
@@ -174,7 +166,6 @@ unsafe extern "C" fn container_moved(
             id,
             ..Container::default()
         };
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) = shell.try_mutate_session(|store, _| {
                 match store.edit_container_catalog(
@@ -196,13 +187,6 @@ unsafe extern "C" fn container_moved(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().edit_container_catalog(
-            profile,
-            ContainerEdit::Move,
-            value,
-            to_index,
-        ))
     })
 }
 
@@ -223,7 +207,6 @@ unsafe extern "C" fn container_removed(
             id,
             ..Container::default()
         };
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) = shell.try_mutate_session(|store, _| {
                 match store.edit_container_catalog(profile, ContainerEdit::Remove, value.clone(), 0)
@@ -241,13 +224,6 @@ unsafe extern "C" fn container_removed(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().edit_container_catalog(
-            profile,
-            ContainerEdit::Remove,
-            value,
-            0,
-        ))
     })
 }
 
@@ -267,7 +243,6 @@ unsafe extern "C" fn upsert_runtime_container(
         let Some(container) = read_container(&record) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             if shell
                 .try_mutate_session(|store, _| {
@@ -283,14 +258,6 @@ unsafe extern "C" fn upsert_runtime_container(
             shell.mutate_session_changes(move |store| {
                 store.upsert_runtime_container(profile, container)
             });
-            KrResult_KR_OK
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _ = shell
-                .store
-                .borrow_mut()
-                .upsert_runtime_container(profile, container);
             KrResult_KR_OK
         }
     })
@@ -317,7 +284,6 @@ unsafe extern "C" fn set_tab_container(
             "tab {tab} in a container: {}",
             !id.is_empty()
         );
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(()) = shell.try_mutate_session(|store, _| {
                 (store.bind_tab_container(tab, profile, id.clone()), ())
@@ -325,14 +291,6 @@ unsafe extern "C" fn set_tab_container(
                 return KrResult_KR_OK;
             }
             shell.mutate_session_changes(move |store| store.bind_tab_container(tab, profile, id));
-            KrResult_KR_OK
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _ = shell
-                .store
-                .borrow_mut()
-                .bind_tab_container(tab, profile, id);
             KrResult_KR_OK
         }
     })
@@ -355,7 +313,6 @@ unsafe extern "C" fn set_space_default_container(
         let Some(id) = (unsafe { owned(id) }) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(()) = shell.try_mutate_session(|store, _| {
                 (
@@ -368,14 +325,6 @@ unsafe extern "C" fn set_space_default_container(
             shell.mutate_session_changes(move |store| {
                 store.set_space_default_container(space, profile, id)
             });
-            KrResult_KR_OK
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let _ = shell
-                .store
-                .borrow_mut()
-                .set_space_default_container(space, profile, id);
             KrResult_KR_OK
         }
     })
@@ -399,7 +348,6 @@ fn edit_container(
         let Some(container) = read_container(&record) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             if let Some(result) = shell.try_mutate_session(|store, _| {
                 match store.edit_container_catalog(profile, edit, container.clone(), index) {
@@ -416,12 +364,5 @@ fn edit_container(
             });
             KrResult_KR_OK
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(
-            shell
-                .store
-                .borrow_mut()
-                .edit_container_catalog(profile, edit, container, index),
-        )
     })
 }

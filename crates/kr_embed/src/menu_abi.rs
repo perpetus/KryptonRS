@@ -11,11 +11,7 @@ use std::{
     num::NonZeroU32,
 };
 
-#[cfg(not(feature = "embed-shell"))]
-use gpui::App;
 use kr_abi_types::{KrMenu, KrMenuItem, KrRect, KrShellUI, KrStr};
-#[cfg(not(feature = "embed-shell"))]
-use kr_core::state::store::MenuUpdate;
 use kr_core::{
     core::{
         color::Color,
@@ -28,21 +24,13 @@ use kr_core::{
     },
 };
 
-#[cfg(feature = "embed-shell")]
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+use crate::platform;
 
-#[cfg(feature = "embed-shell")]
 use crate::reentrancy;
-#[cfg(not(feature = "embed-shell"))]
-use crate::reentrancy;
-#[cfg(not(feature = "embed-shell"))]
-use crate::spike::Shell;
-#[cfg(not(feature = "embed-shell"))]
-use crate::spike::with_live;
 use crate::{
     abi_input::{Record, field, records, rect, text},
     menu_metadata_abi,
-    spike::with_shell,
+    shell::with_shell,
 };
 
 pub(super) fn install(table: &mut KrShellUI) {
@@ -59,14 +47,13 @@ extern "C" fn request_context_menu(handle: *mut c_void, kind: u32, target: u64, 
         let (Some(kind), Some(anchor)) = (menu_kind(kind), rect(anchor)) else {
             return;
         };
-        #[cfg(feature = "embed-shell")]
         {
             // `WinUIShellView::FullContextMenuRequested` (`shell_view.cpp:1476-1478`).
-            // SAFETY: Key-state query checks whether Shift was held at request time.
-            let full_context = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+
+            let full_context = platform::shift_pressed();
             let id = shell.id;
             reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
-                crate::spike::with_live(id, |live| {
+                crate::shell::with_live(id, |live| {
                     live.update_session_direct(cx, |s, cx, snap| {
                         let _update = s.request_menu(kind, target, anchor, full_context, cx);
                         snap.menu_id = s.menu().map(|open| open.request.id);
@@ -74,14 +61,6 @@ extern "C" fn request_context_menu(handle: *mut c_void, kind: u32, target: u64, 
                     });
                 });
             });
-        }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let update = shell
-                .store
-                .borrow_mut()
-                .request_menu(kind, target, anchor, false);
-            publish_effects(shell, update);
         }
     });
 }
@@ -125,11 +104,10 @@ unsafe fn show(
             log::warn!("embed: invalid browser menu snapshot");
             return;
         };
-        #[cfg(feature = "embed-shell")]
         {
             let shell_id = shell.id;
             reentrancy::defer_or_run(&shell.app, Some(shell_id), move |cx| {
-                crate::spike::with_live(shell_id, |live| {
+                crate::shell::with_live(shell_id, |live| {
                     live.update_session_direct(cx, |s, cx, snap| {
                         let _update = s.show_menu(id, tree, cx);
                         snap.menu_id = s.menu().map(|open| open.request.id);
@@ -138,22 +116,16 @@ unsafe fn show(
                 });
             });
         }
-        #[cfg(not(feature = "embed-shell"))]
-        {
-            let update = shell.store.borrow_mut().show_menu(id, tree);
-            publish_effects(shell, update);
-        }
     });
 }
 
 extern "C" fn dismiss_menu(handle: *mut c_void, id: u32) {
     with_shell(handle, (), |shell| {
         if let Some(id) = NonZeroU32::new(id) {
-            #[cfg(feature = "embed-shell")]
             {
                 let shell_id = shell.id;
                 reentrancy::defer_or_run(&shell.app, Some(shell_id), move |cx| {
-                    crate::spike::with_live(shell_id, |live| {
+                    crate::shell::with_live(shell_id, |live| {
                         live.update_session_direct(cx, |s, cx, snap| {
                             let _update = s.menu_unavailable(id, cx);
                             snap.menu_id = s.menu().map(|open| open.request.id);
@@ -162,57 +134,8 @@ extern "C" fn dismiss_menu(handle: *mut c_void, id: u32) {
                     });
                 });
             }
-            #[cfg(not(feature = "embed-shell"))]
-            {
-                let update = shell.store.borrow_mut().dismiss_menu(id);
-                publish_effects(shell, update);
-            }
         }
     });
-}
-
-#[cfg(not(feature = "embed-shell"))]
-fn publish_effects(shell: &Shell, update: MenuUpdate) {
-    let shell_id = shell.id;
-    let closed = update.closed.filter(|_| shell.is_live());
-    let request = update.request.filter(|request| {
-        shell.is_live()
-            && shell
-                .store
-                .borrow()
-                .menu()
-                .is_some_and(|menu| menu.request.id == request.id)
-    });
-    if closed.is_none() && request.is_none() {
-        return;
-    }
-    reentrancy::defer_or_run(&shell.app, Some(shell_id), move |cx| {
-        with_live(shell_id, |live| {
-            publish_effects_in_app(live, closed, request, cx);
-        });
-    });
-}
-
-#[cfg(not(feature = "embed-shell"))]
-fn publish_effects_in_app(
-    shell: &Shell,
-    closed: Option<NonZeroU32>,
-    request: Option<kr_core::state::store::MenuRequest>,
-    cx: &mut App,
-) {
-    if let Some(closed) = closed {
-        shell.host.menu_closed(cx, closed);
-    }
-    if let Some(request) = request
-        && shell
-            .store
-            .borrow()
-            .menu()
-            .is_some_and(|menu| menu.request.id == request.id)
-        && !shell.host.request_menu(cx, request)
-    {
-        let _retired = shell.store.borrow_mut().dismiss_menu(request.id);
-    }
 }
 
 unsafe fn read_tree(

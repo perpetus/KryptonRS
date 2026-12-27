@@ -14,7 +14,7 @@ use kr_shell::ShellSession;
 
 use crate::{
     abi_input::{rect, status},
-    spike::{Shell, with_result},
+    shell::{Shell, with_result},
 };
 
 pub(super) extern "C" fn show(handle: *mut c_void) -> KrResult {

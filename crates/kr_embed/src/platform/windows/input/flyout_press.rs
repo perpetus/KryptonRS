@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use crate::{input::surfaces::FlyoutTarget, platform::window_key};
 use kr_shell::FlyoutLightDismiss;
 use windows::Win32::{
     Foundation::{HWND, POINT},
@@ -14,19 +15,14 @@ use super::{
     ROUTER, USER_DEFAULT_SCREEN_DPI,
 };
 
-pub(super) struct Target {
-    order: u64,
-    target: FlyoutLightDismiss,
-}
-
 pub(crate) fn set_target(hwnd: HWND, target: Option<FlyoutLightDismiss>) {
     ROUTER.with_borrow_mut(|router| {
         let order = router.flyout_order.wrapping_add(1);
         router.flyout_order = order;
-        if let Some(surface) = router.surfaces.get_mut(&hwnd.into()) {
+        if let Some(surface) = router.surfaces.get_mut(window_key(hwnd)) {
             // A resize updates the hit bounds without bringing the flyout forward.
             let order = surface.flyout.as_ref().map_or(order, |old| old.order);
-            surface.flyout = target.map(|target| Target { order, target });
+            surface.flyout = target.map(|target| FlyoutTarget { order, target });
         }
     });
 }
@@ -51,7 +47,7 @@ fn owned_by(mut hwnd: HWND, ancestor: HWND) -> bool {
     false
 }
 
-fn inside_card(target: &Target, hwnd: HWND, mut point: POINT) -> bool {
+fn inside_card(target: &FlyoutTarget, hwnd: HWND, mut point: POINT) -> bool {
     // SAFETY: The coordinates are initialized and the HWND is a visible flyout.
     if !unsafe { ScreenToClient(hwnd, &raw mut point) }.as_bool() {
         return false;
@@ -90,7 +86,7 @@ pub(super) fn dismiss(owner: &Rc<InputState>, message: &MSG, chrome_press: bool)
                 {
                     return None;
                 }
-                let hwnd = HWND(std::ptr::without_provenance_mut(key.0));
+                let hwnd = HWND(std::ptr::without_provenance_mut(*key));
                 visible(hwnd).then_some((target.order, hwnd))
             })
             .max_by_key(|(order, _)| *order)
@@ -107,7 +103,7 @@ pub(super) fn dismiss(owner: &Rc<InputState>, message: &MSG, chrome_press: bool)
             && ROUTER.with_borrow(|router| {
                 router
                     .surfaces
-                    .get(&hwnd.into())
+                    .get(window_key(hwnd))
                     .and_then(|surface| surface.flyout.as_ref())
                     .is_some_and(|target| inside_card(target, hwnd, message.pt))
             }))
@@ -125,14 +121,17 @@ pub(super) fn dismiss(owner: &Rc<InputState>, message: &MSG, chrome_press: bool)
             || parent.is_invalid()
             || owned_by(root, parent)
             || !ROUTER.with_borrow(|router| {
-                router.surfaces.get(&parent.into()).is_some_and(|surface| {
-                    surface.visible
-                        && surface.flyout.is_some()
-                        && surface
-                            .owner
-                            .upgrade()
-                            .is_some_and(|state| state.id == owner.id)
-                })
+                router
+                    .surfaces
+                    .get(window_key(parent))
+                    .is_some_and(|surface| {
+                        surface.visible
+                            && surface.flyout.is_some()
+                            && surface
+                                .owner
+                                .upgrade()
+                                .is_some_and(|state| state.id == owner.id)
+                    })
             })
         {
             break;
@@ -140,7 +139,7 @@ pub(super) fn dismiss(owner: &Rc<InputState>, message: &MSG, chrome_press: bool)
         hwnd = parent;
     }
     let Some((order, serial, callback)) = ROUTER.with_borrow(|router| {
-        let surface = router.surfaces.get(&hwnd.into())?;
+        let surface = router.surfaces.get(window_key(hwnd))?;
         let flyout = surface.flyout.as_ref()?;
         Some((
             flyout.order,
@@ -150,7 +149,7 @@ pub(super) fn dismiss(owner: &Rc<InputState>, message: &MSG, chrome_press: bool)
     }) else {
         return false;
     };
-    let Some(app) = crate::runtime::attached_app() else {
+    let Some(app) = crate::platform::runtime::attached_app() else {
         return false;
     };
     if consume {
@@ -169,13 +168,16 @@ pub(super) fn dismiss(owner: &Rc<InputState>, message: &MSG, chrome_press: bool)
         if weak.upgrade().is_some_and(|owner| owner.presented.get())
             && visible(hwnd)
             && ROUTER.with_borrow(|router| {
-                router.surfaces.get(&hwnd.into()).is_some_and(|surface| {
-                    surface.visible
-                        && surface
-                            .flyout
-                            .as_ref()
-                            .is_some_and(|target| target.order == order)
-                })
+                router
+                    .surfaces
+                    .get(window_key(hwnd))
+                    .is_some_and(|surface| {
+                        surface.visible
+                            && surface
+                                .flyout
+                                .as_ref()
+                                .is_some_and(|target| target.order == order)
+                    })
             })
         {
             callback(cx);

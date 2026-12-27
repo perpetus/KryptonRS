@@ -22,7 +22,7 @@ use kr_core::{
 
 use crate::{
     abi_input::status,
-    spike::{Shell, guard},
+    shell::{Shell, guard},
 };
 
 pub(super) fn install(ui: &mut KrShellUI) {

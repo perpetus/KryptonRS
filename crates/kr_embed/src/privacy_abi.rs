@@ -18,7 +18,7 @@ use kr_core::{
 use crate::{
     abi_input::{Record, field, owned},
     catalog_abi::publish,
-    spike::with_result,
+    shell::with_result,
 };
 
 pub(super) fn install(ui: &mut KrShellUI) {

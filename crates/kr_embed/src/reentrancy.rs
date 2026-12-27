@@ -9,9 +9,12 @@ use std::{
 
 use gpui::{App, ApplicationHandle};
 use log::Level;
-use windows::Win32::Foundation::HWND;
 
-use crate::{logging, registry::ShellId};
+use crate::{
+    logging,
+    platform::{NativeWindow, input},
+    registry::ShellId,
+};
 
 type DeferredAppTask = (Option<ShellId>, Box<dyn FnOnce(&mut App)>);
 
@@ -78,7 +81,7 @@ pub(super) fn host_call<R>(cx: &mut App, action: impl FnOnce() -> R) -> R {
 }
 
 /// Wraps a host callback before an ABI shell handle exists (e.g. querying
-/// capabilities during `kr_ui_create`) or on legacy non-`embed-shell` spike paths.
+/// capabilities during `kr_ui_create`).
 pub(super) fn host_call_without_app<R>(action: impl FnOnce() -> R) -> R {
     let _guard = enter_host_call();
     action()
@@ -101,7 +104,7 @@ pub(super) fn with_app_update<R>(
         let result = action(cx);
         drain_pending_in_lease(cx);
         if PENDING_TASKS.with_borrow(|queue| queue.is_empty()) {
-            crate::native_input::clear_drain_wake();
+            input::clear_drain_wake();
         }
         result
     })
@@ -130,32 +133,24 @@ pub(super) fn defer_or_run(
     if let Some(task) = slot.take() {
         PENDING_TASKS.with_borrow_mut(|queue| queue.push_back((owner, Box::new(task))));
         if !in_host_or_app_update() {
-            crate::native_input::post_drain_wake(owner);
+            input::post_drain_wake(owner);
         }
     }
 }
 
 /// Queues an activation update without entering GPUI from a window message.
-#[cfg(feature = "embed-shell")]
 pub(super) fn defer_native_activation(owner: ShellId, action: impl FnOnce(&mut App) + 'static) {
     PENDING_TASKS.with_borrow_mut(|queue| queue.push_back((Some(owner), Box::new(action))));
-    crate::native_input::post_drain_wake(Some(owner));
+    input::post_drain_wake(Some(owner));
 }
 
 /// Drains any queued tasks inside an active top-level `App` borrow (e.g. from
 /// `cx.defer` after a synchronous entity-scoped host callback).
-#[cfg_attr(
-    not(feature = "embed-shell"),
-    expect(
-        dead_code,
-        reason = "deferred post-key-dispatch flush is wired under embed-shell"
-    )
-)]
 pub(super) fn flush_in_app(cx: &mut App) {
     let _app_guard = enter_app_update();
     drain_pending_in_lease(cx);
     if PENDING_TASKS.with_borrow(|queue| queue.is_empty()) {
-        crate::native_input::clear_drain_wake();
+        input::clear_drain_wake();
     }
 }
 
@@ -168,27 +163,27 @@ pub(super) fn flush_if_pending(app: &ApplicationHandle) {
         return;
     }
     if with_app_update(app, |_| {}).is_none() {
-        crate::native_input::post_drain_wake(None);
+        input::post_drain_wake(None);
     }
 }
 
 /// Retries draining queued tasks from a posted wake or one-shot timer on `frame`.
 /// If GPUI still holds `App` (e.g. a nested modal/drag loop), arms the one-shot
 /// retry timer instead of re-posting a wake message in a tight loop.
-pub(super) fn flush_from_wake(app: &ApplicationHandle, frame: HWND) {
+pub(super) fn flush_from_wake(app: &ApplicationHandle, frame: NativeWindow) {
     if PENDING_TASKS.with_borrow(|queue| queue.is_empty()) {
-        crate::native_input::clear_drain_wake();
+        input::clear_drain_wake();
         return;
     }
     if in_host_or_app_update() || with_app_update(app, |_| {}).is_none() {
-        crate::native_input::arm_drain_timer(frame);
+        input::arm_drain_timer(frame);
     }
 }
 
 /// Discards queued deferred tasks without running them during terminal shutdown
 /// so any captured GPUI entity handles drop before `ApplicationHandle` does.
 pub(super) fn clear_pending() {
-    crate::native_input::clear_drain_wake();
+    input::clear_drain_wake();
     let dropped = PENDING_TASKS.with_borrow_mut(|queue| {
         let count = queue.len();
         queue.clear();
@@ -220,7 +215,7 @@ fn run_guarded(owner: Option<ShellId>, cx: &mut App, task: impl FnOnce(&mut App)
             "embed: panic caught inside deferred shell task",
         );
         if let Some(id) = owner {
-            crate::spike::invalidate_shell(id, cx);
+            crate::shell::invalidate_shell(id, cx);
         }
     }
 }

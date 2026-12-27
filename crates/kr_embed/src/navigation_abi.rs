@@ -7,12 +7,10 @@ use std::{
     mem::{offset_of, size_of},
 };
 
-#[cfg(feature = "embed-shell")]
 use kr_abi_types::KrResult_KR_OK;
 use kr_abi_types::{
     KrAction, KrLoadProgress, KrNavState, KrResult, KrResult_KR_ERR_INVALID_ARGUMENT, KrShellUI,
 };
-#[cfg(feature = "embed-shell")]
 use kr_core::state::store::Changes;
 use kr_core::{
     core::{
@@ -30,7 +28,7 @@ use kr_core::{
 
 use crate::{
     abi_input::{Record, field, owned, records, status, text},
-    spike::{with_result, with_shell},
+    shell::{with_result, with_shell},
 };
 
 pub(super) fn install(table: &mut KrShellUI) {
@@ -43,12 +41,7 @@ unsafe extern "C" fn set_nav_state(handle: *mut c_void, input: *const KrNavState
     with_shell(handle, (), |shell| {
         // SAFETY: The host owns this payload and its strings for the call.
         if let Some(nav) = unsafe { read_nav(input) } {
-            #[cfg(feature = "embed-shell")]
             shell.mutate_session_changes(move |store| store.set_nav(nav));
-            #[cfg(not(feature = "embed-shell"))]
-            {
-                let _changes = shell.store.borrow_mut().set_nav(nav);
-            }
         }
     });
 }
@@ -84,7 +77,6 @@ unsafe extern "C" fn set_load_progress(
         let Some(sample) = (unsafe { read_progress(input) }) else {
             return KrResult_KR_ERR_INVALID_ARGUMENT;
         };
-        #[cfg(feature = "embed-shell")]
         {
             shell
                 .publish_chrome_data(
@@ -96,8 +88,6 @@ unsafe extern "C" fn set_load_progress(
                 )
                 .map_or(KrResult_KR_OK, status)
         }
-        #[cfg(not(feature = "embed-shell"))]
-        status(shell.store.borrow_mut().set_load_progress(sample))
     })
 }
 
@@ -134,14 +124,9 @@ unsafe extern "C" fn set_actions(
             })
             .collect::<Option<Vec<_>>>();
         if let Some(actions) = actions {
-            #[cfg(feature = "embed-shell")]
             {
                 shell.snapshot_mut().record_actions(&actions);
                 shell.mutate_session_changes(move |store| store.set_actions(actions));
-            }
-            #[cfg(not(feature = "embed-shell"))]
-            {
-                let _changes = shell.store.borrow_mut().set_actions(actions);
             }
         }
     });
