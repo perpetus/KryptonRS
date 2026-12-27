@@ -17,8 +17,8 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, FocusStop, Icon, IconButton, IconRole, IconSurface, IconView, TextInput,
-    TextInputPolicy, TextInputVariant,
+    ActiveTheme as _, ControlPaint, FocusStop, Icon, IconButton, IconRole, IconSurface, IconView,
+    TextInput, TextInputPolicy, TextInputVariant,
     tokens::workspace::{SPACE_CREATION, WORKSPACE_PICKER, WORKSPACE_PICKER_TABS},
 };
 
@@ -412,7 +412,16 @@ impl Render for WorkspaceIconPicker {
             |corners| corners.button,
             SPACE_CREATION.choice_button_radius,
         );
-        let hover_bg = theme.palette.tab_hover;
+        let paint = theme.button_paint_or(ControlPaint::krypton(
+            theme.palette.pill,
+            theme.palette.tab_hover,
+            theme.menu.border,
+        ));
+        let hover_bg = if self.compact {
+            theme.palette.tab_hover
+        } else {
+            paint.hover
+        };
         let show_outline = self.compact && empty;
         let outline_color = self.outline_ink.unwrap_or(theme.chrome_ink.muted);
 
@@ -427,9 +436,9 @@ impl Render for WorkspaceIconPicker {
             .h(self.compact_height)
             .rounded(button_radius)
             .when(!self.compact, |el| {
-                el.bg(theme.palette.pill)
+                el.bg(paint.rest)
                     .border(theme.sizes.menu.border_width)
-                    .border_color(theme.menu.border)
+                    .border_color(paint.border)
                     .px(px(8.0))
             })
             .hover(move |style| style.bg(hover_bg))
@@ -612,6 +621,7 @@ fn render_picker_flyout_content(picker: &Entity<WorkspaceIconPicker>, cx: &App) 
         )
         .child(remove_btn);
 
+    let search_paint = theme.field_paint(theme.palette.pill, theme.menu.border);
     let search_row = div()
         .w_full()
         .h(px(PICKER_SEARCH_HEIGHT_DIP))
@@ -621,9 +631,9 @@ fn render_picker_flyout_content(picker: &Entity<WorkspaceIconPicker>, cx: &App) 
             cx.theme()
                 .corner(|corners| corners.field, WORKSPACE_PICKER_TABS.tab_radius),
         )
-        .bg(theme.palette.pill)
+        .bg(search_paint.rest)
         .border(theme.sizes.menu.border_width)
-        .border_color(theme.menu.border)
+        .border_color(search_paint.border)
         .flex()
         .items_center()
         .child(div().flex_1().min_w_0().child(search));

@@ -102,7 +102,12 @@ impl LibraryPanel {
         let fill = div()
             .absolute()
             .rounded(radius)
-            .when(active, |el| el.bg(colors.tab_active))
+            .when(active, |el| {
+                el.bg(colors.tab_active)
+                    .when_some(colors.tab_outline, |el, outline| {
+                        el.border_1().border_color(outline)
+                    })
+            })
             .when(!active, |el| {
                 el.group_hover(group.clone(), move |style| style.bg(colors.tab_hover))
             });

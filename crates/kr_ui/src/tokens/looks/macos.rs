@@ -42,6 +42,7 @@ struct Surfaces {
     control_hover: Rgba,
     control_edge: Rgba,
     segment: Rgba,
+    text_selection: f32,
 }
 
 const fn colors(surfaces: &Surfaces) -> LookColors {
@@ -59,6 +60,7 @@ const fn colors(surfaces: &Surfaces) -> LookColors {
         control_hover,
         control_edge,
         segment,
+        text_selection,
     } = *surfaces;
     let button = ControlFill {
         rest: control,
@@ -141,6 +143,7 @@ const fn colors(surfaces: &Surfaces) -> LookColors {
         thumb: rgb(0xFF_FFFF),
         groove: wash(ink, 0.07),
         segment,
+        text_selection,
     }
 }
 
@@ -191,6 +194,7 @@ pub static STYLE: LookStyle = LookStyle {
         control_hover: rgb(0xFF_FFFF),
         control_edge: argb(0x291C_1C28),
         segment: rgb(0xFF_FFFF),
+        text_selection: 0.30,
     }),
     dark: colors(&Surfaces {
         ink: argb(0xD9FF_FFFF),
@@ -206,6 +210,7 @@ pub static STYLE: LookStyle = LookStyle {
         control_hover: argb(0x667E_8092),
         control_edge: argb(0x38FF_FFFF),
         segment: argb(0x40FF_FFFF),
+        text_selection: 0.50,
     }),
     sizes: LookSizes {
         menu: MenuTokens {

@@ -1,7 +1,6 @@
 //! Ink, fills and accents shared by every Library view.
 
 use gpui::{App, BoxShadow, Pixels, Rgba, point};
-use kr_core::presentation::library::palette::library_palette;
 use kr_ui::{
     ActiveTheme as _,
     color::with_opacity,
@@ -10,7 +9,7 @@ use kr_ui::{
 
 use crate::{
     ShellSession,
-    chrome::backdrop::{core_color_to_rgba, rgba_to_core_color},
+    chrome::{accent::accent_palette, backdrop::core_color_to_rgba},
 };
 
 /// Resolved Library colours. Fills are the panel's own ink at low opacity, so
@@ -22,6 +21,8 @@ pub(crate) struct LibraryColors {
     pub(crate) pill_hover: Rgba,
     pub(crate) tab_hover: Rgba,
     pub(crate) tab_active: Rgba,
+    /// The outline of the open section's tab, where the look has one.
+    pub(crate) tab_outline: Option<Rgba>,
     pub(crate) outline: Rgba,
     pub(crate) accent: Rgba,
     pub(crate) accent_text: Rgba,
@@ -39,7 +40,7 @@ impl LibraryColors {
         let window = session.store().window().theme;
         let theme = cx.theme();
         let ink = theme.chrome_ink.text;
-        let palette = library_palette(window.accent, window.dark, rgba_to_core_color(ink));
+        let palette = accent_palette(window.accent, window.dark, ink, theme);
         if theme.system.high_contrast {
             let text = theme.palette.text;
             return Self {
@@ -48,6 +49,7 @@ impl LibraryColors {
                 pill_hover: theme.palette.pill_hover,
                 tab_hover: theme.palette.tab_hover,
                 tab_active: theme.palette.tab_active,
+                tab_outline: None,
                 outline: text,
                 accent: theme.accent,
                 accent_text: theme.palette.page_background,
@@ -60,6 +62,10 @@ impl LibraryColors {
                 high_contrast: true,
             };
         }
+        let (tab_active, tab_outline) = match theme.row_selection() {
+            (fill, Some(outline)) => (fill, Some(outline)),
+            _ => (with_opacity(ink, LIBRARY.tab_active_alpha), None),
+        };
         let (toggle, toggle_hover) = if window.dark {
             (LIBRARY_RAIL.toggle_dark, LIBRARY_RAIL.toggle_dark_hover)
         } else {
@@ -70,7 +76,8 @@ impl LibraryColors {
             pill: with_opacity(ink, LIBRARY.pill_alpha),
             pill_hover: with_opacity(ink, LIBRARY.pill_hover_alpha),
             tab_hover: with_opacity(ink, LIBRARY.tab_hover_alpha),
-            tab_active: with_opacity(ink, LIBRARY.tab_active_alpha),
+            tab_active,
+            tab_outline,
             outline: with_opacity(ink, LIBRARY_RAIL.toggle_border_alpha),
             accent: core_color_to_rgba(palette.accent),
             accent_text: core_color_to_rgba(palette.accent_text),

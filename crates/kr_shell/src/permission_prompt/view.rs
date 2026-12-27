@@ -15,7 +15,7 @@ use kr_core::{
     },
 };
 use kr_ui::{
-    ActiveTheme as _, Icon, IconButton, IconRole, IconView,
+    ActiveTheme as _, ControlPaint, Icon, IconButton, IconRole, IconView, PaintedControl as _,
     tokens::{menus::APP_MENU, settings::BROWSER_TOOLS},
 };
 
@@ -31,6 +31,9 @@ use crate::{
     },
     host::forward_unhandled_root_key,
 };
+
+/// How far the pointer moves an accent button towards its ink.
+const ACCENT_HOVER: f32 = 0.1;
 
 struct PromptSnapshot {
     id: u64,
@@ -248,6 +251,15 @@ impl Render for PermissionPromptView {
             .system
             .accent
             .unwrap_or(theme.palette.favorite_active_border);
+        let secondary_paint =
+            theme.button_paint_or(ControlPaint::krypton(pill_bg, pill_hover, border_color));
+        let (primary_fill, primary_ink) = theme.accent_fill(accent_bg, text_color);
+        let primary_paint = if theme.look_colors().is_some() {
+            let hover = kr_ui::color::mix(primary_fill, primary_ink, ACCENT_HOVER);
+            ControlPaint::krypton(primary_fill, hover, secondary_paint.border)
+        } else {
+            ControlPaint::krypton(primary_fill, pill_hover, border_color)
+        };
         let font_family = theme.typography.family.clone();
         let size_body = theme.scale_font(theme.typography.size);
         let size_small = theme.scale_font(theme.typography.size_small);
@@ -264,8 +276,11 @@ impl Render for PermissionPromptView {
                              primary: bool,
                              focus: Option<&FocusHandle>,
                              cx: &mut Context<Self>| {
-            let bg = if primary { accent_bg } else { pill_bg };
-            let fg = text_color;
+            let (paint, fg) = if primary {
+                (primary_paint, primary_ink)
+            } else {
+                (secondary_paint, text_color)
+            };
             div()
                 .id(id)
                 .role(gpui::Role::Button)
@@ -276,9 +291,7 @@ impl Render for PermissionPromptView {
                 .px(BROWSER_TOOLS.gap)
                 .rounded(button_radius)
                 .border(border_width)
-                .border_color(border_color)
-                .bg(bg)
-                .hover(move |s| s.bg(pill_hover))
+                .painted(paint)
                 .cursor_pointer()
                 .flex()
                 .items_center()

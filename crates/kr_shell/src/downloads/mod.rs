@@ -16,15 +16,9 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, IntoElement, Pixels, Render,
     Subscription, Task, WeakEntity, Window, WindowHandle, WindowTextSystem, canvas, div, px, size,
 };
-use kr_core::{
-    core::color::Color,
-    presentation::library::{
-        downloads::present_download_stack,
-        palette::{LibraryPalette, library_palette},
-    },
-};
+use kr_core::presentation::library::{downloads::present_download_stack, palette::LibraryPalette};
 use kr_ui::popup_card::{DropdownFrame, open_dropdown, render_dropdown};
-use kr_ui::{ActiveTheme as _, SpriteIcon, color::rgba_to_u8, tokens::library::DOWNLOAD_STACK};
+use kr_ui::{ActiveTheme as _, SpriteIcon, tokens::library::DOWNLOAD_STACK};
 
 use self::{
     badge::DownloadBadge,
@@ -34,6 +28,7 @@ use self::{
 use crate::{
     ShellSession,
     chrome::{
+        accent::accent_palette,
         dropdown::{attach_dropdown_backdrop, content_limit, menu_material},
         popup_backdrop::PopupBackdropHandle,
     },
@@ -42,8 +37,8 @@ use crate::{
 
 pub(crate) fn colors(session: &ShellSession, cx: &App) -> LibraryPalette {
     let theme = session.store().window().theme;
-    let [r, g, b, a] = rgba_to_u8(cx.theme().palette.text);
-    library_palette(theme.accent, theme.dark, Color::from_argb(a, r, g, b))
+    let resolved = cx.theme();
+    accent_palette(theme.accent, theme.dark, resolved.palette.text, resolved)
 }
 
 pub(crate) struct DownloadShelf {

@@ -8,6 +8,7 @@ use kr_core::{
 };
 use kr_ui::{
     ActiveTheme as _, Appearance,
+    color::{accent_ink, layer_over},
     tokens::settings::{ONBOARDING, OnboardingPalette},
 };
 
@@ -69,6 +70,29 @@ impl OnboardingStyle {
                 neutral: card,
                 family,
                 high_contrast: true,
+                appearance: theme.appearance,
+                font_scale,
+            };
+        }
+        if theme.look_colors().is_some() {
+            let accent = if accent.a() == 0 {
+                theme.accent
+            } else {
+                core_color_to_rgba(accent)
+            };
+            return Self {
+                card: theme.palette.overlay,
+                field: theme.palette.page_background,
+                tile: layer_over(theme.palette.overlay, theme.palette.pill),
+                border: theme.palette.separator,
+                text: theme.palette.text,
+                secondary: theme.palette.text_muted,
+                radio: theme.palette.text_muted,
+                accent,
+                on_accent: accent_ink(accent),
+                neutral: theme.palette.gradient_base,
+                family,
+                high_contrast: false,
                 appearance: theme.appearance,
                 font_scale,
             };

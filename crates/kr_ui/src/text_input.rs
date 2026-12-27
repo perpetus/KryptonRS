@@ -1982,7 +1982,7 @@ impl Render for TextInput {
             }
         };
 
-        let selection_bg = theme.palette.selection;
+        let selection_bg = theme.text_selection();
         let squiggle_color = if theme.system.high_contrast {
             ink
         } else {

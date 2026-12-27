@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, Context, Div, FontWeight, Pixels, Rgba, Role, SharedString, Size, Stateful,
     Task, Window, div,
 };
-use kr_ui::{Appearance, Theme, tokens::multi_page::dialog};
+use kr_ui::{Appearance, ControlPaint, Theme, tokens::multi_page::dialog};
 
 use super::dialog_motion::DialogMotion;
 
@@ -31,6 +31,16 @@ impl DialogLook {
                 stroke: theme.palette.text,
                 stroke_width: dialog::CONTRAST_STROKE_WIDTH,
                 smoke: theme.palette.overlay.opacity(0.8),
+            };
+        }
+        if theme.look_colors().is_some() {
+            return Self {
+                base: theme.palette.overlay,
+                content: theme.palette.overlay,
+                rule: theme.palette.separator,
+                stroke: theme.palette.overlay_border,
+                stroke_width: dialog::STROKE_WIDTH,
+                smoke: dialog::SMOKE,
             };
         }
         let (base, content, rule) = if theme.appearance == Appearance::Dark {
@@ -70,7 +80,7 @@ impl DialogLook {
             .max_h(dialog::MAX_HEIGHT.min(viewport.height))
             .flex()
             .flex_col()
-            .rounded(theme.resolve_radius(theme.radii.overlay_resource))
+            .rounded(theme.corner(|corners| corners.dialog, theme.radii.overlay_resource))
             .border(self.stroke_width)
             .border_color(self.stroke)
             .bg(self.base)
@@ -123,7 +133,17 @@ pub(crate) fn dialog_button(
     enabled: bool,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let accent = primary && enabled;
+    let paint = theme.button_paint_or(ControlPaint::krypton(
+        theme.palette.pill,
+        theme.palette.pill,
+        theme.palette.overlay_border,
+    ));
+    let (paint, ink) = if primary && enabled {
+        let (fill, ink) = theme.accent_fill(theme.accent, theme.palette.overlay);
+        (ControlPaint::krypton(fill, fill, paint.border), ink)
+    } else {
+        (paint, theme.palette.text)
+    };
     div()
         .id(id)
         .role(Role::Button)
@@ -134,20 +154,14 @@ pub(crate) fn dialog_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(theme.resolve_radius(theme.radii.button))
+        .rounded(theme.corner(|corners| corners.button, theme.radii.button))
         .border_1()
-        .border_color(theme.palette.overlay_border)
-        .bg(if accent {
-            theme.accent
-        } else {
-            theme.palette.pill
+        .border_color(paint.border)
+        .bg(paint.rest)
+        .text_color(ink)
+        .when(enabled, |button| {
+            button.hover(move |style| paint.hovered(style).opacity(0.9))
         })
-        .text_color(if accent {
-            theme.palette.overlay
-        } else {
-            theme.palette.text
-        })
-        .when(enabled, |button| button.hover(|style| style.opacity(0.9)))
         .when(!enabled, |button| button.opacity(0.45))
         .child(label)
 }

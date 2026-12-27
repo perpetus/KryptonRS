@@ -141,6 +141,7 @@ const fn colors(surfaces: &Surfaces) -> LookColors {
         thumb: rgb(0xFF_FFFF),
         groove: wash(ink, 0.10),
         segment: raised,
+        text_selection: 0.30,
     }
 }
 

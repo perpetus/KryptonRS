@@ -2,6 +2,7 @@
 //! rasterizer, floating compact chrome wrapper, reveal animations, and hover
 //! handles.
 
+pub(crate) mod accent;
 pub(crate) mod anchored_entrance;
 pub(crate) mod anchored_exit;
 pub(crate) mod backdrop;

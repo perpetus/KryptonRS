@@ -15,7 +15,8 @@ use kr_core::{
     },
 };
 use kr_ui::{
-    ActiveTheme as _, Icon, IconView, TextInput, TextInputVariant,
+    ActiveTheme as _, ControlPaint, Icon, IconView, PaintedControl as _, TextInput,
+    TextInputVariant,
     tokens::{menus::APP_MENU, settings::BROWSER_TOOLS},
 };
 
@@ -284,8 +285,16 @@ impl Render for TaskManagerView {
         let text = theme.palette.text;
         let muted = theme.palette.text_muted;
         let icon_color = theme.palette.icon;
-        let pill = theme.palette.pill;
         let pill_hover = theme.palette.pill_hover;
+        let button = theme.button_paint_or(ControlPaint::krypton(
+            theme.palette.pill,
+            pill_hover,
+            border,
+        ));
+        let menu_radius = theme.sizes.menu.radius;
+        let button_radius = theme.corner(|corners| corners.button, menu_radius);
+        let item_radius = theme.corner(|corners| corners.menu_item, menu_radius);
+        let card_radius = theme.corner(|corners| corners.card, menu_radius);
         let selected_bg = theme.palette.selection;
         let font_family = theme.typography.family.clone();
         let title_size = theme.scale_font(BROWSER_TOOLS.title_size);
@@ -352,11 +361,9 @@ impl Render for TaskManagerView {
                             .aria_label(kr_i18n::t!("browser-tools-task-category"))
                             .px(BROWSER_TOOLS.gap)
                             .py(theme.sizes.app_menu.row_padding_block)
-                            .rounded(cx.theme().resolve_radius(theme.sizes.menu.radius))
+                            .rounded(button_radius)
                             .border(theme.sizes.menu.border_width)
-                            .border_color(border)
-                            .bg(pill)
-                            .hover(move |s| s.bg(pill_hover))
+                            .painted(button)
                             .cursor_pointer()
                             .text_size(size_body)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -390,9 +397,7 @@ impl Render for TaskManagerView {
                                             .aria_selected(active)
                                             .px(theme.sizes.app_menu.row_padding_inline)
                                             .py(theme.sizes.app_menu.row_padding_block)
-                                            .rounded(
-                                                cx.theme().resolve_radius(theme.sizes.menu.radius),
-                                            )
+                                            .rounded(item_radius)
                                             .when(active, |row| row.bg(selected_bg))
                                             .hover(move |s| s.bg(pill_hover))
                                             .cursor_pointer()
@@ -424,7 +429,7 @@ impl Render for TaskManagerView {
                             .aria_label(column_text(column))
                             .px(px(6.0))
                             .py(theme.sizes.app_menu.row_padding_block)
-                            .rounded(cx.theme().resolve_radius(theme.sizes.menu.radius))
+                            .rounded(button_radius)
                             .hover(move |s| s.bg(pill_hover))
                             .cursor_pointer()
                             .text_size(size_small)
@@ -455,7 +460,7 @@ impl Render for TaskManagerView {
                     .flex_1()
                     .min_h(px(0.0))
                     .w_full()
-                    .rounded(cx.theme().resolve_radius(theme.sizes.menu.radius))
+                    .rounded(card_radius)
                     .border(theme.sizes.menu.border_width)
                     .border_color(border)
                     .overflow_hidden()
@@ -606,7 +611,7 @@ impl Render for TaskManagerView {
                         .w_full()
                         .px(BROWSER_TOOLS.gap)
                         .py(theme.sizes.app_menu.row_padding_block)
-                        .rounded(cx.theme().resolve_radius(theme.sizes.menu.radius))
+                        .rounded(card_radius)
                         .border(theme.sizes.menu.border_width)
                         .border_color(border)
                         .bg(surface)
@@ -634,13 +639,13 @@ impl Render for TaskManagerView {
                             .aria_label(end_label.clone())
                             .px(BROWSER_TOOLS.gap)
                             .py(theme.sizes.app_menu.row_padding_block)
-                            .rounded(cx.theme().resolve_radius(theme.sizes.menu.radius))
+                            .rounded(button_radius)
                             .border(theme.sizes.menu.border_width)
-                            .border_color(border)
-                            .bg(pill)
+                            .border_color(button.border)
+                            .bg(button.rest)
                             .when(can_end, |btn| {
                                 btn.cursor_pointer()
-                                    .hover(move |s| s.bg(pill_hover))
+                                    .hover(move |s| button.hovered(s))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.end_selected(cx);
                                     }))

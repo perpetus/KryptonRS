@@ -211,6 +211,8 @@ pub struct LookColors {
     /// The groove and the chosen segment of a segmented control.
     pub groove: Rgba,
     pub segment: Rgba,
+    /// How strongly the accent fills selected text.
+    pub text_selection: f32,
 }
 
 /// A control's fill in each state, and its outline.

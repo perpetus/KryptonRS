@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, Pixels, Role, SharedString, SubtreeTransform, Window, div,
-    transformed,
+    transformed, transparent_black,
 };
 use kr_core::model::ui_text::onboarding::OnboardingText;
 use kr_i18n::{Argument as _, FluentArgs};
@@ -130,7 +130,10 @@ impl Ui<'_, '_> {
         let drawn = self.draw(control);
         let ring = enabled && self.ringed(&drawn);
         let theme = self.cx.theme();
-        let hover = theme.palette.button_hover;
+        let paint = theme.button_paint(transparent_black().into(), self.style.border);
+        let ink = theme
+            .look_colors()
+            .map_or(self.style.accent, |_| self.style.text);
         div()
             .id(control.id())
             .role(Role::Button)
@@ -146,13 +149,14 @@ impl Ui<'_, '_> {
             .py(SETTINGS.button_padding_block)
             .rounded(radius)
             .border(SETTINGS.border_width)
-            .border_color(self.style.border)
+            .border_color(paint.border)
+            .bg(paint.rest)
             .text_size(theme.settings_font(SETTINGS.description_size))
-            .text_color(self.style.accent)
+            .text_color(ink)
             .map(|button| {
                 if enabled {
                     button
-                        .hover(move |button| button.bg(hover))
+                        .hover(move |style| paint.hovered(style))
                         .on_click(self.cx.listener(move |view, _, _, cx| {
                             view.activate(control, cx);
                         }))

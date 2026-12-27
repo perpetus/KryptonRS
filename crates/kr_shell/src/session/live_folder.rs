@@ -5,7 +5,7 @@ use std::{cell::Cell, rc::Rc};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyWindowHandle, App, Context, Entity, Focusable as _, RenderOnce, Role,
-    SharedString, WeakEntity, Window, div, svg,
+    SharedString, WeakEntity, Window, div, svg, transparent_black,
 };
 use kr_core::{
     core::{
@@ -24,7 +24,8 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, NumberBox, TextInput, TextInputPolicy, TextInputScope, TextInputVariant,
+    ActiveTheme as _, NumberBox, PaintedControl as _, TextInput, TextInputPolicy, TextInputScope,
+    TextInputVariant,
     tokens::{menus::MENU_LINE_HEIGHT, tabs::LIVE_FOLDER_EDITOR},
 };
 
@@ -451,7 +452,7 @@ impl LiveFolderEditor {
 
     fn content(&self, entity: &Entity<Self>, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let transparent = gpui::transparent_black().into();
+        let transparent = transparent_black().into();
         let border = theme.menu.border;
         let source = present_live_folder_fields(self.provider);
         let editor = entity.downgrade();
@@ -471,6 +472,7 @@ impl LiveFolderEditor {
         let show_sign_in = is_github_live_folder(self.provider)
             && status.as_ref().is_some_and(|(sign_in, _)| *sign_in);
         let status = status.and_then(|(_, label)| label);
+        let source_paint = theme.field_paint(transparent_black().into(), border);
         let field = div()
             .flex()
             .flex_col()
@@ -487,9 +489,10 @@ impl LiveFolderEditor {
                     .items_center()
                     .min_h(theme.sizes.settings.button_min_height)
                     .px(theme.sizes.settings.button_padding_inline)
-                    .rounded(theme.resolve_radius(theme.radii.control_resource))
+                    .rounded(theme.corner(|corners| corners.field, theme.radii.control_resource))
                     .border(theme.sizes.menu.border_width)
-                    .border_color(border)
+                    .border_color(source_paint.border)
+                    .bg(source_paint.rest)
                     .child(self.source.clone()),
             );
         div()
@@ -695,8 +698,13 @@ impl EditorButton {
 impl RenderOnce for EditorButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let hover = theme.palette.button_hover;
         let ink = theme.palette.text;
+        let mut paint = theme.button_paint(transparent_black().into(), theme.menu.border);
+        if self.selected {
+            paint.border = theme
+                .look_colors()
+                .map_or(theme.palette.text_muted, |_| theme.accent);
+        }
         div()
             .id(self.id)
             .role(Role::Button)
@@ -707,14 +715,9 @@ impl RenderOnce for EditorButton {
             .flex()
             .items_center()
             .gap(theme.spacing.tab_icon_gap)
-            .rounded(theme.resolve_radius(theme.radii.control_resource))
+            .rounded(theme.corner(|corners| corners.button, theme.radii.control_resource))
             .border(theme.sizes.menu.border_width)
-            .border_color(if self.selected {
-                theme.palette.text_muted
-            } else {
-                theme.menu.border
-            })
-            .hover(move |style| style.bg(hover))
+            .painted(paint)
             .on_click(move |_, _, cx| (self.action)(cx))
             .when_some(self.icon, |control, icon| {
                 control.child(

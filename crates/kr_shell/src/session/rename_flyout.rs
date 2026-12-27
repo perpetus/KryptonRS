@@ -7,7 +7,7 @@ use std::{cell::Cell, rc::Rc};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, Focusable as _, Role,
-    SharedString, WeakEntity, div, point, px, size,
+    SharedString, WeakEntity, div, point, px, size, transparent_black,
 };
 use kr_core::{
     core::{
@@ -476,7 +476,7 @@ fn button(
     on_click: impl Fn(&mut App) + 'static,
 ) -> AnyElement {
     let theme = cx.theme();
-    let hover = theme.palette.button_hover;
+    let paint = theme.button_paint(transparent_black().into(), theme.menu.border);
     div()
         .id(id)
         .role(Role::Button)
@@ -485,9 +485,10 @@ fn button(
         .px(theme.sizes.settings.button_padding_inline)
         .pt(px(5.0))
         .pb(px(6.0))
-        .rounded(theme.resolve_radius(theme.radii.control_resource))
+        .rounded(theme.corner(|corners| corners.button, theme.radii.control_resource))
         .border(SETTINGS.border_width)
-        .border_color(theme.menu.border)
+        .border_color(paint.border)
+        .bg(paint.rest)
         .flex()
         .items_center()
         .justify_center()
@@ -495,8 +496,11 @@ fn button(
         .text_size(theme.scale_font(theme.typography.size))
         .text_color(theme.palette.text)
         .cursor_pointer()
-        .hover(move |el| el.bg(hover))
-        .active(|el| el.opacity(0.86))
+        .hover(move |style| paint.hovered(style))
+        .active(move |style| match paint.pressed {
+            Some(pressed) => style.bg(pressed),
+            None => style.opacity(0.86),
+        })
         .on_click(move |_: &ClickEvent, _, cx| on_click(cx))
         .child(label)
         .into_any_element()
@@ -515,7 +519,8 @@ fn render_content(flyout: &Entity<RenameFlyout>, cx: &App) -> AnyElement {
     let font = theme.typography.family.clone();
     let body = theme.scale_font(theme.typography.size);
     let line = theme.scale_font(px(LINE_HEIGHT));
-    let control_radius = theme.resolve_radius(theme.radii.control_resource);
+    let control_radius = theme.corner(|corners| corners.field, theme.radii.control_resource);
+    let field_paint = theme.field_paint(transparent_black().into(), theme.menu.border);
     let header = if folder {
         t!("folders-rename-folder")
     } else {
@@ -542,7 +547,8 @@ fn render_content(flyout: &Entity<RenameFlyout>, cx: &App) -> AnyElement {
                 .items_center()
                 .rounded(control_radius)
                 .border(SETTINGS.border_width)
-                .border_color(theme.menu.border)
+                .border_color(field_paint.border)
+                .bg(field_paint.rest)
                 .child(title),
         );
     let weak = flyout.downgrade();

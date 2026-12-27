@@ -104,17 +104,11 @@ impl Prompt {
         let high_contrast = theme.system.high_contrast;
         let accent =
             appearance.map_or_else(|| rgba_to_core_color(theme.accent), |style| style.accent);
-        let fill = if high_contrast {
-            theme.palette.overlay
+        let (fill, ink) = if high_contrast {
+            (theme.palette.overlay, theme.palette.text)
         } else {
-            core_color_to_rgba(
-                library_palette(accent, dark, rgba_to_core_color(theme.palette.text)).accent,
-            )
-        };
-        let ink = if high_contrast {
-            theme.palette.text
-        } else {
-            QUICK_WINDOW.intro_ink
+            let palette = library_palette(accent, dark, rgba_to_core_color(theme.palette.text));
+            theme.accent_fill(core_color_to_rgba(palette.accent), QUICK_WINDOW.intro_ink)
         };
         let label = t!("glance-prompt-dismiss");
         div()

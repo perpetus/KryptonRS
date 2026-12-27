@@ -153,11 +153,12 @@ impl CardColors {
             };
         }
         let style = session.store().window().theme;
-        let accent = core_color_to_rgba(
-            library_palette(style.accent, style.dark, rgba_to_core_color(text)).accent,
-        );
+        let palette = library_palette(style.accent, style.dark, rgba_to_core_color(text));
+        let (accent, accent_ink) =
+            theme.accent_fill(core_color_to_rgba(palette.accent), QUICK_WINDOW.intro_ink);
         let (fill, ink) = match kind {
-            CardKind::Intro => (accent, QUICK_WINDOW.intro_ink),
+            CardKind::Intro => (accent, accent_ink),
+            CardKind::Download(_) if theme.look_colors().is_some() => (theme.palette.overlay, text),
             CardKind::Download(_) => {
                 let (base, amount) = if style.dark {
                     (

@@ -398,17 +398,20 @@ impl MediaSection {
             )
             .child(
                 div()
+                    .w_full()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .justify_center()
                     .gap(LIBRARY.opt_in_note_gap)
                     .mt(LIBRARY.opt_in_note_margin)
                     .text_size(theme.scale_font(LIBRARY.opt_in_note_size))
                     .opacity(LIBRARY.opt_in_note_opacity)
                     .child(
-                        IconView::new(Icon::Standalone("library-lock"))
-                            .size(LIBRARY.opt_in_note_icon)
-                            .color(colors.text),
+                        div().flex_none().mt(px(2.0)).child(
+                            IconView::new(Icon::Standalone("library-lock"))
+                                .size(LIBRARY.opt_in_note_icon)
+                                .color(colors.text),
+                        ),
                     )
                     .child(
                         div()

@@ -57,7 +57,7 @@ pub use assets::{IconPack, IconRole, KrAssets, OnboardingArtwork, OnboardingMedi
 pub use color_picker::ColorPicker;
 pub use combo_box::{ComboBox, ComboBoxItem};
 pub use container_marker::{ContainerMarker, ContainerMarkerOrientation};
-pub use control_paint::{ControlPaint, HighlightPaint};
+pub use control_paint::{ControlPaint, HighlightPaint, PaintedControl};
 pub use fade_text::{FadeText, FadeTextCache};
 pub use focus_ring::{FocusRing, keyboard_focused};
 pub use focus_stop::FocusStop;

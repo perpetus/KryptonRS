@@ -136,6 +136,7 @@ const fn colors(scheme: &Scheme) -> LookColors {
         thumb: button,
         groove: wash(ink, 0.06),
         segment: button,
+        text_selection: 0.50,
     }
 }
 

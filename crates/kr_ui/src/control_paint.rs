@@ -1,7 +1,7 @@
 //! Fills and outlines of controls, rows and menus, resolved from the theme's
 //! look.
 
-use gpui::Rgba;
+use gpui::{Rgba, StatefulInteractiveElement, StyleRefinement, Styled};
 
 use crate::{
     Theme,
@@ -20,6 +20,49 @@ pub struct ControlPaint {
     pub hover_border: Option<Rgba>,
 }
 
+impl ControlPaint {
+    /// Krypton's paint, which changes only its fill under the pointer.
+    #[must_use]
+    pub const fn krypton(rest: Rgba, hover: Rgba, border: Rgba) -> Self {
+        Self {
+            rest,
+            hover,
+            border,
+            pressed: None,
+            hover_border: None,
+        }
+    }
+
+    /// The control's style under the pointer.
+    #[must_use]
+    pub fn hovered(self, style: StyleRefinement) -> StyleRefinement {
+        let style = style.bg(self.hover);
+        match self.hover_border {
+            Some(border) => style.border_color(border),
+            None => style,
+        }
+    }
+}
+
+/// An element drawn in a [`ControlPaint`].
+pub trait PaintedControl: StatefulInteractiveElement + Styled {
+    /// Fills and outlines the element in every state. The outline's width is
+    /// the caller's.
+    #[must_use]
+    fn painted(self, paint: ControlPaint) -> Self {
+        let control = self
+            .bg(paint.rest)
+            .border_color(paint.border)
+            .hover(move |style| paint.hovered(style));
+        match paint.pressed {
+            Some(pressed) => control.active(move |style| style.bg(pressed)),
+            None => control,
+        }
+    }
+}
+
+impl<E: StatefulInteractiveElement + Styled> PaintedControl for E {}
+
 /// How a menu or list marks the row under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HighlightPaint {
@@ -35,40 +78,62 @@ impl Theme {
     /// chrome's hover fill in Krypton's.
     #[must_use]
     pub fn button_paint(&self, surface: Rgba, border: Rgba) -> ControlPaint {
-        self.control_paint(|colors| colors.button, surface, border)
+        self.button_paint_or(ControlPaint::krypton(
+            surface,
+            self.palette.button_hover,
+            border,
+        ))
     }
 
-    /// The same for a text or number field.
+    /// A button's paint: the look's own, or `krypton` in Krypton's.
+    #[must_use]
+    pub fn button_paint_or(&self, krypton: ControlPaint) -> ControlPaint {
+        self.control_paint(|colors| colors.button, krypton)
+    }
+
+    /// The same as [`Self::button_paint`] for a text or number field.
     #[must_use]
     pub fn field_paint(&self, surface: Rgba, border: Rgba) -> ControlPaint {
-        self.control_paint(|colors| colors.field, surface, border)
+        self.control_paint(
+            |colors| colors.field,
+            ControlPaint::krypton(surface, self.palette.button_hover, border),
+        )
     }
 
     fn control_paint(
         &self,
         of: impl FnOnce(&LookColors) -> ControlFill,
-        surface: Rgba,
-        border: Rgba,
+        krypton: ControlPaint,
     ) -> ControlPaint {
-        self.look_colors().map_or(
+        self.look_colors().map_or(krypton, |colors| {
+            let fill = of(colors);
             ControlPaint {
-                rest: surface,
-                hover: self.palette.button_hover,
-                border,
-                pressed: None,
-                hover_border: None,
-            },
-            |colors| {
-                let fill = of(colors);
-                ControlPaint {
-                    rest: fill.rest,
-                    hover: fill.hover,
-                    border: fill.border,
-                    pressed: Some(fill.pressed),
-                    hover_border: fill.accent_on_hover.then_some(self.accent),
-                }
-            },
-        )
+                rest: fill.rest,
+                hover: fill.hover,
+                border: fill.border,
+                pressed: Some(fill.pressed),
+                hover_border: fill.accent_on_hover.then_some(self.accent),
+            }
+        })
+    }
+
+    /// The fill and ink of a button in the accent colour: the accent itself in
+    /// a look of its own, or `fill` and `ink` in Krypton's.
+    #[must_use]
+    pub fn accent_fill(&self, fill: Rgba, ink: Rgba) -> (Rgba, Rgba) {
+        if self.look_colors().is_some() {
+            (self.accent, self.accent_ink())
+        } else {
+            (fill, ink)
+        }
+    }
+
+    /// The colour behind selected text.
+    #[must_use]
+    pub fn text_selection(&self) -> Rgba {
+        self.look_colors().map_or(self.palette.selection, |colors| {
+            wash(self.accent, colors.text_selection)
+        })
     }
 
     /// How menus mark the row under the pointer.

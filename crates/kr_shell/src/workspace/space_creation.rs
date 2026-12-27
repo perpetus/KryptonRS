@@ -1167,12 +1167,12 @@ impl Render for SidebarSpaceCreation {
         .absolute()
         .inset_0();
         let hover_bg = theme.palette.tab_hover;
-        let accent_btn_bg = theme.accent;
         let accent_btn_text = if matches!(theme.appearance, Appearance::Dark) {
             SPACE_CREATION.light_ink
         } else {
             SPACE_CREATION.dark_ink
         };
+        let (accent_btn_bg, accent_btn_text) = theme.accent_fill(theme.accent, accent_btn_text);
 
         let mut fields = div()
             .w_full()
