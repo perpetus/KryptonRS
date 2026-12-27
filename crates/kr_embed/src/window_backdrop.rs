@@ -27,8 +27,8 @@ use kr_core::{
         theme_gradient::{GradientKind, GradientLayer, make_workspace_gradient},
     },
 };
-use kr_shell::ShellSession;
-use kr_ui::{Palette, assets::grain_pixels_bgra, color::rgba_to_u8};
+use kr_shell::{ShellSession, theme_look};
+use kr_ui::{Appearance, assets::grain_pixels_bgra, color::rgba_to_u8};
 
 use crate::browser_abi::BrowserCallbacks;
 
@@ -131,11 +131,12 @@ impl WindowAppearance {
             store.workspaces(),
             session.active_workspace_theme(),
         );
-        let palette = if theme.dark {
-            Palette::dark()
+        let appearance = if theme.dark {
+            Appearance::Dark
         } else {
-            Palette::light()
+            Appearance::Light
         };
+        let palette = theme_look(store.settings().look()).palette(appearance);
         let glance = glance_button_colors(GlanceButtonTheme {
             accent: theme.accent,
             text: token_color(palette.text),

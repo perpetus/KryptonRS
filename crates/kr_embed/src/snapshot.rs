@@ -27,6 +27,7 @@ use kr_core::{
     model::{
         actions::Action,
         layout::{LayoutFlag, LayoutPrefs, TabLayout, browser_layout_of, tab_layout_of},
+        look::ResolvedLook,
         menu::MenuKind,
         onboarding::OnboardingStep,
         space::Space,
@@ -150,6 +151,7 @@ pub(super) struct ShellSnapshot {
     page: PageFrame,
     sidebar_visibility: Option<bool>,
     sidebar_creating_space: bool,
+    pub(super) look: ResolvedLook,
     sidebar_revealed: bool,
     toolbar_revealed: bool,
     show_shadows: bool,
@@ -194,6 +196,7 @@ impl ShellSnapshot {
             self.prefs = *store.window().prefs();
             self.sidebar_visibility = store.window().sidebar_visibility;
             self.native_titlebar = store.window().native_titlebar;
+            self.look = store.settings().look();
         }
         if changes.has(Dirty::WorkspaceEditor) {
             self.sidebar_creating_space = store.workspace_editor().sidebar_creation.is_some();
@@ -241,6 +244,7 @@ impl ShellSnapshot {
             .quick_window()
             .is_some_and(|info| info.address_only);
         self.sidebar_creating_space = store.workspace_editor().sidebar_creation.is_some();
+        self.look = store.settings().look();
         self.sidebar_revealed = session.sidebar_revealed();
         self.toolbar_revealed = session.toolbar_revealed();
         self.show_shadows = true;
@@ -572,6 +576,7 @@ impl ShellSnapshot {
 
     fn recompute_layout_snapshot(&mut self) {
         let input = ShellLayoutInput {
+            look: self.look,
             sidebar_revealed: self.sidebar_revealed,
             toolbar_revealed: self.toolbar_revealed,
             native_titlebar: self.native_titlebar,

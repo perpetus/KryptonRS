@@ -20,6 +20,7 @@ use kr_core::{
             CompactMode, LayoutFlag, PageMargins, TabLayout, ToolbarLayout, browser_layout_of,
             tab_layout_of,
         },
+        look::InterfaceLook,
         settings::LayoutEdit,
         window::{NativeTitleBarMetrics, Theme as CoreTheme, WindowFlag, WindowState},
     },
@@ -36,7 +37,10 @@ use kr_ui::{
 
 type ChipAction = Box<dyn Fn(&mut PreviewShell, &mut Window, &mut Context<PreviewShell>)>;
 
-use crate::fake_browser::{FakeBrowser, WorkspacePreset};
+use crate::{
+    fake_browser::{FakeBrowser, WorkspacePreset},
+    options::PreviewOptions,
+};
 
 /// Preview implementation of [`ShellHost`], forwarding popup anchor requests to
 /// the standalone preview window handle.
@@ -83,7 +87,11 @@ pub(crate) struct PreviewShell {
 }
 
 impl PreviewShell {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        options: PreviewOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let browser = Rc::new(FakeBrowser::default());
         let host = Rc::new(PreviewHost::new(window.window_handle()));
         let browser_trait: Rc<dyn Browser> = browser.clone();
@@ -100,8 +108,25 @@ impl PreviewShell {
             let _ = s.set_presented(true, cx);
             let _ = s.set_native_titlebar(native_titlebar, cx);
             let _ = s.set_window_state(initial_state, cx);
+            s.set_look_choice(options.look, cx);
+            if let Some(dark) = options.dark {
+                let theme = CoreTheme {
+                    dark,
+                    incognito: false,
+                    high_contrast: cx.theme().system.high_contrast,
+                    accent: Color(0),
+                };
+                let _ = s.set_theme(theme, cx);
+            }
         });
         browser.attach(&session, cx);
+        if let Some(page) = options.settings {
+            session.update(cx, |s, cx| {
+                if let Err(error) = s.open_settings(Some(page), cx) {
+                    log::warn!("preview: Settings didn't open: {error}");
+                }
+            });
+        }
 
         let sidebar = mount_chrome(&session, ChromeSurface::Sidebar, window, cx);
         let toolbar = mount_chrome(&session, ChromeSurface::Toolbar, window, cx);
@@ -491,6 +516,35 @@ impl PreviewShell {
                 .child(t!("settings-page-margins-frameless"))
         });
 
+        let look = session.store().settings().look_choice();
+        let look_chips = [
+            (
+                "look-windows",
+                t!("preview-look-windows"),
+                InterfaceLook::Windows,
+            ),
+            ("look-macos", t!("preview-look-macos"), InterfaceLook::MacOs),
+            ("look-gnome", t!("preview-look-gnome"), InterfaceLook::Gnome),
+            (
+                "look-plasma",
+                t!("preview-look-plasma"),
+                InterfaceLook::Plasma,
+            ),
+        ]
+        .into_iter()
+        .map(|(id, label, choice)| {
+            chip(
+                id,
+                label,
+                look == choice,
+                Box::new(move |this, _, cx| {
+                    this.session
+                        .update(cx, |session, cx| session.set_look_choice(choice, cx));
+                }),
+            )
+        })
+        .collect();
+
         let theme_chips = vec![
             chip(
                 "appearance-dark",
@@ -621,6 +675,7 @@ impl PreviewShell {
                         el.child(section(t!("settings-frameless"), pins))
                     })
                     .children(margins_note)
+                    .child(section(t!("preview-section-look"), look_chips))
                     .child(section(t!("preview-section-theme"), theme_chips))
                     .child(
                         div()

@@ -27,6 +27,7 @@ use kr_core::{
         drag_regions::DragRegions, reveal_hover::native_caption_bands, shell_layout::ShellLayout,
         window_buttons::WindowButtonTargets,
     },
+    metrics::look::ChromeMetrics,
     model::{
         layout::{TabLayout, ToolbarLayout},
         window::NativeTitleBarMetrics,
@@ -37,9 +38,9 @@ use kr_platform_win::winappsdk::{
     CaptionButtonColorUpdate, CaptionColorRgba, CaptionRegionKind, NativeTitleBarBackend,
     RegionRectPx, TitleBarEvent, register_titlebar_cleanup,
 };
-use kr_shell::ShellSession;
+use kr_shell::{ShellSession, theme_look};
 use kr_ui::{
-    Palette,
+    Appearance, Palette,
     color::{argb, mix, opaque, rgba_to_u8},
     tokens::chrome::{CAPTION, Spacing, WINDOW_HANDLES},
 };
@@ -386,12 +387,17 @@ impl NativeTitleBar {
             inner.caption_reveal_ready = inner.caption_visible;
         }
         inner.awaiting_reveal = completes && !inner.caption_reveal_ready;
+        let palette = theme_look(snap.look).palette(if dark {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        });
         let floor = caption_floor(
-            dark,
+            palette,
             snap.layout.caption_overlay && !setup && !high_contrast && !fullscreen,
             floor_source,
         );
-        inner.apply_theme(dark, high_contrast, floor);
+        inner.apply_theme(palette, dark, high_contrast, floor);
 
         let metrics_changed = if scale_changed || visibility_changed {
             inner.publish_metrics()
@@ -573,7 +579,13 @@ impl NativeTitleBarInner {
         (self.standard_metrics != previous).then_some(self.standard_metrics)
     }
 
-    fn apply_theme(&mut self, dark_scheme: bool, high_contrast: bool, floor: Option<Rgba>) {
+    fn apply_theme(
+        &mut self,
+        palette: Palette,
+        dark_scheme: bool,
+        high_contrast: bool,
+        floor: Option<Rgba>,
+    ) {
         let Some(backend) = self.backend.as_ref() else {
             return;
         };
@@ -623,11 +635,6 @@ impl NativeTitleBarInner {
             return;
         }
 
-        let palette = if dark_scheme {
-            Palette::dark()
-        } else {
-            Palette::light()
-        };
         let ink = rgba_to_caption(palette.text);
         let hover = rgba_to_caption(palette.button_hover);
         let pressed = rgba_to_caption(palette.button_pressed);
@@ -693,8 +700,9 @@ impl NativeTitleBarInner {
         self.button_regions = snap.window_buttons();
         let inside =
             frame_inside_resize_border(self.parent, snap.window.client, snap.joined_captions());
-        let sidebar_client = floating_sidebar_client_band(&snap.layout, snap.window.client)
-            .map_or_else(Rect::default, |band| intersect(band, inside));
+        let sidebar_client =
+            floating_sidebar_client_band(&snap.layout, snap.window.client, snap.look.metrics())
+                .map_or_else(Rect::default, |band| intersect(band, inside));
         let top_rows = top_control_rows(&snap.layout);
 
         self.caption_exclusions.clear();
@@ -916,7 +924,11 @@ fn find_sdk_caption_controls(parent: HWND) -> Option<HWND> {
     None
 }
 
-fn floating_sidebar_client_band(layout: &ShellLayout, client: Rect) -> Option<Rect> {
+fn floating_sidebar_client_band(
+    layout: &ShellLayout,
+    client: Rect,
+    metrics: &ChromeMetrics,
+) -> Option<Rect> {
     if !layout.sidebar_visible
         || !layout.sidebar_overlays
         || layout.toolbar_layout != ToolbarLayout::Single
@@ -924,7 +936,7 @@ fn floating_sidebar_client_band(layout: &ShellLayout, client: Rect) -> Option<Re
         return None;
     }
     let sidebar = layout.sidebar;
-    let top = sidebar.y + f32::from(Spacing::KRYPTON.sidebar_padding) / 2.0;
+    let top = sidebar.y + metrics.sidebar_padding / 2.0;
     let bottom = sidebar.bottom().min(
         (top + layout.chrome_row_height)
             .max(client.y + layout.native_titlebar.height)
@@ -1042,15 +1054,14 @@ impl CaptionFloorSource {
 
 /// The opaque floor of a revealed bar under the system caption buttons
 /// (`FloatingChrome::FloorColor`, `shell_view.cpp:3783-3797`).
-fn caption_floor(dark: bool, visible_overlay: bool, source: CaptionFloorSource) -> Option<Rgba> {
+fn caption_floor(
+    palette: Palette,
+    visible_overlay: bool,
+    source: CaptionFloorSource,
+) -> Option<Rgba> {
     if !visible_overlay {
         return None;
     }
-    let palette = if dark {
-        Palette::dark()
-    } else {
-        Palette::light()
-    };
     let solid = opaque(palette.overlay);
     let alpha = |color: Rgba| color.a;
     let floor = source.native_tint.map_or(solid, |tint| {

@@ -34,6 +34,7 @@ mod tab_switcher;
 mod toolbar;
 mod workspace;
 
+pub use appearance_sync::theme_look;
 pub use browser::{Browser, MultiPageCapabilities, MultiPageCommand};
 pub use calendar::{init_library_calendar, library_calendar};
 pub use chrome::popup_backdrop::{

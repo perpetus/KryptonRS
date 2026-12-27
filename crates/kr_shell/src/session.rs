@@ -14,6 +14,7 @@ mod feed_folder;
 pub(crate) mod inbox;
 pub(crate) mod library;
 pub(crate) mod live_folder;
+mod look;
 mod multi_page;
 mod onboarding;
 pub(crate) mod rename;
@@ -80,7 +81,7 @@ use kr_core::{
         },
     },
 };
-use kr_ui::{Appearance, BundledFontLoader, ChromeInk, Theme, color::mix};
+use kr_ui::{Appearance, BundledFontLoader, ChromeInk, InstalledFonts, Theme, color::mix};
 
 use crate::{
     Browser, ChromeRoot, ChromeRootEvent, ChromeSurface, EdgeHoverState, MultiPageCommand,
@@ -532,6 +533,8 @@ impl ShellSession {
         let font_observer = cx.observe_global::<BundledFontLoader>(|this, cx| {
             this.sync_window_theme(cx);
         });
+        cx.observe_global::<InstalledFonts>(|this, cx| this.sync_window_theme(cx))
+            .detach();
         let theme_owner = cx.entity_id();
         cx.on_release(move |_: &mut Self, cx| kr_ui::remove_window_theme(theme_owner, cx))
             .detach();

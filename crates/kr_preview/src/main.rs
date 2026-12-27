@@ -5,6 +5,7 @@ mod backdrop_spike;
 mod fake_browser;
 mod fake_folders;
 mod fake_library;
+mod options;
 mod preview_shell;
 
 use std::{path::PathBuf, sync::Arc};
@@ -20,9 +21,10 @@ use crate::preview_shell::PreviewShell;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let options = options::PreviewOptions::from_args();
     gpui_platform::application()
         .with_assets(kr_ui::KrAssets)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -51,7 +53,7 @@ fn main() {
             );
 
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-            let options = WindowOptions {
+            let window_options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some(kr_i18n::t!("preview-window-title")),
@@ -59,8 +61,8 @@ fn main() {
                 }),
                 ..Default::default()
             };
-            cx.open_window(options, |window, cx| {
-                let shell = cx.new(|cx| PreviewShell::new(window, cx));
+            cx.open_window(window_options, move |window, cx| {
+                let shell = cx.new(|cx| PreviewShell::new(options, window, cx));
                 #[cfg(feature = "backdrop-spike")]
                 {
                     cx.new(|cx| PreviewRoot::new(shell, window, cx))

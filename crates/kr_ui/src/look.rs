@@ -49,6 +49,18 @@ impl Look {
             Self::Plasma => Some(&looks::plasma::STYLE),
         }
     }
+
+    /// The chrome's colours, without a Space's theme or high contrast.
+    #[must_use]
+    pub fn palette(self, appearance: Appearance) -> Palette {
+        self.style().map_or_else(
+            || match appearance {
+                Appearance::Light => Palette::light(),
+                Appearance::Dark => Palette::dark(),
+            },
+            |style| style.colors(appearance).chrome,
+        )
+    }
 }
 
 /// What a look draws differently from Krypton's own.

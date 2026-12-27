@@ -68,15 +68,15 @@ pub(crate) fn customization_of(prefs: &AppearancePrefs) -> AppearanceSettings {
 
 /// Typography for the browser-selected interface font.
 ///
-/// No selection keeps Krypton's default families. A bundled font is verified
-/// and registered off the UI thread first and stays on the default until it is
-/// ready; a failed one keeps the default without a retry. Any other family is
+/// No selection keeps the look's own family. A bundled font is verified
+/// and registered off the UI thread first and stays on the look's until it is
+/// ready; a failed one keeps the look's without a retry. Any other family is
 /// an installed font that text shaping resolves by name.
-pub(crate) fn interface_typography(font: Option<&str>, cx: &mut App) -> Typography {
-    let base = Typography::krypton();
+pub(crate) fn interface_typography(font: Option<&str>, look: Look, cx: &mut App) -> Typography {
     let Some(name) = font.filter(|name| !name.is_empty()) else {
-        return base;
+        return Typography::of_look(look, cx);
     };
+    let base = Typography::krypton();
     let bundled = BUNDLED_FONTS.iter().find(|spec| {
         spec.name.eq_ignore_ascii_case(name) || spec.family.eq_ignore_ascii_case(name)
     });
@@ -92,7 +92,8 @@ pub(crate) fn interface_typography(font: Option<&str>, cx: &mut App) -> Typograp
 }
 
 /// The theme's half of a look.
-const fn theme_look(look: ResolvedLook) -> Look {
+#[must_use]
+pub const fn theme_look(look: ResolvedLook) -> Look {
     match look {
         ResolvedLook::Windows => Look::Windows,
         ResolvedLook::MacOs => Look::MacOs,
@@ -181,7 +182,7 @@ impl ThemeSurfaceKey {
             appearance,
             system,
             customization: customization_of(prefs),
-            typography: interface_typography(settings.interface_font(), cx),
+            typography: interface_typography(settings.interface_font(), theme_look(look), cx),
             spacing,
             radii,
             workspace_surface: workspace,
