@@ -2616,6 +2616,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kr_probe_linux"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "env_logger",
+ "gpui",
+ "gpui_platform",
+ "kr_gpui_patches",
+ "kr_i18n",
+ "kr_ui",
+ "libc",
+ "log",
+ "wayland-client",
+ "wayland-protocols",
+ "x11rb",
+]
+
+[[package]]
 name = "kr_shell"
 version = "0.1.0"
 dependencies = [

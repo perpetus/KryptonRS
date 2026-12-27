@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 16:17:43 +0530
+Subject: [PATCH 67/70] gpui: Offer native child parents on macOS and Linux
+
+---
+ crates/gpui/src/platform.rs | 8 ++++----
+ crates/gpui/src/window.rs   | 4 ++--
+ 2 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 962b7ea..e2cf71d 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -3002,9 +3002,9 @@ pub struct WindowOptions {
+     /// swap chain must draw over.
+     pub topmost_direct_composition: bool,
+ 
+-    /// Native parent on an attached Windows UI thread. Bounds are in
++    /// Native parent on an attached UI thread. Bounds are in
+     /// parent-client DIPs. The host owns sizing and activation.
+-    #[cfg(target_os = "windows")]
++    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+     pub native_child_parent: Option<std::num::NonZeroIsize>,
+ }
+ 
+@@ -3079,7 +3079,7 @@ pub struct WindowParams {
+ 
+     #[cfg(target_os = "windows")]
+     pub topmost_direct_composition: bool,
+-    #[cfg(target_os = "windows")]
++    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+     pub native_child_parent: Option<std::num::NonZeroIsize>,
+ }
+ 
+@@ -3147,7 +3147,7 @@ impl Default for WindowOptions {
+             tabbing_identifier: None,
+             use_display_p3: false,
+             topmost_direct_composition: false,
+-            #[cfg(target_os = "windows")]
++            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+             native_child_parent: None,
+         }
+     }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index d26a6c6..d84c913 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -2039,7 +2039,7 @@ impl Window {
+             use_display_p3,
+             #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+             topmost_direct_composition,
+-            #[cfg(target_os = "windows")]
++            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+             native_child_parent,
+         } = options;
+ 
+@@ -2088,7 +2088,7 @@ impl Window {
+                 use_display_p3,
+                 #[cfg(target_os = "windows")]
+                 topmost_direct_composition,
+-                #[cfg(target_os = "windows")]
++                #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+                 native_child_parent,
+             },
+         )?;
