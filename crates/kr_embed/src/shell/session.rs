@@ -26,6 +26,9 @@ impl Shell {
         let input = Rc::clone(self.input.state());
         self.snapshot_mut()
             .record_window_state(effective_window_state(state, input.window_activation()));
+        // Win32 tells the module about activation itself.
+        #[cfg(target_os = "linux")]
+        input.observe_activation(state.flags.has(WindowFlag::Active));
         self.mutate_session(
             move |store, _| {
                 apply_window_state(

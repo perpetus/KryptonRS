@@ -14,6 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, ThreadId},
+    time::Duration,
 };
 
 use gpui::{App, ApplicationHandle, ForegroundExecutor, QuitMode};
@@ -46,6 +47,9 @@ struct Frame {
     parent: Parent,
     last_generation: u64,
     keyboard_flags: u32,
+    /// The module's window that has the keyboard, or `None` while the page has it.
+    /// A closed one stays here until the hand-back that follows it.
+    keyboard_window: Option<NonNull<c_void>>,
 }
 
 thread_local! {
@@ -97,9 +101,16 @@ pub(crate) fn make_frame(id: ShellId, parent: Parent, browser: Host) -> gpui::Re
                 .with_quit_mode(QuitMode::Explicit)
                 .run_embedded(move |cx| {
                     kr_ui::init(kr_ui::Appearance::Dark, cx);
+                    cx.intercept_keystrokes(super::input::keystroke).detach();
+                    // The surface goes in a task that is queued already.
+                    cx.on_window_closed(|_, _| {
+                        post(super::input::forget_closed_surfaces);
+                    })
+                    .detach();
                     *ready.borrow_mut() = Some(cx.foreground_executor().clone());
                 }),
         );
+        host.on_pointer_change(super::input::pointer_changed);
         let executor = executor
             .borrow_mut()
             .take()
@@ -110,7 +121,7 @@ pub(crate) fn make_frame(id: ShellId, parent: Parent, browser: Host) -> gpui::Re
                 executor,
                 host,
                 display: parent.display,
-            })
+            });
         });
     }
     FRAMES.with_borrow_mut(|frames| {
@@ -124,6 +135,7 @@ pub(crate) fn make_frame(id: ShellId, parent: Parent, browser: Host) -> gpui::Re
                 },
                 last_generation: 0,
                 keyboard_flags: 0,
+                keyboard_window: None,
             },
         );
     });
@@ -232,6 +244,7 @@ pub(crate) fn detach(id: ShellId) -> bool {
     let entry = FRAMES.with_borrow_mut(|frames| {
         let frame = frames.get_mut(&id)?;
         frame.keyboard_flags = 0;
+        frame.keyboard_window = None;
         frame.parent.roles.take()
     });
     if let Some(roles) = entry {
@@ -263,6 +276,7 @@ pub(crate) fn keyboard_taken(id: ShellId, generation: u64) -> bool {
             .roles
             .filter(|roles| roles.generation == generation)?;
         frame.keyboard_flags = 0;
+        frame.keyboard_window = None;
         Some(roles)
     });
     if let (Some(host), Some(roles)) = (native_host(), roles) {
@@ -273,6 +287,17 @@ pub(crate) fn keyboard_taken(id: ShellId, generation: u64) -> bool {
     }
 }
 
+/// The module's window that has the keyboard, or `None` while the page has it.
+pub(super) fn keyboard_window(frame: NativeWindow) -> Option<NativeWindow> {
+    let NativeWindow::Frame(id) = frame else {
+        return None;
+    };
+    FRAMES
+        .with_borrow(|frames| frames.get(&id)?.keyboard_window)
+        .map(NativeWindow::Wayland)
+}
+
+/// Gives the keyboard to one of the module's windows, or back to the page.
 pub(super) fn keyboard(frame: NativeWindow, window: Option<NonNull<c_void>>, text: bool) {
     let NativeWindow::Frame(id) = frame else {
         return;
@@ -283,49 +308,84 @@ pub(super) fn keyboard(frame: NativeWindow, window: Option<NonNull<c_void>>, tex
     let (Some(host), Some(roles)) = (native_host(), entry.parent.roles) else {
         return;
     };
-    let target = window.and_then(|surface| host.child_window(surface));
-    let owner = target.map_or(WaylandKeyboardOwner::Page, |window| {
-        WaylandKeyboardOwner::Chrome {
-            window,
-            text_input: text,
-        }
-    });
-    let key = roles.key();
-    let flags = if target.is_none() {
-        0
-    } else if text {
-        CHROME | TEXT_INPUT
+    let (owner, flags) = if let Some(surface) = window {
+        // A window that is closing can't take the keyboard. Its owner keeps it
+        // until the hand-back that follows the close.
+        let Some(window) = host.child_window(surface) else {
+            return;
+        };
+        let flags = if text { CHROME | TEXT_INPUT } else { CHROME };
+        (
+            WaylandKeyboardOwner::Chrome {
+                window,
+                text_input: text,
+            },
+            flags.cast_unsigned(),
+        )
     } else {
-        CHROME
-    } as u32;
+        // The browser windows of several Spaces share one top level. A shell
+        // that doesn't have the keyboard must not take it from another.
+        if entry.keyboard_window.is_none() && entry.keyboard_flags == 0 {
+            return;
+        }
+        (WaylandKeyboardOwner::Page, 0)
+    };
     let publish = flags != entry.keyboard_flags;
     FRAMES.with_borrow_mut(|frames| {
         if let Some(frame) = frames.get_mut(&id) {
             frame.keyboard_flags = flags;
+            frame.keyboard_window = window;
         }
     });
     if flags != 0 && publish {
         entry.browser.keyboard(roles.generation, flags);
     }
-    if host.set_keyboard_owner(key, owner).is_ok() && flags == 0 && publish {
-        entry.browser.keyboard(roles.generation, 0);
+    let applied = host.set_keyboard_owner(roles.key(), owner);
+    if flags == 0 && publish {
+        if applied.is_ok() {
+            entry.browser.keyboard(roles.generation, 0);
+        }
+    } else if let Err(error) = applied {
+        log::warn!("focus: the window can't take the keyboard: {error:#}");
     }
+}
+
+/// Runs `action` once the current native callback has unwound. No application
+/// update is active then.
+pub(super) fn post(action: impl FnOnce() + 'static) -> bool {
+    let Some(executor) = executor() else {
+        return false;
+    };
+    executor.spawn(async move { action() }).detach();
+    true
+}
+
+/// Runs `action` once, after `delay`.
+pub(super) fn post_after(delay: Duration, action: impl FnOnce() + 'static) -> bool {
+    let Some(executor) = executor() else {
+        return false;
+    };
+    let timer = executor.background_executor().timer(delay);
+    executor
+        .spawn(async move {
+            timer.await;
+            action();
+        })
+        .detach();
+    true
+}
+
+fn executor() -> Option<ForegroundExecutor> {
+    SESSION.with_borrow(|session| session.as_ref().map(|live| live.executor.clone()))
 }
 
 /// Schedules an App update after the current native callback unwinds.
 pub(crate) fn later(action: impl FnOnce(&mut App) + 'static) {
-    let runtime = SESSION.with_borrow(|session| {
-        session
-            .as_ref()
-            .map(|live| (Rc::clone(&live.app), live.executor.clone()))
+    post(move || {
+        if let Some(app) = attached_app() {
+            crate::reentrancy::defer_or_run(&app, None, action);
+        }
     });
-    if let Some((app, executor)) = runtime {
-        executor
-            .spawn(async move {
-                let _applied = crate::reentrancy::with_app_update(&app, action);
-            })
-            .detach();
-    }
 }
 
 pub(crate) fn shutdown() -> io::Result<()> {
@@ -342,9 +402,10 @@ pub(crate) fn shutdown() -> io::Result<()> {
     }
     if let Some(host) = native_host() {
         // Leave room within the ABI's two-second budget to return the result.
-        host.stop_renderer_worker(std::time::Duration::from_millis(1990))
+        host.stop_renderer_worker(Duration::from_millis(1990))
             .map_err(io::Error::other)?;
     }
+    crate::reentrancy::clear_pending();
     SESSION.with_borrow_mut(|session| drop(session.take()));
     TERMINATED.store(true, Ordering::Release);
     Ok(())

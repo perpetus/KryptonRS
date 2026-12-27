@@ -96,6 +96,8 @@ impl ContentBoundsSnapshot {
 pub(super) struct GeometryCache {
     pub(super) last_metrics: Option<ShellMetricsSnapshot>,
     pub(super) last_content_bounds: Option<ContentBoundsSnapshot>,
+    #[cfg(target_os = "linux")]
+    pub(super) last_drag_regions: Vec<Rect>,
 }
 
 /// First-run setup over the whole client. It owns input over the chrome under
@@ -366,6 +368,35 @@ impl ShellSnapshot {
             geometry.resize_y = geometry.resize_y.min(border);
         }
         hit_test_frame(&geometry, point, &self.effective_drag_regions)
+    }
+
+    /// The parts of the bars that move the window. There are none while something
+    /// over them takes the pointer, or in fullscreen.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub(super) fn window_drag_regions(&self) -> &[Rect] {
+        if self.caption_blocked() || self.fullscreen() {
+            &[]
+        } else {
+            &self.effective_drag_regions
+        }
+    }
+
+    /// Whether a press at `point` moves the window.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub(super) fn moves_window(&self, point: Point) -> bool {
+        self.window_drag_regions()
+            .iter()
+            .any(|region| region.contains(point))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub(super) fn window_active(&self) -> bool {
+        self.window
+            .flags
+            .has(kr_core::model::window::WindowFlag::Active)
     }
 
     /// Whether `point` is in the Library's window but beside its panel. That

@@ -12,7 +12,9 @@ pub(crate) mod input;
 pub(crate) mod windowing;
 #[cfg(not(target_os = "linux"))]
 pub(crate) use windowing::{hosted_window, native_titlebar};
-pub(crate) use windowing::{popup_backdrop, settings_window, tool_window, window_move};
+#[cfg(not(target_os = "linux"))]
+pub(crate) use windowing::{popup_backdrop, window_move};
+pub(crate) use windowing::{settings_window, tool_window};
 
 /// Keeps the ABI probe and creation disabled while native hosting is incomplete.
 pub(crate) const AVAILABLE: bool = false;

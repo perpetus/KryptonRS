@@ -588,10 +588,17 @@ impl ShellHost for EmbedHost {
     }
 
     fn configure_notification_popup(&self, window: &Window, interactive: bool) {
-        let Some(hwnd) = native_handle(window) else {
-            return;
-        };
-        platform::configure_notification_popup(hwnd, interactive);
+        #[cfg(target_os = "linux")]
+        platform::configure_notification_popup(window, interactive);
+        #[cfg(not(target_os = "linux"))]
+        if let Some(hwnd) = native_handle(window) {
+            platform::configure_notification_popup(hwnd, interactive);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn tool_window_parent(&self) -> Option<std::num::NonZeroIsize> {
+        platform::tool_window_parent(self.frame)
     }
 
     fn configure_tool_window(
@@ -603,6 +610,10 @@ impl ShellHost for EmbedHost {
         min_width_dip: f32,
         min_height_dip: f32,
     ) {
+        if !self.hides_tool_windows() {
+            // The window closes instead, and draws its own frame.
+            return;
+        }
         let Some(hwnd) = native_handle(window) else {
             return;
         };

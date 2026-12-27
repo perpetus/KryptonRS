@@ -24,11 +24,32 @@ impl Shell {
         if self.snapshot.borrow().caption_input_stale() {
             self.sync_titlebar(cx);
         }
+        #[cfg(target_os = "linux")]
+        self.publish_drag_regions(cx);
         let pointer = crate::window_buttons::pointer(&self.snapshot.borrow(), self.input.state());
         if self.session.read(cx).window_button_pointer() != pointer {
             self.session.update(cx, |session, cx| {
                 session.set_window_button_pointer(pointer, cx);
             });
+        }
+    }
+
+    /// Tells the browser which parts of its own surface move the window. The
+    /// parts under a bar are this module's own.
+    #[cfg(target_os = "linux")]
+    fn publish_drag_regions(&self, cx: &mut App) {
+        let changed = {
+            let snapshot = self.snapshot.borrow();
+            let regions = snapshot.window_drag_regions();
+            let cache = &mut self.geometry.borrow_mut().last_drag_regions;
+            (cache != regions).then(|| {
+                cache.clear();
+                cache.extend_from_slice(regions);
+                cache.clone()
+            })
+        };
+        if let Some(regions) = changed {
+            self.host.set_drag_regions(cx, &regions);
         }
     }
 
@@ -161,8 +182,8 @@ impl Shell {
     /// Synchronously publishes changed shell metrics and card bounds to the
     /// host from `ShellSnapshot` outside any entity lease (`shell.cpp:1170-1242`).
     ///
-    /// Drag regions stay internal to `hit_test_frame` because the embed owns
-    /// the window frame (`!view_->OwnsWindowFrame()` is false at `shell.cpp:1237`,
+    /// On Windows, drag regions stay internal to `hit_test_frame` because the embed
+    /// owns the window frame (`!view_->OwnsWindowFrame()` is false at `shell.cpp:1237`,
     /// matching `shell_view.cpp:1219`).
     pub(crate) fn publish_geometry(&self, cx: &mut App) {
         static WARNED: AtomicBool = AtomicBool::new(false);
@@ -234,6 +255,8 @@ impl Shell {
                 );
             }
         }
+        #[cfg(target_os = "linux")]
+        self.publish_drag_regions(cx);
         // The window colours follow the geometry, as in `shell.cpp:1251-1298`.
         window_backdrop::publish(&self.host, &self.backdrop, &self.session, cx);
     }

@@ -29,6 +29,7 @@ use self::control_style::SettingsControlFrame as _;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
+    num::NonZeroIsize,
     rc::Rc,
 };
 
@@ -189,7 +190,7 @@ impl SettingsHost {
         }
         self.opening = true;
         let title = kr_i18n::t!("settings-title");
-        let options = settings_window_options(title);
+        let options = settings_window_options(title, self.host.tool_window_parent());
         let session_clone = self.session.clone();
         let browser = Rc::clone(&self.browser);
         let host = Rc::clone(&self.host);
@@ -258,7 +259,7 @@ impl SettingsHost {
     }
 }
 
-fn settings_window_options(title: SharedString) -> WindowOptions {
+fn settings_window_options(title: SharedString, parent: Option<NonZeroIsize>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: point(px(120.0), px(80.0)),
@@ -270,8 +271,14 @@ fn settings_window_options(title: SharedString) -> WindowOptions {
             traffic_light_position: None,
         }),
         focus: true,
-        show: false,
-        kind: WindowKind::Normal,
+        // The Win32 host shows it once its frame is ready.
+        show: !cfg!(windows),
+        kind: if parent.is_some() {
+            WindowKind::Floating
+        } else {
+            WindowKind::Normal
+        },
+        native_child_parent: parent,
         is_movable: true,
         is_resizable: true,
         is_minimizable: false,

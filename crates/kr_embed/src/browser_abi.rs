@@ -156,9 +156,12 @@ pub(super) struct BrowserCallbacks {
     window_command: Option<CommandU32>,
     set_content_bounds: Option<SetContentBounds>,
     set_content_bounds_with_radii: Option<SetContentBoundsWithRadii>,
-    #[expect(
-        dead_code,
-        reason = "Win32 owns frame hit testing (shell.cpp:1237, shell_view.cpp:1219); ABI slot stays preserved"
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "Win32 owns frame hit testing (shell.cpp:1237, shell_view.cpp:1219); ABI slot stays preserved"
+        )
     )]
     set_drag_regions: Option<SetDragRegions>,
     set_shell_metrics: Option<SetShellMetrics>,
@@ -998,9 +1001,12 @@ impl BrowserCallbacks {
         }
     }
 
-    #[expect(
-        dead_code,
-        reason = "Win32 owns frame hit testing (shell.cpp:1237, shell_view.cpp:1219); method stays preserved"
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "Win32 owns frame hit testing (shell.cpp:1237, shell_view.cpp:1219); method stays preserved"
+        )
     )]
     pub(super) fn set_drag_regions(&self, cx: &mut App, regions: &[Rect]) {
         let Some(callback) = self.set_drag_regions else {

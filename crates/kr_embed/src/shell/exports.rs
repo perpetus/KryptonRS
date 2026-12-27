@@ -287,9 +287,11 @@ unsafe extern "C" fn set_linux_window(
 extern "C" fn linux_keyboard_taken(handle: *mut c_void, generation: u64) {
     with_shell(handle, (), |shell| {
         if runtime::keyboard_taken(shell.id, generation) {
-            shell.input.state().clear_text_input();
-            shell.input.state().reset_focus();
-            shell.input.state().queue_hover_refresh();
+            let input = shell.input.state();
+            input.clear_text_input();
+            input.reset_focus();
+            input.note_keyboard_left_chrome();
+            input.queue_hover_refresh();
             address_abi::dismiss_address(handle);
         }
     });

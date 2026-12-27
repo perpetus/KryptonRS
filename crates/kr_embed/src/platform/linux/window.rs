@@ -1,13 +1,17 @@
 //! Placement of module-owned Wayland chrome.
 
-use std::io;
+use std::{io, num::NonZeroIsize, ptr::NonNull};
 
-use gpui::{Bounds, Pixels, WindowBackgroundAppearance, WindowOptions};
+use gpui::Bounds;
 
 use super::{BASE_DPI, NativeWindow, runtime};
 
 pub(crate) mod hosted_window {
-    use super::*;
+    use std::io;
+
+    use gpui::{Bounds, Pixels, WindowBackgroundAppearance, WindowOptions};
+
+    use super::{NativeWindow, runtime};
 
     /// Creates a chrome surface on the currently registered native parent.
     pub(crate) fn hosted_options(
@@ -52,6 +56,40 @@ fn set_visible(window: NativeWindow, visible: bool) {
     if let (Some(host), NativeWindow::Wayland(surface)) = (runtime::native_host(), window) {
         host.set_child_visible(surface, visible);
     }
+}
+
+/// Lets the pointer through a card that only shows something. The region lasts
+/// across hides, and a card with controls narrows it to itself afterwards.
+pub(crate) fn configure_notification_popup(window: &gpui::Window, interactive: bool) {
+    window.set_anchored_popup_hit_bounds((!interactive).then(Bounds::default));
+}
+
+/// The browser window that a tool window stays above.
+pub(crate) fn tool_window_parent(frame: NativeWindow) -> Option<NonZeroIsize> {
+    runtime::roles(frame).map(super::abi::Roles::key)
+}
+
+/// Stacks the bars of one browser window, given from the highest to the lowest.
+pub(crate) fn stack_surfaces(
+    frame: NativeWindow,
+    surfaces: impl Iterator<Item = NativeWindow>,
+) -> io::Result<()> {
+    let (Some(host), Some(parent)) = (runtime::native_host(), runtime::roles(frame)) else {
+        return Ok(());
+    };
+    let mut order = [NonNull::dangling(); 6];
+    let mut first = order.len();
+    for surface in surfaces {
+        if let NativeWindow::Wayland(surface) = surface
+            && let Some(before) = first.checked_sub(1)
+            && let Some(slot) = order.get_mut(before)
+        {
+            *slot = surface;
+            first = before;
+        }
+    }
+    host.stack_children(parent.key(), order.get(first..).unwrap_or_default())
+        .map_err(io::Error::other)
 }
 
 pub(crate) fn place_popup_anchor(window: NativeWindow, _left: i32, _top: i32) -> io::Result<()> {

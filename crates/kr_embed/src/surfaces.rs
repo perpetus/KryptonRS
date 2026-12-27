@@ -61,6 +61,8 @@ pub(super) struct SurfacePlacement {
     caption_strip: Rect,
     library_shown: bool,
     library: Rect,
+    #[cfg(target_os = "linux")]
+    library_panel: Rect,
     /// First-run setup covers the whole client while it is open.
     onboarding: bool,
     client: Rect,
@@ -93,6 +95,8 @@ impl SurfacePlacement {
             caption_strip: layout.caption_strip,
             library_shown: snapshot.library_shown,
             library: snapshot.library,
+            #[cfg(target_os = "linux")]
+            library_panel: snapshot.library_panel,
             onboarding: snapshot.onboarding.is_some(),
             client: snapshot.window.client,
         }
@@ -473,6 +477,9 @@ pub(super) struct SteadySurfaces {
     sidebar_reveal: SurfaceWindow,
     toolbar_reveal: SurfaceWindow,
     library: SurfaceWindow,
+    /// The part of the Library's window that takes the pointer.
+    #[cfg(target_os = "linux")]
+    library_input: Cell<Option<(gpui::WindowId, Rect)>>,
     onboarding: SurfaceWindow,
 }
 
@@ -506,6 +513,8 @@ impl SteadySurfaces {
             sidebar_reveal: SurfaceWindow::new(ChromeSurface::SidebarReveal, true),
             toolbar_reveal: SurfaceWindow::new(ChromeSurface::ToolbarReveal, true),
             library: SurfaceWindow::new(ChromeSurface::Library, true),
+            #[cfg(target_os = "linux")]
+            library_input: Cell::new(None),
             onboarding: SurfaceWindow::new(ChromeSurface::Onboarding, false),
         });
         Ok(surfaces)
@@ -587,6 +596,33 @@ impl SteadySurfaces {
     fn close_unused_library(&self, cx: &mut App) {
         if !self.library.desired_visible.get() && !self.library.placed.get().visible {
             self.library.close(cx);
+        }
+    }
+
+    /// Leaves the pointer beside the Library's panel to the page, which shows
+    /// there (`beside_library` on Windows).
+    #[cfg(target_os = "linux")]
+    fn shape_library(&self, layout: SurfacePlacement, cx: &mut App) {
+        let Some(window) = self.library.window.get() else {
+            return;
+        };
+        let panel = Rect {
+            x: layout.library_panel.x - layout.library.x,
+            y: layout.library_panel.y - layout.library.y,
+            ..layout.library_panel
+        };
+        let shape = Some((window.window_id(), panel));
+        if !layout.library_shown || self.library_input.get() == shape {
+            return;
+        }
+        let shaped = window.update(cx, |_, window, _| {
+            window.set_input_region(Some(&[Bounds::new(
+                point(px(panel.x), px(panel.y)),
+                size(px(panel.width), px(panel.height)),
+            )]));
+        });
+        if shaped.is_ok() {
+            self.library_input.set(shape);
         }
     }
 
@@ -674,6 +710,10 @@ impl SteadySurfaces {
                 window.place(region, visibility, scale, &weak_self, cx);
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Some(cx) = cx.as_deref_mut() {
+            self.shape_library(layout, cx);
+        }
         // Setup runs once, so its window goes with it.
         if !layout.onboarding
             && self.onboarding.window.get().is_some()
@@ -712,11 +752,22 @@ impl SteadySurfaces {
             self.caption_windows.set(Some(sdk));
             self.apply_stack(sdk);
         }
+        #[cfg(target_os = "linux")]
+        if let Err(error) = platform::stack_surfaces(self.frame, self.stack_order([None; 4])) {
+            logging::write(
+                Level::Error,
+                &format!("embed: stacking the chrome surfaces failed: {error}"),
+            );
+        }
     }
 
     /// The frequent pointer path checks the live z-order prefix without
     /// enumerating every page window or asking for any window class names.
     pub(super) fn restack_if_needed(&self) {
+        if cfg!(target_os = "linux") {
+            // Only this module orders its surfaces there.
+            return;
+        }
         if let Some(sdk) = self.caption_windows.get() {
             let mut child = platform::first_child(self.frame);
             for expected in self.stack_order(sdk) {

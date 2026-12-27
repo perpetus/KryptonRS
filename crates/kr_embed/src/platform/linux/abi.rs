@@ -33,8 +33,10 @@ pub(crate) struct Roles {
 }
 
 impl Roles {
+    /// The registered top level. A parent that isn't bound yet names none, so
+    /// every call with it fails.
     pub fn key(self) -> NonZeroIsize {
-        self.binding.expect("registered Wayland parent")
+        self.binding.unwrap_or(NonZeroIsize::MIN)
     }
 }
 

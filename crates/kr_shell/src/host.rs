@@ -4,7 +4,7 @@
 //! mounts [`ChromeSurface`] roots inside its own window or composed child HWND
 //! and handles top-level tool windows through [`ShellHost`].
 
-use std::rc::Rc;
+use std::{num::NonZeroIsize, rc::Rc};
 
 use gpui::{
     AnyWindowHandle, App, Bounds, ExternalFileDrag, ExternalFileDragCancel, KeyDownEvent, Pixels,
@@ -213,6 +213,12 @@ pub trait ShellHost: 'static {
     /// again later. Elsewhere it is closed and opened anew.
     fn hides_tool_windows(&self) -> bool {
         false
+    }
+
+    /// The native browser window that tool windows stay above, where the window
+    /// system needs to be told when they open.
+    fn tool_window_parent(&self) -> Option<NonZeroIsize> {
+        None
     }
 
     /// Notifies the host when a top-level tool window becomes visible or hides

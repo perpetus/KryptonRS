@@ -8,7 +8,7 @@
 pub(crate) mod icons;
 mod tasks_view;
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, num::NonZeroIsize, rc::Rc};
 
 use gpui::{
     App, AppContext as _, AsyncApp, Bounds, Context, Entity, Subscription, TitlebarOptions,
@@ -133,7 +133,7 @@ impl BrowserToolsHost {
         }
         self.tasks_opening = true;
         let title = kr_i18n::t!("browser-tools-task-manager");
-        let options = tool_window_options(title);
+        let options = tool_window_options(title, self.host.tool_window_parent());
         let session_clone = self.session.clone();
         let browser = Rc::clone(&self.browser);
         let host = Rc::clone(&self.host);
@@ -176,7 +176,7 @@ impl BrowserToolsHost {
     }
 }
 
-fn tool_window_options(title: gpui::SharedString) -> WindowOptions {
+fn tool_window_options(title: gpui::SharedString, parent: Option<NonZeroIsize>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(gpui::px(0.0), gpui::px(0.0)),
@@ -193,7 +193,12 @@ fn tool_window_options(title: gpui::SharedString) -> WindowOptions {
         }),
         focus: true,
         show: true,
-        kind: WindowKind::Normal,
+        kind: if parent.is_some() {
+            WindowKind::Floating
+        } else {
+            WindowKind::Normal
+        },
+        native_child_parent: parent,
         is_movable: true,
         is_resizable: true,
         is_minimizable: true,

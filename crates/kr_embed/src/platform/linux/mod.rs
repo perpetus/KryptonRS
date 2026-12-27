@@ -1,4 +1,9 @@
 //! Linux shell frames and their host-owned Wayland parents.
+#![expect(
+    clippy::unnecessary_wraps,
+    clippy::unused_self,
+    reason = "every platform offers the shared code the same functions"
+)]
 
 use std::{
     ffi::{CStr, c_ulong, c_void},
@@ -11,22 +16,30 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub(crate) mod abi;
 pub(crate) mod input;
+mod library_calendar;
 pub(crate) mod native_titlebar;
+mod pointer;
+pub(crate) mod popup_backdrop;
 pub(crate) mod runtime;
 #[path = "../unsupported/mod.rs"]
 mod unsupported;
 mod window;
+mod window_drag;
+pub(crate) use pointer::{
+    capture_window, cursor_position, foreground_window, primary_button_pressed, screen_to_client,
+    shift_pressed, window_at, window_zoomed,
+};
 pub(crate) use unsupported::{
-    BASE_DPI, PageShare, SHARE_NAME, capture_window, configure_notification_popup, cursor_position,
-    debug_output, drop_point, first_child, foreground_window, new_clipboard_link, next_sibling,
-    popup_backdrop, previous_sibling, primary_button_pressed, screen_to_client, settings_window,
-    shift_pressed, stack_after, sync_window_backdrops, tool_window, window_at, window_invalid,
-    window_move, window_zoomed,
+    BASE_DPI, NativePoint, PageShare, SHARE_NAME, debug_output, drop_point, first_child,
+    new_clipboard_link, next_sibling, previous_sibling, settings_window, stack_after,
+    sync_window_backdrops, tool_window, window_invalid,
 };
 pub(crate) use window::{
-    hide_window, hosted_window, place_popup_anchor, place_surface_dips, popup_parent_origin,
-    show_surface, window_dpi, window_visible,
+    configure_notification_popup, hide_window, hosted_window, place_popup_anchor,
+    place_surface_dips, popup_parent_origin, show_surface, stack_surfaces, tool_window_parent,
+    window_dpi, window_visible,
 };
+pub(crate) use window_drag::window_move;
 
 pub(crate) const NAME: &CStr = c"linux";
 pub(crate) const AVAILABLE: bool = true;
@@ -44,13 +57,17 @@ pub(crate) enum NativeWindow {
 
 /// Extracts the surface or window ID from an existing GPUI window.
 pub(crate) fn native_handle(window: &Window) -> Option<NativeWindow> {
-    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-        RawWindowHandle::Wayland(handle) => Some(NativeWindow::Wayland(handle.surface)),
-        RawWindowHandle::Xlib(handle) if handle.window != 0 => {
-            Some(NativeWindow::Xlib(handle.window))
-        }
-        RawWindowHandle::Xcb(handle) => Some(NativeWindow::Xcb(handle.window)),
-        _ => None,
+    let handle = HasWindowHandle::window_handle(window).ok()?.as_raw();
+    if let RawWindowHandle::Wayland(handle) = handle {
+        Some(NativeWindow::Wayland(handle.surface))
+    } else if let RawWindowHandle::Xcb(handle) = handle {
+        Some(NativeWindow::Xcb(handle.window))
+    } else if let RawWindowHandle::Xlib(handle) = handle
+        && handle.window != 0
+    {
+        Some(NativeWindow::Xlib(handle.window))
+    } else {
+        None
     }
 }
 

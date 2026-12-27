@@ -1,7 +1,8 @@
 //! Native input and tool-window events delivered to the current shell session.
 
-use super::{SHELLS, read_live, with_live};
+use super::{SHELLS, Shell, read_live, with_live};
 use crate::{platform::NativeWindow, reentrancy, registry::ShellId};
+use gpui::App;
 use kr_core::state::store::Store;
 use kr_shell::ShellSession;
 use std::{num::NonZeroU32, rc::Rc};
@@ -115,27 +116,61 @@ pub(crate) fn dismiss_menu_from_input(id: ShellId, menu_id: NonZeroU32) {
     });
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn try_glance_prompt_key(id: ShellId, dismiss: bool) -> bool {
     read_live(id, |shell| {
-        reentrancy::with_app_update(&shell.app, |cx| {
-            let prompt = shell.session.read(cx).glance_prompt();
-            let Some(identity) =
-                prompt.and_then(kr_core::model::multi_page::glance::GlanceState::identity)
-            else {
-                return false;
-            };
-            if dismiss {
-                shell.session.update(cx, |session, cx| {
-                    session.answer_glance_prompt(identity, true, cx);
-                });
-                true
-            } else {
-                ShellSession::focus_glance_prompt(&shell.session, cx)
-            }
-        })
-        .unwrap_or(false)
+        reentrancy::with_app_update(&shell.app, |cx| glance_prompt_key(shell, dismiss, cx))
+            .unwrap_or(false)
     })
     .unwrap_or(false)
+}
+
+/// Uses a key for the Glance card once the window that got the key is free.
+/// Returns whether there is a card to use it for.
+#[cfg(target_os = "linux")]
+pub(crate) fn queue_glance_prompt_key(id: ShellId, dismiss: bool, cx: &App) -> bool {
+    let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
+        return false;
+    };
+    if shell.session.read(cx).glance_prompt().is_none() {
+        return false;
+    }
+    reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
+        with_live(id, |live| {
+            let _used = glance_prompt_key(live, dismiss, cx);
+        });
+    });
+    true
+}
+
+fn glance_prompt_key(shell: &Shell, dismiss: bool, cx: &mut App) -> bool {
+    let prompt = shell.session.read(cx).glance_prompt();
+    let Some(identity) = prompt.and_then(kr_core::model::multi_page::glance::GlanceState::identity)
+    else {
+        return false;
+    };
+    if dismiss {
+        shell.session.update(cx, |session, cx| {
+            session.answer_glance_prompt(identity, true, cx);
+        });
+        true
+    } else {
+        ShellSession::focus_glance_prompt(&shell.session, cx)
+    }
+}
+
+/// Maximizes or restores the browser window after a double-click on its bars.
+#[cfg(target_os = "linux")]
+pub(crate) fn toggle_maximize_from_input(id: ShellId) {
+    let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
+        return;
+    };
+    reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
+        with_live(id, |live| {
+            live.host
+                .window_command(cx, kr_core::model::window::WindowCommand::ToggleMaximize);
+        });
+    });
 }
 
 pub(crate) fn try_cancel_inline_rename_key(id: ShellId) -> bool {
