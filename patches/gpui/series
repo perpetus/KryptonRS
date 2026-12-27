@@ -72,3 +72,6 @@
 0070-x11-Parent-GPUI-child-windows-to-a-host-XID.patch
 0071-linux-Load-emoji-fonts-that-are-asked-for-by-name.patch
 0072-wayland-Bind-hosted-chrome-to-its-native-parent-life.patch
+0073-linux-Make-finished-GPUI-scenes-transferable-to-a-re.patch
+0074-wayland-Render-attached-windows-on-a-presentation-wo.patch
+0075-wayland-Recover-the-presentation-worker-after-device.patch

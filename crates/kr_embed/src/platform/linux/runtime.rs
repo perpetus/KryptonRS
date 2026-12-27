@@ -340,6 +340,11 @@ pub(crate) fn shutdown() -> io::Result<()> {
     if FRAMES.with_borrow(|frames| !frames.is_empty()) {
         return Err(io::Error::other("Wayland shells are still attached"));
     }
+    if let Some(host) = native_host() {
+        // Leave room within the ABI's two-second budget to return the result.
+        host.stop_renderer_worker(std::time::Duration::from_millis(1990))
+            .map_err(io::Error::other)?;
+    }
     SESSION.with_borrow_mut(|session| drop(session.take()));
     TERMINATED.store(true, Ordering::Release);
     Ok(())

@@ -95,11 +95,8 @@ impl Module {
         table.struct_size = size_of::<KrShellUI>();
         // SAFETY: Borrowed input/output remain live through the call; callback state is boxed for the session.
         let result = unsafe { create.expect("resolved kr_ui_create")(&params, &mut table) };
-        if let Err(error) = check(result) {
-            // SAFETY: The failed create has no live shell.
-            unsafe { libc::dlclose(library) };
-            return Err(error);
-        }
+        // Keep module code mapped after calling into runtime initialization.
+        check(result)?;
         state.shell.set(Some(table));
         if let Some(insert) = table.tab_inserted {
             for index in 0..25 {

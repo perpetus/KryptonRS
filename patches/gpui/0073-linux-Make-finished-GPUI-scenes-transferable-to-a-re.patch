@@ -1,0 +1,309 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 22:53:46 +0530
+Subject: [PATCH 73/74] linux: Make finished GPUI scenes transferable to a
+ renderer
+
+---
+ crates/gpui/src/fast/layers/scene.rs       |   5 +
+ crates/gpui/src/fast/rounded_clip_scene.rs |   1 +
+ crates/gpui/src/path_winding.rs            |   1 +
+ crates/gpui/src/scene.rs                   |   6 +
+ crates/gpui/src/scene/renderer_frame.rs    | 231 +++++++++++++++++++++
+ 5 files changed, 244 insertions(+)
+ create mode 100644 crates/gpui/src/scene/renderer_frame.rs
+
+diff --git a/crates/gpui/src/fast/layers/scene.rs b/crates/gpui/src/fast/layers/scene.rs
+index 3434902..793a65b 100644
+--- a/crates/gpui/src/fast/layers/scene.rs
++++ b/crates/gpui/src/fast/layers/scene.rs
+@@ -174,6 +174,11 @@ impl From<Rc<Scene>> for LayerContent {
+ }
+ 
+ impl LayerContent {
++    #[cfg(target_os = "linux")]
++    pub(crate) fn parts(&self) -> &[LayerPart] {
++        &self.parts
++    }
++
+     /// Content made of `parts`, drawn in order.
+     pub(crate) fn from_parts(parts: impl IntoIterator<Item = LayerPart>) -> Self {
+         LayerContent {
+diff --git a/crates/gpui/src/fast/rounded_clip_scene.rs b/crates/gpui/src/fast/rounded_clip_scene.rs
+index e3d4105..1673f16 100644
+--- a/crates/gpui/src/fast/rounded_clip_scene.rs
++++ b/crates/gpui/src/fast/rounded_clip_scene.rs
+@@ -213,6 +213,7 @@ impl ClipTrees {
+ /// A clip's child scene draws its own native view holes. The root retains
+ /// all placements in upstream draw order for platform layout and input, and
+ /// emits GPU batches for just the views directly painted into that scene.
++#[cfg_attr(target_os = "linux", derive(Clone))]
+ pub(crate) struct NativeBatches {
+     direct: Vec<crate::PaintNativeView>,
+     indices: Vec<usize>,
+diff --git a/crates/gpui/src/path_winding.rs b/crates/gpui/src/path_winding.rs
+index 76dd733..a5749fe 100644
+--- a/crates/gpui/src/path_winding.rs
++++ b/crates/gpui/src/path_winding.rs
+@@ -60,6 +60,7 @@ impl FastFloat for f32 {
+ 
+ /// A path's curves binned into tiles for one display scale.
+ #[derive(Debug, Default)]
++#[cfg_attr(target_os = "linux", derive(Clone))]
+ pub(crate) struct PathTiles {
+     bounds: Bounds<ScaledPixels>,
+     tiles: Vec<PathTile>,
+diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
+index d7059e4..5f75558 100644
+--- a/crates/gpui/src/scene.rs
++++ b/crates/gpui/src/scene.rs
+@@ -14,6 +14,12 @@ use std::{
+     collections::VecDeque, fmt::Debug, iter::Peekable, ops::Range, rc::Rc, slice, time::Duration,
+ };
+ 
++#[cfg(target_os = "linux")]
++#[path = "scene/renderer_frame.rs"]
++mod renderer_frame;
++#[cfg(target_os = "linux")]
++pub use renderer_frame::RendererFrame;
++
+ #[expect(missing_docs)]
+ pub type DrawOrder = u32;
+ 
+diff --git a/crates/gpui/src/scene/renderer_frame.rs b/crates/gpui/src/scene/renderer_frame.rs
+new file mode 100644
+index 0000000..805a893
+--- /dev/null
++++ b/crates/gpui/src/scene/renderer_frame.rs
+@@ -0,0 +1,231 @@
++//! An owned rendering snapshot without references to application-thread state.
++
++use super::*;
++use crate::fast::{
++    layers::scene::{LayerContent, LayerFrame, LayerKey, LayerPart, TileCoord},
++    rounded_clip::{ClipOperation, Scope},
++    rounded_clip_scene::NativeBatches,
++};
++
++/// An owned, finished scene that can be handed to a renderer thread.
++pub struct RendererFrame {
++    shadows: Vec<Shadow>,
++    quads: Vec<Quad>,
++    paths: Vec<PathFrame>,
++    underlines: Vec<Underline>,
++    monochrome: Vec<MonochromeSprite>,
++    subpixel: Vec<SubpixelSprite>,
++    polychrome: Vec<PolychromeSprite>,
++    surfaces: Vec<PaintSurface>,
++    native_views: Vec<PaintNativeView>,
++    native_batches: Option<Box<NativeBatches>>,
++    quad_pieces: Option<SmallVec<[Quad; 5]>>,
++    layers: Vec<LayerSnapshot>,
++}
++
++struct PathFrame {
++    order: DrawOrder,
++    bounds: Bounds<ScaledPixels>,
++    tiles: PathTiles,
++    paint: PathPaint,
++}
++
++impl From<&PaintedPath> for PathFrame {
++    fn from(path: &PaintedPath) -> Self {
++        Self {
++            order: path.order,
++            bounds: path.bounds,
++            tiles: (*path.tiles).clone(),
++            paint: path.paint,
++        }
++    }
++}
++
++impl From<PathFrame> for PaintedPath {
++    fn from(path: PathFrame) -> Self {
++        Self {
++            order: path.order,
++            bounds: path.bounds,
++            tiles: Rc::new(path.tiles),
++            paint: path.paint,
++        }
++    }
++}
++
++struct LayerSnapshot {
++    key: LayerKey,
++    generation: u64,
++    background: crate::Rgba,
++    tile_size: u32,
++    dirty_tiles: Vec<TileCoord>,
++    parts: Vec<PartSnapshot>,
++}
++
++struct PartSnapshot {
++    bounds: Option<Bounds<ScaledPixels>>,
++    content: PartContent,
++}
++
++enum PartContent {
++    /// The renderer traverses compiled clip layers directly.
++    Finished(RendererFrame),
++    /// The renderer replays scroll-layer operations into individual tiles.
++    Retained(Vec<Operation>, Vec<Scope>),
++}
++
++enum Operation {
++    Shadow(Shadow),
++    Quad(Quad),
++    Path(PathFrame),
++    Underline(Underline),
++    Monochrome(MonochromeSprite),
++    Subpixel(SubpixelSprite),
++    Polychrome(PolychromeSprite),
++    Surface(PaintSurface),
++    NativeView(PaintNativeView),
++    StartLayer(Bounds<ScaledPixels>),
++    EndLayer,
++    Clip(ClipOperation),
++}
++
++impl From<&PaintOperation> for Operation {
++    fn from(operation: &PaintOperation) -> Self {
++        match operation {
++            PaintOperation::StartLayer(bounds) => Self::StartLayer(*bounds),
++            PaintOperation::EndLayer => Self::EndLayer,
++            PaintOperation::FastRoundedClip(clip) => Self::Clip(*clip),
++            PaintOperation::Primitive(primitive) => match primitive {
++                Primitive::Shadow(value) => Self::Shadow(value.clone()),
++                Primitive::Quad(value) => Self::Quad(value.clone()),
++                Primitive::Path(value) => Self::Path(value.into()),
++                Primitive::Underline(value) => Self::Underline(value.clone()),
++                Primitive::MonochromeSprite(value) => Self::Monochrome(*value),
++                Primitive::SubpixelSprite(value) => Self::Subpixel(value.clone()),
++                Primitive::PolychromeSprite(value) => Self::Polychrome(value.clone()),
++                Primitive::Surface(value) => Self::Surface(value.clone()),
++                Primitive::NativeView(value) => Self::NativeView(*value),
++            },
++        }
++    }
++}
++
++impl From<Operation> for PaintOperation {
++    fn from(operation: Operation) -> Self {
++        let primitive = match operation {
++            Operation::Shadow(value) => Primitive::Shadow(value),
++            Operation::Quad(value) => Primitive::Quad(value),
++            Operation::Path(value) => Primitive::Path(value.into()),
++            Operation::Underline(value) => Primitive::Underline(value),
++            Operation::Monochrome(value) => Primitive::MonochromeSprite(value),
++            Operation::Subpixel(value) => Primitive::SubpixelSprite(value),
++            Operation::Polychrome(value) => Primitive::PolychromeSprite(value),
++            Operation::Surface(value) => Primitive::Surface(value),
++            Operation::NativeView(value) => Primitive::NativeView(value),
++            Operation::StartLayer(bounds) => return Self::StartLayer(bounds),
++            Operation::EndLayer => return Self::EndLayer,
++            Operation::Clip(clip) => return Self::FastRoundedClip(clip),
++        };
++        Self::Primitive(primitive)
++    }
++}
++
++impl RendererFrame {
++    /// Captures the finished rendering data, including retained layer content.
++    pub fn capture(scene: &Scene) -> Self {
++        Self {
++            shadows: scene.shadows.clone(),
++            quads: scene.quads.clone(),
++            paths: scene.paths.iter().map(PathFrame::from).collect(),
++            underlines: scene.underlines.clone(),
++            monochrome: scene.monochrome_sprites.clone(),
++            subpixel: scene.subpixel_sprites.clone(),
++            polychrome: scene.polychrome_sprites.clone(),
++            surfaces: scene.surfaces.clone(),
++            native_views: scene.native_views.clone(),
++            native_batches: scene.fast_rounded_clip.native_batches.clone(),
++            quad_pieces: scene.fast_quad_pieces.clone(),
++            layers: scene
++                .layers
++                .frames
++                .iter()
++                .map(|layer| LayerSnapshot {
++                    key: layer.key,
++                    generation: layer.generation,
++                    background: layer.background,
++                    tile_size: layer.tile_size,
++                    dirty_tiles: layer.dirty_tiles.clone(),
++                    parts: layer
++                        .content
++                        .parts()
++                        .iter()
++                        .map(|part| PartSnapshot {
++                            bounds: part.bounds,
++                            content: if layer.tile_size == 0 {
++                                PartContent::Finished(Self::capture(&part.scene))
++                            } else {
++                                PartContent::Retained(
++                                    part.scene
++                                        .paint_operations
++                                        .iter()
++                                        .map(Operation::from)
++                                        .collect(),
++                                    part.scene.fast_rounded_clip.scopes.clone(),
++                                )
++                            },
++                        })
++                        .collect(),
++                })
++                .collect(),
++        }
++    }
++
++    /// Reconstructs the scene on the renderer thread with local ownership.
++    pub fn into_scene(self) -> Scene {
++        let mut scene = Scene {
++            shadows: self.shadows,
++            quads: self.quads,
++            paths: self.paths.into_iter().map(PaintedPath::from).collect(),
++            underlines: self.underlines,
++            monochrome_sprites: self.monochrome,
++            subpixel_sprites: self.subpixel,
++            polychrome_sprites: self.polychrome,
++            surfaces: self.surfaces,
++            native_views: self.native_views,
++            fast_quad_pieces: self.quad_pieces,
++            ..Scene::default()
++        };
++        scene.fast_rounded_clip.native_batches = self.native_batches;
++        scene.layers.frames = self
++            .layers
++            .into_iter()
++            .map(|layer| LayerFrame {
++                key: layer.key,
++                generation: layer.generation,
++                background: layer.background,
++                tile_size: layer.tile_size,
++                dirty_tiles: layer.dirty_tiles,
++                content: LayerContent::from_parts(layer.parts.into_iter().map(|part| {
++                    let scene = match part.content {
++                        PartContent::Finished(frame) => frame.into_scene(),
++                        PartContent::Retained(operations, clips) => {
++                            let mut scene = Scene {
++                                paint_operations: operations
++                                    .into_iter()
++                                    .map(PaintOperation::from)
++                                    .collect(),
++                                ..Scene::default()
++                            };
++                            scene.fast_rounded_clip.scopes = clips;
++                            scene
++                        }
++                    };
++                    LayerPart {
++                        bounds: part.bounds,
++                        scene: Rc::new(scene),
++                    }
++                })),
++            })
++            .collect();
++        scene
++    }
++}
