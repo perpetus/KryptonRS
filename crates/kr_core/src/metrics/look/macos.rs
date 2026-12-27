@@ -14,6 +14,8 @@ pub static MACOS: ChromeMetrics = ChromeMetrics {
     button_size: 30.0,
     button_margin: 1.5,
     caption_button_width: 21.0,
+    caption_edge: 8.0,
+    captions_leading: true,
     sidebar_padding: 6.0,
     sidebar_default_width: 240.0,
     sidebar_min_width: 172.0,

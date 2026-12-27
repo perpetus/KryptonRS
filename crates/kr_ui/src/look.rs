@@ -278,18 +278,29 @@ pub struct CaptionSizes {
     /// The drawn button.
     pub button: Pixels,
     pub icon: Pixels,
-    /// The first button's distance from the window's side.
-    pub edge: Pixels,
-    pub leading: bool,
 }
 
 /// How the window buttons are drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum CaptionShape {
-    /// Round buttons with a faint fill.
-    Filled,
+    /// Round buttons, filled with the bar's ink at these opacities.
+    Filled {
+        rest: f32,
+        hover: f32,
+        pressed: f32,
+        /// The opacity of the buttons in a window that isn't active.
+        inactive: f32,
+    },
     /// Coloured dots that show their symbols under the pointer.
-    Dots,
-    /// Symbols alone, with a round fill under the pointer.
-    Plain,
+    Dots {
+        close: Rgba,
+        minimize: Rgba,
+        maximize: Rgba,
+        symbol: Rgba,
+        /// The ink's opacity in a window that isn't active.
+        inactive: f32,
+    },
+    /// Symbols alone. The one under the pointer gets a disc of the bar's ink,
+    /// or of `close`.
+    Plain { close: Rgba, pressed: f32 },
 }

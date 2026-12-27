@@ -4,7 +4,7 @@
 use crate::{
     core::geometry::{Point, Rect},
     metrics::compact,
-    model::window::NativeTitleBarMetrics,
+    model::window::{CaptionSource, NativeTitleBarMetrics},
 };
 
 /// Horizontal compact pointer leave zone (`HorizontalLeave`, `shell_view.cpp:3081`).
@@ -84,6 +84,9 @@ pub struct RevealHoverDecision {
 /// `shell_view.cpp:3625-3632`).
 #[must_use]
 pub fn native_caption_bands(client: Rect, native_titlebar: NativeTitleBarMetrics) -> [Rect; 2] {
+    if native_titlebar.source == CaptionSource::Interface {
+        return [Rect::default(); 2];
+    }
     let height = native_titlebar.height.clamp(0.0, client.height);
     let left = native_titlebar.left_inset.clamp(0.0, client.width);
     let right = native_titlebar.right_inset.clamp(0.0, client.width);

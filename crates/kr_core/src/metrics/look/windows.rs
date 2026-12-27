@@ -14,6 +14,8 @@ pub static WINDOWS: ChromeMetrics = ChromeMetrics {
     button_size: toolbar::BUTTON_SIZE,
     button_margin: toolbar::BUTTON_MARGIN,
     caption_button_width: window::CAPTION_BUTTON_WIDTH,
+    caption_edge: 0.0,
+    captions_leading: false,
     sidebar_padding: sidebar::PADDING,
     sidebar_default_width: sidebar::DEFAULT_WIDTH,
     sidebar_min_width: sidebar::MIN_WIDTH,

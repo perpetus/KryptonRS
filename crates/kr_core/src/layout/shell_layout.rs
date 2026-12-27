@@ -2,7 +2,9 @@
 
 use crate::core::{flags::Flags, geometry::Rect};
 use crate::layout::{
-    horizontal_layout::compute_horizontal_layout, vertical_layout::compute_vertical_layout,
+    drawn_captions::{CaptionHome, DrawnCaptions, beside_captions},
+    horizontal_layout::compute_horizontal_layout,
+    vertical_layout::compute_vertical_layout,
 };
 use crate::metrics::{compact, look::ChromeMetrics, quick_window, sidebar, window as frame};
 use crate::model::{
@@ -32,6 +34,11 @@ pub struct ShellLayout {
     pub tab_strip_visible: bool,
     pub centered_address: bool,
     pub native_titlebar: NativeTitleBarMetrics,
+    /// Where the interface draws the window buttons.
+    pub captions: DrawnCaptions,
+    /// The row above the sidebar's header for window buttons that don't fit
+    /// into it.
+    pub sidebar_caption_row: f32,
     /// A hidden sidebar may still have a thin reveal strip.
     pub sidebar: Rect,
     /// The island includes the shadow. The hover region reaches the window edge.
@@ -54,6 +61,7 @@ pub struct ShellLayout {
     pub seamless_toolbar: bool,
     pub joined_captions: bool,
     pub seamless_band: Rect,
+    /// The toolbar's controls, where they don't fill it.
     pub toolbar_controls: Rect,
     pub toolbar_island: Rect,
     pub toolbar_hover: Rect,
@@ -87,6 +95,8 @@ impl Default for ShellLayout {
             tab_strip_visible: false,
             centered_address: false,
             native_titlebar: NativeTitleBarMetrics::default(),
+            captions: DrawnCaptions::default(),
+            sidebar_caption_row: 0.0,
             sidebar: empty,
             sidebar_island: empty,
             sidebar_hover: empty,
@@ -564,6 +574,7 @@ pub fn join_toolbar_to_page(layout: &mut ShellLayout, client: Rect, frame_margin
     let vertical = layout.tabs == TabLayout::Vertical;
     let classic = layout.tabs == TabLayout::Classic;
     let old_toolbar = layout.toolbar;
+    let drawn = layout.captions.home == CaptionHome::Toolbar;
     let row = if vertical {
         // The joined row draws its own captions within the native title band.
         Rect {
@@ -581,15 +592,38 @@ pub fn join_toolbar_to_page(layout: &mut ShellLayout, client: Rect, frame_margin
     }
 
     let band_width = band_right - band_left;
+    let old_controls = if drawn {
+        layout.toolbar_controls
+    } else {
+        old_toolbar
+    };
     layout.toolbar_controls = Rect {
         x: if vertical { row.x } else { band_left },
         y: band_top,
         width: if vertical { row.width } else { band_width },
         height: row.height,
     };
+    if drawn && !classic {
+        // The buttons move with the row that holds them.
+        let bar = Rect {
+            y: band_top,
+            height: row.height,
+            ..client.inset_edges(frame_margin, 0.0, frame_margin, 0.0)
+        };
+        layout.captions = DrawnCaptions::in_bar(CaptionHome::Toolbar, bar, layout.look.metrics());
+        if vertical {
+            layout.toolbar_controls =
+                beside_captions(layout.toolbar_controls, layout.native_titlebar);
+        }
+    }
     if !vertical {
-        let left = band_left.max(row.x);
-        let right = band_right.min(row.right());
+        let beside = if drawn && !classic {
+            beside_captions(layout.toolbar_controls, layout.native_titlebar)
+        } else {
+            row
+        };
+        let left = band_left.max(beside.x);
+        let right = band_right.min(beside.right());
         layout.navigation = Rect {
             x: left,
             y: band_top,
@@ -625,14 +659,14 @@ pub fn join_toolbar_to_page(layout: &mut ShellLayout, client: Rect, frame_margin
     if vertical {
         if layout.toolbar_sidebar_slot_width > 0.0 {
             let slot_end = if layout.sidebar_icon_only {
-                old_toolbar.x + layout.toolbar_sidebar_slot_width
+                old_controls.x + layout.toolbar_sidebar_slot_width
             } else {
                 band_left
             };
-            layout.toolbar_sidebar_slot_width = (slot_end - row.x).max(0.0);
+            layout.toolbar_sidebar_slot_width = (slot_end - layout.toolbar_controls.x).max(0.0);
         }
         // A region past the fixed capacity is dropped. Keep the bar before the margin above it.
-        layout.push_drag_region(layout.toolbar_controls);
+        layout.push_drag_region(Rect { y: band_top, ..row });
         if frame_margin > 0.0 {
             layout.push_drag_region(Rect {
                 y: old_toolbar.y,
@@ -674,5 +708,5 @@ pub fn join_toolbar_to_page(layout: &mut ShellLayout, client: Rect, frame_margin
     layout.toolbar_island = layout.toolbar;
     layout.toolbar_hover = layout.toolbar;
     layout.seamless_toolbar = true;
-    layout.joined_captions = vertical;
+    layout.joined_captions = vertical && !drawn;
 }

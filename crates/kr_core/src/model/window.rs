@@ -50,10 +50,23 @@ impl Default for WindowState {
     }
 }
 
+/// Who draws the window buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptionSource {
+    /// The system, in every look.
+    #[default]
+    System,
+    /// The system in Krypton's own look, and the interface in the others.
+    ByLook,
+    /// The interface, in every look.
+    Interface,
+}
+
 /// Areas that must be reserved for the native title bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NativeTitleBarMetrics {
     pub enabled: bool,
+    pub source: CaptionSource,
     pub height: f32,
     pub left_inset: f32,
     pub right_inset: f32,

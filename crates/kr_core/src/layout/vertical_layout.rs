@@ -1,14 +1,17 @@
 //! Vertical sidebar and toolbar placement.
 
 use crate::core::geometry::Rect;
-use crate::layout::shell_layout::{
-    ShellLayout, ShellLayoutInput, clamp_sidebar_width, client_bounds, compact_target, frameless,
-    fullscreen, page_frame_margin, page_frame_radius, place_compact_surfaces,
+use crate::layout::{
+    drawn_captions::{CaptionHome, DrawnCaptions, beside_captions, resolve_title_bar},
+    shell_layout::{
+        ShellLayout, ShellLayoutInput, clamp_sidebar_width, client_bounds, compact_target,
+        frameless, fullscreen, page_frame_margin, page_frame_radius, place_compact_surfaces,
+    },
 };
-use crate::metrics::{compact, sidebar, tabs, window as frame};
+use crate::metrics::{compact, look::ChromeMetrics, sidebar, tabs, window as frame};
 use crate::model::{
     layout::{CompactMode, LayoutFlag, LayoutPrefs, ToolbarLayout, browser_layout_of},
-    window::WindowState,
+    window::{CaptionSource, WindowState},
 };
 
 pub(super) fn compute_vertical_layout(
@@ -18,7 +21,8 @@ pub(super) fn compute_vertical_layout(
     input: ShellLayoutInput,
 ) {
     let metrics = input.look.metrics();
-    let titlebar = input.native_titlebar;
+    let titlebar = resolve_title_bar(input.native_titlebar, input.look);
+    let drawn = titlebar.source == CaptionSource::Interface;
     let flags = prefs.flags;
     let client = client_bounds(window);
     layout.look = input.look;
@@ -26,7 +30,13 @@ pub(super) fn compute_vertical_layout(
     layout.sidebar_on_right = flags.has(LayoutFlag::SidebarRight);
     layout.toolbar_layout = browser_layout_of(flags);
     let single = layout.toolbar_layout == ToolbarLayout::Single;
-    layout.caption_overlay = single && titlebar.enabled && !layout.sidebar_on_right;
+    // Whether the window buttons are on the sidebar's side of the window.
+    let captions_by_sidebar = if drawn {
+        metrics.captions_leading != layout.sidebar_on_right
+    } else {
+        layout.sidebar_on_right
+    };
+    layout.caption_overlay = single && titlebar.enabled && !captions_by_sidebar;
     layout.centered_address = flags.has(LayoutFlag::CenteredAddress);
     layout.compact_mode = compact_target(flags, layout.toolbar_layout);
     layout.sidebar_icon_only = !input.sidebar_creating_space
@@ -93,11 +103,13 @@ pub(super) fn compute_vertical_layout(
         && !compact_sidebar;
     if titlebar.enabled {
         layout.caption_overlay = if single {
-            !layout.sidebar_on_right || frameless || layout.compact_mode != CompactMode::Off
+            !captions_by_sidebar || frameless || layout.compact_mode != CompactMode::Off
         } else {
             compact_toolbar
         };
     }
+    // A docked sidebar that holds the only toolbar holds the buttons as well.
+    let captions_in_sidebar = drawn && single && !layout.caption_overlay && sidebar_reserved;
     let sidebar_revealable = input
         .sidebar_visibility
         .unwrap_or(!fully_hidden && (compact_sidebar || autohide || (too_narrow && single)));
@@ -133,7 +145,7 @@ pub(super) fn compute_vertical_layout(
             },
             ..client
         };
-        if titlebar.enabled {
+        if titlebar.enabled && !drawn {
             let left =
                 (client.x + titlebar.left_inset).clamp(layout.toolbar.x, layout.toolbar.right());
             let right = (client.right() - titlebar.right_inset).clamp(left, layout.toolbar.right());
@@ -143,7 +155,7 @@ pub(super) fn compute_vertical_layout(
     }
 
     // The input strips fit into the page margin. A reveal leaves the page in place.
-    let reserved_caption = if layout.caption_overlay || compact_toolbar {
+    let reserved_caption = if layout.caption_overlay || compact_toolbar || captions_in_sidebar {
         0.0
     } else {
         native_height
@@ -209,11 +221,12 @@ pub(super) fn compute_vertical_layout(
         let shares_caption_edge = titlebar.enabled
             && (!layout.caption_overlay || layout.caption_visible)
             && caption_inset > 0.0;
-        let caption_offset = if shares_caption_edge && !layout.single_frameless {
-            native_height
-        } else {
-            0.0
-        };
+        let caption_offset =
+            if shares_caption_edge && !layout.single_frameless && !captions_in_sidebar {
+                native_height
+            } else {
+                0.0
+            };
         layout.sidebar = sidebar_at_edge(width, caption_offset);
         layout.sidebar_visible = true;
     } else if sidebar_revealable || input.sidebar_creating_space {
@@ -223,7 +236,7 @@ pub(super) fn compute_vertical_layout(
         // A floating sidebar starts below the top bar and its input strip.
         // The frameless single sidebar can share the page's top edge.
         let caption_offset = if !layout.caption_overlay
-            || ((frameless || layout.sidebar_on_right) && layout.caption_visible)
+            || ((frameless || captions_by_sidebar) && layout.caption_visible)
         {
             native_height
         } else {
@@ -248,15 +261,22 @@ pub(super) fn compute_vertical_layout(
         layout.sidebar.y = top;
     }
     place_compact_surfaces(layout, client, flags, input.show_shadows);
+    let controls = if drawn && has_toolbar && layout.toolbar_visible {
+        layout.captions = DrawnCaptions::in_bar(CaptionHome::Toolbar, layout.toolbar, metrics);
+        layout.toolbar_controls = beside_captions(layout.toolbar, titlebar);
+        layout.toolbar_controls
+    } else {
+        layout.toolbar
+    };
     if has_toolbar && !layout.sidebar_on_right && (sidebar_reserved || layout.sidebar_icon_only) {
         let slot_end = if sidebar_reserved {
             layout.card.x
         } else {
             client.x + width
         };
-        layout.toolbar_sidebar_slot_width = (slot_end - layout.toolbar.x).max(0.0);
+        layout.toolbar_sidebar_slot_width = (slot_end - controls.x).max(0.0);
     } else if has_toolbar && layout.sidebar_on_right && !layout.sidebar_icon_only {
-        layout.toolbar_sidebar_slot_width = (layout.card.x - layout.toolbar.x).max(0.0);
+        layout.toolbar_sidebar_slot_width = (layout.card.x - controls.x).max(0.0);
     }
 
     // A docked sidebar keeps its top edge. A floating one gives that edge to the captions.
@@ -283,10 +303,18 @@ pub(super) fn compute_vertical_layout(
             .caption_reveal
             .height
             .max(layout.caption_strip.height);
+        if drawn {
+            layout.captions =
+                DrawnCaptions::in_bar(CaptionHome::Strip, layout.caption_strip, metrics);
+        }
+    }
+    if captions_in_sidebar {
+        place_captions_in_sidebar(layout, metrics);
     }
 
     // Views hit-test blank toolbar and sidebar surfaces for window movement.
-    let reserve_caption = titlebar.enabled && (!layout.caption_overlay || layout.caption_visible);
+    let reserve_caption =
+        titlebar.enabled && !drawn && (!layout.caption_overlay || layout.caption_visible);
     let (left_inset, right_inset) = if reserve_caption {
         (titlebar.left_inset, titlebar.right_inset)
     } else {
@@ -314,7 +342,10 @@ pub(super) fn compute_vertical_layout(
         layout.push_drag_region(page_strip);
     }
     if single && layout.sidebar_visible {
-        let height = if titlebar.enabled {
+        let height = if captions_in_sidebar {
+            (layout.sidebar_caption_row + metrics.sidebar_padding / 2.0 + layout.chrome_row_height)
+                .min(layout.sidebar.height)
+        } else if titlebar.enabled {
             native_height.min(layout.sidebar.height)
         } else {
             frame::DRAG_STRIP_HEIGHT
@@ -332,4 +363,23 @@ pub(super) fn compute_vertical_layout(
     if layout.toolbar_visible && !layout.toolbar.is_empty() {
         layout.push_drag_region(layout.toolbar);
     }
+}
+
+/// Puts the window buttons into the sidebar's header, or into a row above it
+/// when the header's own buttons need the width.
+fn place_captions_in_sidebar(layout: &mut ShellLayout, metrics: &ChromeMetrics) {
+    let header_width = 2.0 * metrics.sidebar_padding + 5.0 * metrics.button_extent();
+    let shares_header = layout.sidebar.width >= header_width + metrics.caption_inset();
+    let height = if shares_header {
+        layout.chrome_row_height
+    } else {
+        metrics.strip_tab_height
+    };
+    layout.sidebar_caption_row = if shares_header { 0.0 } else { height };
+    let row = Rect {
+        y: layout.sidebar.y + metrics.sidebar_padding / 2.0,
+        height,
+        ..layout.sidebar
+    };
+    layout.captions = DrawnCaptions::in_bar(CaptionHome::Sidebar, row, metrics);
 }

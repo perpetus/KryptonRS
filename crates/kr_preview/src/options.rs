@@ -1,15 +1,21 @@
 //! What the preview starts with, from its command line.
 //!
-//! `--look windows|macos|gnome|plasma`, `--dark`, `--light` and
+//! `--look windows|macos|gnome|plasma`, `--dark`, `--light`,
+//! `--layout <names>` with commas between [`layout_flag`]'s names, and
 //! `--settings [page]`, where a page is one of [`settings_page`]'s names.
 
-use kr_core::model::{look::InterfaceLook, settings::SettingsSection};
+use kr_core::{
+    core::flags::Flags,
+    model::{layout::LayoutFlag, look::InterfaceLook, settings::SettingsSection},
+};
 
 /// The state the preview opens in.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PreviewOptions {
     pub look: InterfaceLook,
     pub dark: Option<bool>,
+    /// Added to the layout that the sample window starts in.
+    pub layout: Flags<LayoutFlag>,
     pub settings: Option<SettingsSection>,
 }
 
@@ -33,6 +39,12 @@ impl PreviewOptions {
                 }
                 "--dark" => options.dark = Some(true),
                 "--light" => options.dark = Some(false),
+                "--layout" => {
+                    let names = args.next().unwrap_or_default();
+                    for flag in names.split(',').filter_map(layout_flag) {
+                        options.layout.set(flag, true);
+                    }
+                }
                 "--settings" => {
                     let page = args.next_if(|next| !next.starts_with("--"));
                     options.settings = Some(
@@ -46,6 +58,25 @@ impl PreviewOptions {
         }
         options
     }
+}
+
+fn layout_flag(name: &str) -> Option<LayoutFlag> {
+    Some(match name {
+        "single" => LayoutFlag::ToolbarSingle,
+        "collapsed" => LayoutFlag::ToolbarCollapsed,
+        "right" => LayoutFlag::SidebarRight,
+        "classic" => LayoutFlag::TabsClassic,
+        "inline" => LayoutFlag::TabsCompact,
+        "dynamic" => LayoutFlag::TabsDynamic,
+        "joined" => LayoutFlag::SeamlessToolbar,
+        "centered" => LayoutFlag::CenteredAddress,
+        "compact" => LayoutFlag::CompactMode,
+        "frameless" => LayoutFlag::FramelessMode,
+        other => {
+            log::warn!("preview: no layout named {other}");
+            return None;
+        }
+    })
 }
 
 fn settings_page(name: &str) -> Option<SettingsSection> {

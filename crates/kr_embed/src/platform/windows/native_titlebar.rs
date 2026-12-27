@@ -30,7 +30,7 @@ use kr_core::{
     metrics::look::ChromeMetrics,
     model::{
         layout::{TabLayout, ToolbarLayout},
-        window::NativeTitleBarMetrics,
+        window::{CaptionSource, NativeTitleBarMetrics},
     },
     presentation::theme::present_theme,
 };
@@ -364,20 +364,24 @@ impl NativeTitleBar {
         // First-run setup covers the chrome, so its caption buttons stay up
         // whatever the layout beneath does.
         let setup = snap.onboarding.is_some();
-        if !sync_captions || setup {
+        // The buttons of the other looks are the interface's own.
+        let drawn = layout.native_titlebar.source == CaptionSource::Interface;
+        if !sync_captions || setup || drawn {
             let revealed = !layout.caption_overlay || (snap.presented && layout.caption_visible);
-            let want_visible =
-                !fullscreen && !layout.quick && (setup || (revealed && !snap.joined_captions()));
+            let want_visible = !fullscreen
+                && !layout.quick
+                && (setup || (revealed && !drawn && !snap.joined_captions()));
             visibility_changed = inner.set_caption_visible(want_visible);
         } else if !snap.presented || layout_changed || !inner.caption_reveal_ready {
             visibility_changed = inner.set_caption_visible(false);
         }
-        if !sync_captions || !snap.presented || layout_changed {
+        if !sync_captions || !snap.presented || layout_changed || drawn {
             inner.caption_reveal_ready = false;
         }
         // `PlaceIsland`'s completion: the reveal has settled where the bar
         // stays, so the buttons appear with it.
         let completes = sync_captions
+            && !drawn
             && !inner.caption_reveal_ready
             && snap.presented
             && !fullscreen
@@ -528,6 +532,7 @@ impl NativeTitleBarInner {
             if raw.height_px > 0 && (raw.left_inset_px > 0 || raw.right_inset_px > 0) {
                 self.standard_metrics = NativeTitleBarMetrics {
                     enabled: true,
+                    source: CaptionSource::ByLook,
                     height: raw.height_px as f32 / scale,
                     left_inset: raw.left_inset_px as f32 / scale,
                     right_inset: raw.right_inset_px as f32 / scale,
@@ -569,6 +574,7 @@ impl NativeTitleBarInner {
                 };
                 self.standard_metrics = NativeTitleBarMetrics {
                     enabled: true,
+                    source: CaptionSource::ByLook,
                     height,
                     left_inset: if reversed { width } else { 0.0 },
                     right_inset: if reversed { 0.0 } else { width },
@@ -576,6 +582,7 @@ impl NativeTitleBarInner {
             }
         }
         self.standard_metrics.enabled = true;
+        self.standard_metrics.source = CaptionSource::ByLook;
         (self.standard_metrics != previous).then_some(self.standard_metrics)
     }
 

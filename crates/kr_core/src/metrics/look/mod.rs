@@ -32,8 +32,12 @@ pub struct ChromeMetrics {
     pub single_header_height: f32,
     pub button_size: f32,
     pub button_margin: f32,
-    /// The width of each window button in a row that the interface draws.
+    /// The width of each window button's cell in a row that the interface draws.
     pub caption_button_width: f32,
+    /// The room between the cells and their side of the bar.
+    pub caption_edge: f32,
+    /// Whether the window buttons are on the left.
+    pub captions_leading: bool,
     pub sidebar_padding: f32,
     pub sidebar_default_width: f32,
     pub sidebar_min_width: f32,
@@ -64,5 +68,11 @@ impl ChromeMetrics {
     #[must_use]
     pub const fn caption_width(&self) -> f32 {
         3.0 * self.caption_button_width
+    }
+
+    /// The window buttons with the room on both sides of them.
+    #[must_use]
+    pub const fn caption_inset(&self) -> f32 {
+        self.caption_width() + 2.0 * self.caption_edge
     }
 }

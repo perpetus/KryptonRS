@@ -22,7 +22,9 @@ use kr_core::{
         },
         look::InterfaceLook,
         settings::LayoutEdit,
-        window::{NativeTitleBarMetrics, Theme as CoreTheme, WindowFlag, WindowState},
+        window::{
+            CaptionSource, NativeTitleBarMetrics, Theme as CoreTheme, WindowFlag, WindowState,
+        },
     },
 };
 use kr_i18n::t;
@@ -100,6 +102,11 @@ impl PreviewShell {
         let initial_state = window_state_from_gpui(window);
         let native_titlebar = NativeTitleBarMetrics {
             enabled: true,
+            source: if cfg!(target_os = "windows") {
+                CaptionSource::ByLook
+            } else {
+                CaptionSource::Interface
+            },
             height: f32::from(COMPACT.caption_height),
             left_inset: 0.0,
             right_inset: 3.0 * f32::from(CAPTION.button_width),
@@ -120,6 +127,7 @@ impl PreviewShell {
             }
         });
         browser.attach(&session, cx);
+        browser.add_layout(options.layout, cx);
         if let Some(page) = options.settings {
             session.update(cx, |s, cx| {
                 if let Err(error) = s.open_settings(Some(page), cx) {
@@ -155,7 +163,9 @@ impl PreviewShell {
         subscriptions.push(cx.observe_window_appearance(window, move |_, window, cx| {
             let appearance: Appearance = window.appearance().into();
             let core_theme = CoreTheme {
-                dark: matches!(appearance, Appearance::Dark),
+                dark: options
+                    .dark
+                    .unwrap_or(matches!(appearance, Appearance::Dark)),
                 incognito: false,
                 high_contrast: cx.theme().system.high_contrast,
                 accent: Color(0),
@@ -864,7 +874,7 @@ impl PreviewShell {
 
     fn render_caption_strip(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let layout = self.session.read(cx).layout();
-        if !layout.caption_visible || layout.caption_strip.is_empty() {
+        if !layout.caption_visible || layout.caption_strip.is_empty() || layout.captions.shown() {
             return None;
         }
         let strip = layout.caption_strip;

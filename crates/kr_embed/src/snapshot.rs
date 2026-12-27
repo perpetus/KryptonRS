@@ -341,7 +341,7 @@ impl ShellSnapshot {
     /// Whether the toolbar shows the window buttons, in place of the system's.
     #[must_use]
     pub(super) fn joined_captions(&self) -> bool {
-        self.layout.joined_captions
+        (self.layout.joined_captions || self.layout.captions.shown())
             && self.presented
             && !self.fullscreen()
             && self.onboarding.is_none()

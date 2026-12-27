@@ -3,6 +3,7 @@
 //! (ported from `chrome_header.cpp` and `top_chrome.cpp`).
 
 pub(crate) mod address_pill;
+pub(crate) mod drawn_captions;
 pub(crate) mod quick_bar;
 pub(crate) mod seamless_motion;
 pub(crate) mod tab_closing;
@@ -23,6 +24,7 @@ use gpui::{
 use kr_core::{
     core::color::Color,
     layout::{
+        drawn_captions::CaptionHome,
         horizontal_layout::{centered_address_bounds, compact_address_width},
         shell_layout::ShellLayout,
     },
@@ -520,6 +522,16 @@ pub(crate) fn render_single_sidebar_header(
         }
     });
 
+    // Room for the window buttons, in this row or in one above it.
+    let in_sidebar = layout.captions.home == CaptionHome::Sidebar;
+    let caption_row = px(layout.sidebar_caption_row);
+    let beside_captions = if in_sidebar && layout.sidebar_caption_row <= 0.0 {
+        px((layout.look.metrics().caption_inset() - sidebar_pad).max(0.0))
+    } else {
+        px(0.0)
+    };
+    let leading_captions = layout.captions.set.leading;
+
     let toolbar_actions = session_entity.as_ref().map_or_else(Vec::new, |entity| {
         ActionStrip::new(entity.read(cx), session, collector, colors, true)
             .toolbar(avail_w, 0.0, theme)
@@ -531,11 +543,16 @@ pub(crate) fn render_single_sidebar_header(
         .w_full()
         .flex()
         .flex_col()
+        .when(caption_row > px(0.0), |el| {
+            el.child(div().flex_none().h(caption_row))
+        })
         .child(
             div()
                 .flex_none()
                 .h(row_h)
                 .w_full()
+                .when(in_sidebar && leading_captions, |el| el.pl(beside_captions))
+                .when(in_sidebar && !leading_captions, |el| el.pr(beside_captions))
                 .my(margin_y)
                 .pb(theme.spacing.separator_thickness)
                 .flex()

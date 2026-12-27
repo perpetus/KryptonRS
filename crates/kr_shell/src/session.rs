@@ -159,6 +159,7 @@ pub struct ShellSession {
     presented: bool,
     /// Last published window activation; the media deck's playback notes follow it.
     window_active: bool,
+    window_maximized: bool,
     edge_hover: EdgeHoverState,
     surface_hover: EdgeHoverState,
     layout: ShellLayout,
@@ -533,7 +534,7 @@ impl ShellSession {
         let font_observer = cx.observe_global::<BundledFontLoader>(|this, cx| {
             this.sync_window_theme(cx);
         });
-        cx.observe_global::<InstalledFonts>(|this, cx| this.sync_window_theme(cx))
+        cx.observe_global::<InstalledFonts>(Self::sync_window_theme)
             .detach();
         let theme_owner = cx.entity_id();
         cx.on_release(move |_: &mut Self, cx| kr_ui::remove_window_theme(theme_owner, cx))
@@ -548,6 +549,7 @@ impl ShellSession {
             image_cache: RefCell::new(StoreImageCache::default()),
             presented: false,
             window_active: false,
+            window_maximized: false,
             edge_hover: EdgeHoverState::default(),
             surface_hover: EdgeHoverState::default(),
             layout: ShellLayout::default(),
@@ -2990,6 +2992,12 @@ impl ShellSession {
         let window_active = self.store.window().window.flags.has(WindowFlag::Active);
         let activation_changed =
             std::mem::replace(&mut self.window_active, window_active) != window_active;
+        let maximized = self.store.window().window.flags.has(WindowFlag::Maximized);
+        if std::mem::replace(&mut self.window_maximized, maximized) != maximized
+            || activation_changed
+        {
+            self.repaint_captions(cx);
+        }
 
         if let Some(folder_req) = self.local_folder_menu
             && self.store.folders().find(folder_req.folder_id).is_none()
@@ -3347,12 +3355,14 @@ impl ShellSession {
             || prev.chrome_row_height.to_bits() != next.chrome_row_height.to_bits()
             || (next.toolbar_layout == ToolbarLayout::Single
                 && (prev.navigation != next.navigation
-                    || prev.caption_strip != next.caption_strip));
+                    || prev.caption_strip != next.caption_strip
+                    || prev.captions != next.captions));
         let toolbar_changed = prev.toolbar != next.toolbar
             || prev.toolbar_visible != next.toolbar_visible
             || prev.toolbar_overlays != next.toolbar_overlays
             || prev.navigation != next.navigation
             || prev.caption_strip != next.caption_strip
+            || prev.captions != next.captions
             || prev.tabs != next.tabs
             || prev.toolbar_layout != next.toolbar_layout
             || prev.seamless_toolbar != next.seamless_toolbar

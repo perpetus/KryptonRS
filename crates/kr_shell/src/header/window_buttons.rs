@@ -13,7 +13,7 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{FocusStop, Theme, tokens::chrome::CAPTION};
 
-use super::ToolbarColors;
+use super::{ToolbarColors, drawn_captions::symbol};
 use crate::{
     Browser, ShellSession,
     chrome::caption_controls::{CaptionControlsCollector, window_button_probe},
@@ -28,7 +28,9 @@ pub(super) struct WindowButton {
     pub id: &'static str,
     pub label: SharedString,
     glyph: &'static str,
-    command: WindowCommand,
+    /// The drawing's name, without the set it comes from.
+    pub icon: &'static str,
+    pub command: WindowCommand,
 }
 
 /// How a bar draws its buttons. Close brings its own fills.
@@ -43,28 +45,31 @@ pub(super) struct ButtonLook {
 /// Minimize, maximize or restore, and close.
 pub(super) fn window_buttons(ids: [&'static str; 3], maximized: bool) -> [WindowButton; 3] {
     let [minimize, toggle, close] = ids;
-    let (toggle_glyph, toggle_label) = if maximized {
-        (RESTORE, t!("window-restore"))
+    let (toggle_glyph, toggle_icon, toggle_label) = if maximized {
+        (RESTORE, "window-restore", t!("window-restore"))
     } else {
-        (MAXIMIZE, t!("window-maximize"))
+        (MAXIMIZE, "window-maximize", t!("window-maximize"))
     };
     [
         WindowButton {
             id: minimize,
             label: t!("window-minimize"),
             glyph: MINIMIZE,
+            icon: "window-minimize",
             command: WindowCommand::Minimize,
         },
         WindowButton {
             id: toggle,
             label: toggle_label,
             glyph: toggle_glyph,
+            icon: toggle_icon,
             command: WindowCommand::ToggleMaximize,
         },
         WindowButton {
             id: close,
             label: t!("window-close-window"),
             glyph: CLOSE,
+            icon: "window-close",
             command: WindowCommand::Close,
         },
     ]
@@ -89,17 +94,22 @@ impl WindowButton {
             (look.hover, look.pressed)
         };
         let mark = |color: Rgba| {
-            div()
+            let mark = div()
                 .absolute()
                 .inset_0()
                 .flex()
                 .items_center()
-                .justify_center()
-                .font_family(theme.typography.icon_family.clone())
-                .text_size(CAPTION.glyph_size)
-                .line_height(CAPTION.glyph_size)
-                .text_color(color)
-                .child(glyph)
+                .justify_center();
+            // Only Windows has the font with these glyphs.
+            if cfg!(target_os = "windows") {
+                mark.font_family(theme.typography.icon_family.clone())
+                    .text_size(CAPTION.glyph_size)
+                    .line_height(CAPTION.glyph_size)
+                    .text_color(color)
+                    .child(glyph)
+            } else {
+                mark.child(symbol(self, "thin", CAPTION.glyph_size).text_color(color))
+            }
         };
         let ink = if close && held.is_some() {
             CAPTION.close_glyph_hover

@@ -279,10 +279,14 @@ pub static STYLE: LookStyle = LookStyle {
         opacity: 0.5,
     },
     captions: CaptionSizes {
-        shape: CaptionShape::Dots,
+        shape: CaptionShape::Dots {
+            close: rgb(0xFF_5F57),
+            minimize: rgb(0xFE_BC2E),
+            maximize: rgb(0x28_C840),
+            symbol: argb(0x8C00_0000),
+            inactive: 0.18,
+        },
         button: px(13.0),
         icon: px(8.0),
-        edge: px(12.0),
-        leading: true,
     },
 };

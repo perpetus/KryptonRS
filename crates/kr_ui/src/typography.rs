@@ -4,7 +4,9 @@
 
 use gpui::{Pixels, SharedString, px};
 
-use crate::tokens::{menus::APP_MENU, settings::SETTINGS, workspace::WORKSPACE_PICKER};
+use crate::tokens::settings::SETTINGS;
+#[cfg(windows)]
+use crate::tokens::{menus::APP_MENU, workspace::WORKSPACE_PICKER};
 
 /// Metadata for one bundled OFL interface font from `design/interface-fonts.json`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

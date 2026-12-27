@@ -1,7 +1,7 @@
 //! How the page card and the window buttons join a page-coloured toolbar.
 
 use gpui::Context;
-use kr_core::layout::page_frame::PageFrame;
+use kr_core::layout::{drawn_captions::CaptionHome, page_frame::PageFrame};
 
 use super::ShellSession;
 
@@ -30,7 +30,21 @@ impl ShellSession {
             return;
         }
         self.window_button_pointer = pointer;
-        self.toolbar_signal.update(cx, |_, cx| cx.notify());
+        if self.layout.captions.shown() {
+            self.repaint_captions(cx);
+        } else {
+            self.toolbar_signal.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// Repaints the bar that holds the window buttons the interface draws.
+    pub(super) fn repaint_captions(&self, cx: &mut Context<Self>) {
+        let signal = match self.layout.captions.home {
+            CaptionHome::None => return,
+            CaptionHome::Toolbar | CaptionHome::Strip => &self.toolbar_signal,
+            CaptionHome::Sidebar => &self.sidebar_signal,
+        };
+        signal.update(cx, |_, cx| cx.notify());
     }
 
     #[must_use]

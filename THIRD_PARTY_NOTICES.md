@@ -22,7 +22,8 @@ role/accent mapping tables in `assets/icons/packs/roles/*.json` and
 
 ## Chrome SVGs, Library sprite strips, and theme grain (`assets/icons/`, `assets/textures/`)
 
-The standalone SVGs in `assets/icons/*.svg` (except `globe.svg`, noted below),
+The standalone SVGs in `assets/icons/*.svg` (except `globe.svg`, noted below,
+and Krypton's own `window-*.svg`),
 the animated Library sprite strips in `assets/icons/library/*.svg`, and the
 hard-light grain texture in
 [assets/textures/grain-bg.png](assets/textures/grain-bg.png)

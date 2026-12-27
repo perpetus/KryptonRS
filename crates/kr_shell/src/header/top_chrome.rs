@@ -14,7 +14,7 @@ use gpui::{
 };
 use kr_core::{
     core::color::Color,
-    layout::shell_layout::ShellLayout,
+    layout::{drawn_captions::CaptionHome, shell_layout::ShellLayout},
     model::{
         layout::TabLayout,
         menu::MenuKind,
@@ -35,8 +35,8 @@ use crate::{
         host_anchors::host_anchor_probe,
     },
     header::{
-        ToolbarColors, build_address_pill, compact_tab_strip_width, render_app_menu_button,
-        render_navigation_buttons, render_sidebar_toggle,
+        ToolbarColors, build_address_pill, compact_tab_strip_width, drawn_captions,
+        render_app_menu_button, render_navigation_buttons, render_sidebar_toggle,
         tab_strip::HorizontalTabStrip,
         toolbar_address_width,
         window_buttons::{joined_buttons, joined_width},
@@ -75,7 +75,7 @@ pub(crate) fn render_top_chrome(
 
     let nav_rect = if horizontal {
         layout.navigation
-    } else if layout.seamless_toolbar {
+    } else if layout.seamless_toolbar || layout.captions.home == CaptionHome::Toolbar {
         layout.toolbar_controls
     } else {
         layout.toolbar
@@ -196,6 +196,28 @@ pub(crate) fn render_top_chrome(
             .bg(page_bg)
     });
 
+    // Beside the page-coloured band, the buttons are on the window's own backdrop.
+    let beside_band = if horizontal {
+        classic
+    } else {
+        layout.sidebar_visible
+            && !layout.sidebar_overlays
+            && layout.captions.set.leading != layout.sidebar_on_right
+    };
+    let captions = session_entity.as_ref().and_then(|session| {
+        drawn_captions::render(
+            CaptionHome::Toolbar,
+            layout.toolbar,
+            session.read(cx),
+            if beside_band {
+                neutral_colors
+            } else {
+                nav_colors
+            },
+            theme,
+        )
+    });
+
     div()
         .relative()
         .size_full()
@@ -210,6 +232,7 @@ pub(crate) fn render_top_chrome(
                 el.child(toolbar_box).children(strip_box)
             }
         })
+        .children(captions)
         .into_any_element()
 }
 

@@ -566,6 +566,13 @@ impl FakeBrowser {
         self.apply_prefs(prefs, cx);
     }
 
+    /// Turns on every flag in `flags`.
+    pub(crate) fn add_layout(&self, flags: Flags<LayoutFlag>, cx: &mut App) {
+        let mut prefs = self.prefs.get();
+        prefs.flags |= flags;
+        self.apply_prefs(prefs, cx);
+    }
+
     /// Switches page margin density (`Minimal`, `Compact`, `Standard`).
     pub(crate) fn set_margins(&self, margins: PageMargins, cx: &mut App) {
         let mut prefs = self.prefs.get();

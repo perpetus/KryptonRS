@@ -44,7 +44,14 @@ pub fn library_panel_layout(
     let on_right = layout.sidebar_on_right;
     let titlebar = layout.native_titlebar;
     let captions = !layout.caption_overlay || layout.caption_visible;
-    let top = if on_right && titlebar.enabled && captions {
+    let top = if layout.captions.shown() {
+        // Below the buttons that the interface draws on the panel's side.
+        if layout.captions.set.leading == on_right {
+            0.0
+        } else {
+            (layout.captions.bounds.bottom() - client.y).clamp(0.0, client.height)
+        }
+    } else if on_right && titlebar.enabled && captions {
         titlebar.height.clamp(0.0, client.height)
     } else {
         0.0

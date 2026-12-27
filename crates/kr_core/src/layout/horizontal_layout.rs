@@ -1,14 +1,17 @@
 //! Horizontal tab sizing and placement of the navigation and tab rows.
 
 use crate::core::{flags::Flags, geometry::Rect};
-use crate::layout::shell_layout::{
-    ShellLayout, ShellLayoutInput, client_bounds, compact_target, fullscreen, page_frame_margin,
-    page_frame_radius, place_compact_surfaces,
+use crate::layout::{
+    drawn_captions::{CaptionHome, DrawnCaptions, beside_captions, resolve_title_bar},
+    shell_layout::{
+        ShellLayout, ShellLayoutInput, client_bounds, compact_target, fullscreen,
+        page_frame_margin, page_frame_radius, place_compact_surfaces,
+    },
 };
 use crate::metrics::{compact, horizontal_tabs as horizontal, look::ChromeMetrics, tabs};
 use crate::model::{
     layout::{LayoutFlag, LayoutPrefs, TabLayout, tab_layout_of},
-    window::WindowState,
+    window::{CaptionSource, WindowState},
 };
 
 /// Active and inactive tab widths, excluding margins.
@@ -213,7 +216,8 @@ pub fn compute_horizontal_layout(
     input: ShellLayoutInput,
 ) -> ShellLayout {
     let metrics = input.look.metrics();
-    let titlebar = input.native_titlebar;
+    let titlebar = resolve_title_bar(input.native_titlebar, input.look);
+    let drawn = titlebar.source == CaptionSource::Interface;
     let revealed = input.toolbar_revealed;
     let tabs = tab_layout_of(prefs.flags);
     let client = client_bounds(window);
@@ -232,7 +236,8 @@ pub fn compute_horizontal_layout(
 
     let margin = page_frame_margin(client, prefs.flags);
     let reveal_width = compact::TOP_REVEAL_TRIGGER.min(client.height);
-    let caption = if titlebar.enabled {
+    // Buttons that the interface draws fit into any row.
+    let caption = if titlebar.enabled && !drawn {
         titlebar.height.clamp(0.0, client.height)
     } else {
         0.0
@@ -309,7 +314,19 @@ pub fn compute_horizontal_layout(
 
     // Caption buttons share only the top row. Applying their insets to both
     // rows would leave an empty band or shorten the lower tab strip.
-    if titlebar.enabled {
+    if drawn && result.toolbar_visible {
+        let top = if result.tab_strip.is_empty() || result.navigation.y <= result.tab_strip.y {
+            result.navigation
+        } else {
+            result.tab_strip
+        };
+        result.captions = DrawnCaptions::in_bar(CaptionHome::Toolbar, top, metrics);
+        for row in [&mut result.navigation, &mut result.tab_strip] {
+            if !row.is_empty() && row.y <= top.y {
+                *row = beside_captions(*row, titlebar);
+            }
+        }
+    } else if titlebar.enabled {
         let left = titlebar.left_inset.clamp(0.0, client.width);
         let right = titlebar.right_inset.clamp(0.0, client.width - left);
         for row in [&mut result.navigation, &mut result.tab_strip] {

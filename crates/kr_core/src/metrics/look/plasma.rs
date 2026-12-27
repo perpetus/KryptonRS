@@ -13,6 +13,8 @@ pub static PLASMA: ChromeMetrics = ChromeMetrics {
     button_size: 32.0,
     button_margin: 1.0,
     caption_button_width: 24.0,
+    caption_edge: 5.0,
+    captions_leading: false,
     sidebar_padding: 4.0,
     sidebar_default_width: 220.0,
     sidebar_min_width: 176.0,

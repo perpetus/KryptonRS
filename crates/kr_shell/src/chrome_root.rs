@@ -15,13 +15,13 @@ use std::{
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, DispatchPhase, Entity, EventEmitter, IntoElement, KeyDownEvent,
+    AnyElement, App, Context, DispatchPhase, Div, Entity, EventEmitter, IntoElement, KeyDownEvent,
     Render, ScrollEvent, StyleRefinement, Subscription, SubtreeTransform, Task, Window, canvas,
     div, point, px, transformed,
 };
 use kr_core::{
     core::geometry::Rect,
-    layout::shell_layout::ShellLayout,
+    layout::{drawn_captions::CaptionHome, shell_layout::ShellLayout},
     model::{
         layout::{TabLayout, ToolbarLayout},
         window::{AnchorTarget, Element},
@@ -42,7 +42,8 @@ use crate::{
         reveal_slide::{RevealSlide, SlidingReveal},
     },
     header::{
-        quick_bar::QuickBar, seamless_motion::SeamlessBandMotion, top_chrome::render_top_chrome,
+        ToolbarColors, drawn_captions, quick_bar::QuickBar, seamless_motion::SeamlessBandMotion,
+        top_chrome::render_top_chrome,
     },
     host::forward_unhandled_root_key,
     library::LibraryPanel,
@@ -186,6 +187,21 @@ impl ChromeSurfaceContent {
             .into_any_element()
     }
 
+    /// The window buttons in the sidebar's top row or over the page's top edge.
+    fn render_captions(&self, home: CaptionHome, cx: &Context<Self>) -> Option<Div> {
+        let session = self.session.read(cx);
+        let layout = session.layout();
+        let surface = if home == CaptionHome::Sidebar {
+            layout.sidebar
+        } else {
+            layout.caption_strip
+        };
+        let theme = cx.theme();
+        let colors =
+            ToolbarColors::resolve(theme, None, false).blend_ink(session.control_ink(cx).0);
+        drawn_captions::render(home, surface, session, colors, theme)
+    }
+
     fn render_quick_bar(&mut self, layout: &ShellLayout, cx: &mut Context<Self>) -> AnyElement {
         let session = &self.session;
         self.quick_bar
@@ -318,6 +334,8 @@ impl Render for ChromeSurfaceContent {
                     .text_color(text_color)
                     .children(backdrop)
                     .child(contents)
+                    // The Library opens below them, so they don't fade with the sidebar.
+                    .children(self.render_captions(CaptionHome::Sidebar, cx))
                     .into_any_element()
             }
             ChromeSurface::Toolbar | ChromeSurface::ToolbarReveal => {
@@ -333,6 +351,9 @@ impl Render for ChromeSurfaceContent {
                     .text_size(font_size)
                     .text_color(text_color)
                     .children(backdrop)
+                    .when(caption_only, |el| {
+                        el.children(self.render_captions(CaptionHome::Strip, cx))
+                    })
                     .when(!caption_only, |el| {
                         el.child(if layout.quick {
                             self.render_quick_bar(&layout, cx)
@@ -632,7 +653,7 @@ impl ChromeRoot {
         let width = motion.shown_width();
         let travel = width * (1.0 - motion.progress());
         let session = self.session.clone();
-        let place = |el: gpui::Div| {
+        let place = |el: Div| {
             if on_right { el.right_0() } else { el.left_0() }
         };
         div()

@@ -13,6 +13,8 @@ pub static GNOME: ChromeMetrics = ChromeMetrics {
     button_size: 34.0,
     button_margin: 1.5,
     caption_button_width: 34.0,
+    caption_edge: 6.0,
+    captions_leading: false,
     sidebar_padding: 4.0,
     sidebar_default_width: 240.0,
     sidebar_min_width: 184.0,

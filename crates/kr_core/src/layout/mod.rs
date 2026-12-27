@@ -1,5 +1,6 @@
 //! Allocation-free window geometry and reusable surface placement buffers.
 pub mod drag_regions;
+pub mod drawn_captions;
 pub mod frame_hit_test;
 pub mod horizontal_layout;
 pub mod inbox_panel;

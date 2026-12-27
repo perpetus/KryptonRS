@@ -266,10 +266,11 @@ pub static STYLE: LookStyle = LookStyle {
         opacity: 0.6,
     },
     captions: CaptionSizes {
-        shape: CaptionShape::Plain,
+        shape: CaptionShape::Plain {
+            close: rgb(0xDA_4453),
+            pressed: 0.7,
+        },
         button: px(18.0),
         icon: px(18.0),
-        edge: px(4.0),
-        leading: false,
     },
 };

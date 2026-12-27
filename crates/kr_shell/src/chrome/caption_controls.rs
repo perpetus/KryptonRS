@@ -18,6 +18,7 @@ use gpui::{
 use kr_core::{
     core::geometry::Rect,
     layout::{
+        drawn_captions::CaptionHome,
         shell_layout::ShellLayout,
         window_buttons::{WindowButtonTargets, window_button_targets},
     },
@@ -656,7 +657,17 @@ impl CaptionControlsCollector {
         // (e) The joined toolbar's window buttons, after the fallback rows they
         //     lie in (`shell_view.cpp:4207-4214`).
         self.window_buttons_frame = WindowButtonTargets::default();
-        if layout.joined_captions
+        let drawn_captions_ready = match layout.captions.home {
+            CaptionHome::None => false,
+            CaptionHome::Toolbar => layout.toolbar_visible && toolbar_controls_ready,
+            CaptionHome::Sidebar => layout.sidebar_visible && sidebar_controls_ready,
+            CaptionHome::Strip => layout.caption_visible,
+        };
+        if drawn_captions_ready {
+            let cells = layout.captions.cells();
+            self.window_buttons_frame = cells.map(|cell| [cell, Rect::default()]);
+            self.assembled.extend(cells);
+        } else if layout.joined_captions
             && layout.toolbar_visible
             && let Some(origin) = self.toolbar_origin
         {
