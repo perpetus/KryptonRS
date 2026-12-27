@@ -1,0 +1,1026 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 16:28:03 +0530
+Subject: [PATCH 68/70] linux: Run the platform on a host-owned GLib context
+
+---
+ crates/gpui_platform/src/gpui_platform.rs     |  14 ++
+ .../src/gpui_platform_linux.rs                |   4 +
+ crates/gpui_platform_linux/src/linux.rs       |  45 ++++++
+ .../gpui_platform_linux/src/linux/attached.rs | 141 ++++++++++++++++++
+ .../src/linux/dispatcher.rs                   |  12 ++
+ .../gpui_platform_linux/src/linux/platform.rs | 119 +++++++++++++--
+ .../gpui_platform_linux/src/linux/ui_timer.rs | 113 ++++++++++++++
+ .../gpui_platform_linux/src/linux/wayland.rs  |   2 +
+ .../src/linux/wayland/client.rs               | 106 +++++++++++--
+ .../src/linux/wayland/foreign_reader.rs       | 126 ++++++++++++++++
+ .../src/linux/x11/client.rs                   |  14 +-
+ 11 files changed, 668 insertions(+), 28 deletions(-)
+ create mode 100644 crates/gpui_platform_linux/src/linux/attached.rs
+ create mode 100644 crates/gpui_platform_linux/src/linux/ui_timer.rs
+ create mode 100644 crates/gpui_platform_linux/src/linux/wayland/foreign_reader.rs
+
+diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
+index ce23d8e..12be6b6 100644
+--- a/crates/gpui_platform/src/gpui_platform.rs
++++ b/crates/gpui_platform/src/gpui_platform.rs
+@@ -27,6 +27,20 @@ pub fn application_attached() -> gpui::Result<gpui::Application> {
+     Ok(gpui::Application::with_platform(Rc::new(platform)))
+ }
+ 
++#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
++pub use gpui_platform_linux::AttachedHost;
++#[cfg(all(target_os = "linux", not(target_env = "ohos"), feature = "wayland"))]
++pub use gpui_platform_linux::WaylandHost;
++
++/// Creates an application on the host's default GLib main context.
++/// Start it with [`gpui::Application::run_embedded`].
++#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
++pub fn application_attached(host: AttachedHost) -> gpui::Result<gpui::Application> {
++    Ok(gpui::Application::with_platform(
++        gpui_platform_linux::attached_platform(host)?,
++    ))
++}
++
+ #[cfg(target_os = "windows")]
+ pub use gpui_platform_windows::AttachedGraphicsWarmup;
+ 
+diff --git a/crates/gpui_platform_linux/src/gpui_platform_linux.rs b/crates/gpui_platform_linux/src/gpui_platform_linux.rs
+index dc0842f..7d99b19 100644
+--- a/crates/gpui_platform_linux/src/gpui_platform_linux.rs
++++ b/crates/gpui_platform_linux/src/gpui_platform_linux.rs
+@@ -2,4 +2,8 @@
+ mod fast;
+ mod linux;
+ 
++#[cfg(all(target_os = "linux", feature = "wayland"))]
++pub use linux::WaylandHost;
++#[cfg(target_os = "linux")]
++pub use linux::{AttachedHost, attached_platform};
+ pub use linux::{current_platform, linux_platform};
+diff --git a/crates/gpui_platform_linux/src/linux.rs b/crates/gpui_platform_linux/src/linux.rs
+index bb78757..43b2fe8 100644
+--- a/crates/gpui_platform_linux/src/linux.rs
++++ b/crates/gpui_platform_linux/src/linux.rs
+@@ -1,3 +1,5 @@
++#[cfg(target_os = "linux")]
++mod attached;
+ mod dispatcher;
+ mod display_connection;
+ mod headless;
+@@ -8,6 +10,8 @@ mod power;
+ mod system_notifications;
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ mod text_system;
++#[cfg(any(feature = "wayland", feature = "x11"))]
++mod ui_timer;
+ #[cfg(feature = "wayland")]
+ pub(crate) mod wayland;
+ #[cfg(feature = "x11")]
+@@ -32,6 +36,47 @@ use std::rc::Rc;
+ 
+ use gpui::WindowingModes;
+ 
++/// Selects the display server for an application running on a host's GLib context.
++#[cfg(target_os = "linux")]
++pub enum AttachedHost {
++    /// Share the host's Wayland connection and create a private event queue.
++    #[cfg(feature = "wayland")]
++    Wayland(WaylandHost),
++    /// Connect to the X server named by the process environment.
++    X11,
++}
++
++/// A borrowed system-libwayland display on the host UI thread.
++#[cfg(all(target_os = "linux", feature = "wayland"))]
++#[derive(Clone)]
++pub struct WaylandHost {
++    display: std::ptr::NonNull<std::ffi::c_void>,
++    ui_thread: std::marker::PhantomData<Rc<()>>,
++}
++
++#[cfg(all(target_os = "linux", feature = "wayland"))]
++impl WaylandHost {
++    /// Carries a host-owned `wl_display*` into an attached application.
++    ///
++    /// # Safety
++    ///
++    /// The display must come from the system libwayland loaded in this process,
++    /// and outlive the attached application and all its windows. The host must
++    /// read the display on a separate thread and dispatch its own queue.
++    pub unsafe fn new(display: std::ptr::NonNull<std::ffi::c_void>) -> Self {
++        Self {
++            display,
++            ui_thread: std::marker::PhantomData,
++        }
++    }
++}
++
++/// Creates an application on the host's default GLib main context.
++#[cfg(target_os = "linux")]
++pub fn attached_platform(host: AttachedHost) -> gpui::Result<Rc<dyn gpui::Platform>> {
++    Ok(Rc::new(LinuxPlatform::new_attached(host)?))
++}
++
+ /// Returns the default platform implementation for the current OS.
+ ///
+ /// A windowed platform connects to the display server the process environment names, or starts
+diff --git a/crates/gpui_platform_linux/src/linux/attached.rs b/crates/gpui_platform_linux/src/linux/attached.rs
+new file mode 100644
+index 0000000..526e23b
+--- /dev/null
++++ b/crates/gpui_platform_linux/src/linux/attached.rs
+@@ -0,0 +1,141 @@
++//! Run calloop turns from the host's default GLib main context.
++
++use std::{
++    ffi::{CStr, c_int, c_uint, c_void},
++    os::fd::{AsFd as _, AsRawFd as _},
++    ptr::{self, NonNull},
++    rc::Rc,
++    time::Duration,
++};
++
++use anyhow::{Context as _, Result, anyhow};
++use calloop::EventLoop;
++
++type Source = *mut c_void;
++type Dispatch = unsafe extern "C" fn(c_int, c_uint, *mut c_void) -> c_int;
++type Destroy = unsafe extern "C" fn(*mut c_void);
++
++pub(crate) struct Glib {
++    library: NonNull<c_void>,
++    new_fd_source: unsafe extern "C" fn(c_int, c_uint) -> Source,
++    set_callback: unsafe extern "C" fn(Source, Dispatch, *mut c_void, Destroy),
++    attach: unsafe extern "C" fn(Source, *mut c_void) -> c_uint,
++    destroy: unsafe extern "C" fn(Source),
++    unref: unsafe extern "C" fn(Source),
++}
++
++impl Glib {
++    pub(crate) fn load() -> Result<Rc<Self>> {
++        let library = Library(
++            NonNull::new(unsafe { libc::dlopen(c"libglib-2.0.so.0".as_ptr(), libc::RTLD_NOW) })
++                .context("could not load GLib")?,
++        );
++        macro_rules! symbol {
++            ($name:literal) => {{
++                let name: &CStr = $name;
++                let address = unsafe { libc::dlsym(library.0.as_ptr(), name.as_ptr()) };
++                if address.is_null() {
++                    return Err(anyhow!("missing GLib symbol {name:?}"));
++                }
++                // The named symbol has the ABI of the corresponding field in Glib.
++                unsafe { std::mem::transmute(address) }
++            }};
++        }
++        let glib = Self {
++            library: library.0,
++            new_fd_source: symbol!(c"g_unix_fd_source_new"),
++            set_callback: symbol!(c"g_source_set_callback"),
++            attach: symbol!(c"g_source_attach"),
++            destroy: symbol!(c"g_source_destroy"),
++            unref: symbol!(c"g_source_unref"),
++        };
++        std::mem::forget(library);
++        Ok(Rc::new(glib))
++    }
++
++    pub(crate) fn install(
++        self: &Rc<Self>,
++        event_loop: EventLoop<'static, ()>,
++        after_turn: Option<Box<dyn Fn()>>,
++    ) -> Result<GlibSource> {
++        let fd = event_loop.as_fd().as_raw_fd();
++        // G_IO_IN. The source's callback has the GUnixFDSourceFunc signature.
++        let source = NonNull::new(unsafe { (self.new_fd_source)(fd, 1) })
++            .context("could not create the GPUI GLib source")?;
++        let source = GlibSource {
++            source,
++            glib: self.clone(),
++        };
++        let data = Box::into_raw(Box::new(Turn {
++            event_loop,
++            after_turn,
++        }))
++        .cast::<c_void>();
++        unsafe { (self.set_callback)(source.source.as_ptr(), dispatch, data, drop_loop) };
++        // NULL selects the default main context, including nested host loops on it.
++        // Leave the source non-recursive: a nested loop entered inside GPUI must
++        // not borrow GPUI's event loop or app a second time.
++        if unsafe { (self.attach)(source.source.as_ptr(), ptr::null_mut()) } == 0 {
++            return Err(anyhow!("could not attach the GPUI GLib source"));
++        }
++        Ok(source)
++    }
++}
++
++struct Turn {
++    event_loop: EventLoop<'static, ()>,
++    after_turn: Option<Box<dyn Fn()>>,
++}
++
++struct Library(NonNull<c_void>);
++
++impl Drop for Library {
++    fn drop(&mut self) {
++        unsafe { libc::dlclose(self.0.as_ptr()) };
++    }
++}
++
++impl Drop for Glib {
++    fn drop(&mut self) {
++        unsafe { libc::dlclose(self.library.as_ptr()) };
++    }
++}
++
++pub(crate) struct GlibSource {
++    source: NonNull<c_void>,
++    glib: Rc<Glib>,
++}
++
++impl Drop for GlibSource {
++    fn drop(&mut self) {
++        unsafe { (self.glib.destroy)(self.source.as_ptr()) };
++        unsafe { (self.glib.unref)(self.source.as_ptr()) };
++    }
++}
++
++unsafe extern "C" fn dispatch(_fd: c_int, _condition: c_uint, data: *mut c_void) -> c_int {
++    // C owns the box for the registered callback and GLib provides exclusive dispatch.
++    let turn = unsafe { &mut *data.cast::<Turn>() };
++    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++        turn.event_loop.dispatch(Duration::ZERO, &mut ())?;
++        if let Some(after_turn) = &turn.after_turn {
++            after_turn();
++        }
++        Ok::<(), calloop::Error>(())
++    })) {
++        Ok(Ok(())) => 1,
++        Ok(Err(error)) => {
++            log::error!("GPUI attached loop: {error}");
++            0
++        }
++        Err(_) => {
++            log::error!("GPUI attached loop panicked");
++            0
++        }
++    }
++}
++
++unsafe extern "C" fn drop_loop(data: *mut c_void) {
++    // GLib releases callback data once, after the final dispatch returns.
++    drop(unsafe { Box::from_raw(data.cast::<Turn>()) });
++}
+diff --git a/crates/gpui_platform_linux/src/linux/dispatcher.rs b/crates/gpui_platform_linux/src/linux/dispatcher.rs
+index 621a59a..7ab0781 100644
+--- a/crates/gpui_platform_linux/src/linux/dispatcher.rs
++++ b/crates/gpui_platform_linux/src/linux/dispatcher.rs
+@@ -193,6 +193,7 @@ pub(crate) struct PriorityQueueCalloopReceiver<T> {
+     receiver: PriorityQueueReceiver<T>,
+     source: calloop::ping::PingSource,
+     ping: calloop::ping::Ping,
++    budget: Option<Duration>,
+ }
+ 
+ impl<T> PriorityQueueCalloopReceiver<T> {
+@@ -207,9 +208,14 @@ impl<T> PriorityQueueCalloopReceiver<T> {
+                 receiver: rx,
+                 source,
+                 ping,
++                budget: None,
+             },
+         )
+     }
++
++    pub(crate) fn set_budget(&mut self, budget: Duration) {
++        self.budget = Some(budget);
++    }
+ }
+ 
+ use calloop::channel::Event;
+@@ -252,12 +258,18 @@ impl<T> calloop::EventSource for PriorityQueueCalloopReceiver<T> {
+             .process_events(readiness, token, |(), &mut ()| {
+                 let mut is_empty = true;
+ 
++                let deadline = self.budget.map(|budget| std::time::Instant::now() + budget);
+                 let receiver = self.receiver.clone();
+                 for runnable in receiver.try_iter() {
+                     match runnable {
+                         Ok(r) => {
+                             callback(Event::Msg(r), &mut ());
+                             is_empty = false;
++                            if deadline
++                                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
++                            {
++                                break;
++                            }
+                         }
+                         Err(_) => {
+                             disconnected = true;
+diff --git a/crates/gpui_platform_linux/src/linux/platform.rs b/crates/gpui_platform_linux/src/linux/platform.rs
+index ea44095..91c332b 100644
+--- a/crates/gpui_platform_linux/src/linux/platform.rs
++++ b/crates/gpui_platform_linux/src/linux/platform.rs
+@@ -38,6 +38,12 @@ use gpui::{
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ use gpui::{BackgroundExecutor, Pixels, Point, px};
+ 
++#[cfg(target_os = "linux")]
++use crate::linux::{
++    AttachedHost,
++    attached::{Glib, GlibSource},
++};
++
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(crate) const SCROLL_LINES: f32 = 3.0;
+ 
+@@ -109,6 +115,7 @@ pub(crate) struct LinuxCommon {
+     /// X11 uses this to handle events that a runnable's requests read into xcb's queue, where
+     /// they would not wake the event loop.
+     pub(crate) after_runnable: Option<Rc<dyn Fn()>>,
++    pub(crate) attached: bool,
+ }
+ 
+ impl LinuxCommon {
+@@ -153,6 +160,7 @@ impl LinuxCommon {
+             #[cfg(any(feature = "wayland", feature = "x11"))]
+             power_mode_listener: None,
+             after_runnable: None,
++            attached: false,
+         };
+ 
+         (common, main_receiver, power_receiver)
+@@ -177,9 +185,13 @@ impl LinuxCommon {
+     pub(crate) fn register_sources(
+         common: &Rc<RefCell<Self>>,
+         loop_handle: &calloop::LoopHandle<'static, ()>,
+-        main_receiver: PriorityQueueCalloopReceiver<RunnableVariant>,
++        mut main_receiver: PriorityQueueCalloopReceiver<RunnableVariant>,
+         power_receiver: calloop::channel::Channel<SystemPowerEvent>,
+     ) -> anyhow::Result<()> {
++        let attached = common.borrow().attached;
++        if attached {
++            main_receiver.set_budget(std::time::Duration::from_millis(1));
++        }
+         loop_handle
+             .insert_source(main_receiver, {
+                 let loop_handle = loop_handle.clone();
+@@ -187,7 +199,7 @@ impl LinuxCommon {
+                 move |event, _, _| {
+                     if let calloop::channel::Event::Msg(runnable) = event {
+                         let common = common.clone();
+-                        loop_handle.insert_idle(move |_| {
++                        let run = move || {
+                             let location = runnable.metadata().location;
+                             let spawned = runnable.metadata().spawned;
+                             gpui::profiler::update_running_task(spawned, location);
+@@ -198,7 +210,12 @@ impl LinuxCommon {
+                             if let Some(after_runnable) = after_runnable {
+                                 after_runnable();
+                             }
+-                        });
++                        };
++                        if attached {
++                            run();
++                        } else {
++                            loop_handle.insert_idle(move |_| run());
++                        }
+                     }
+                 }
+             })
+@@ -286,6 +303,10 @@ pub(crate) struct LinuxPlatform {
+     common: Rc<RefCell<LinuxCommon>>,
+     /// The event loop, until `run` takes it.
+     event_loop: RefCell<Option<EventLoop<'static, ()>>>,
++    #[cfg(target_os = "linux")]
++    glib: Option<Rc<Glib>>,
++    #[cfg(target_os = "linux")]
++    glib_source: RefCell<Option<GlibSource>>,
+     loop_handle: LoopHandle<'static, ()>,
+     connection: RefCell<DisplayConnection>,
+     allowed_modes: WindowingModes,
+@@ -322,15 +343,27 @@ impl LinuxPlatform {
+             #[cfg(feature = "wayland")]
+             wayland_socket: crate::linux::take_wayland_socket_from_environment(),
+         };
+-        let event_loop = EventLoop::try_new().expect("failed to create Linux event loop");
+-        let (common, main_receiver, power_receiver) = LinuxCommon::new(event_loop.get_signal());
++        Self::new_inner(allowed_modes, false, startup).expect("failed to create Linux platform")
++    }
++
++    fn new_inner(
++        allowed_modes: WindowingModes,
++        attached: bool,
++        startup: StartupEnvironment,
++    ) -> anyhow::Result<Self> {
++        let event_loop = EventLoop::try_new().context("failed to create Linux event loop")?;
++        let (mut common, main_receiver, power_receiver) = LinuxCommon::new(event_loop.get_signal());
++        common.attached = attached;
+         let common = Rc::new(RefCell::new(common));
+         let loop_handle = event_loop.handle();
+-        LinuxCommon::register_sources(&common, &loop_handle, main_receiver, power_receiver)
+-            .expect("failed to register Linux event sources");
+-        Self {
++        LinuxCommon::register_sources(&common, &loop_handle, main_receiver, power_receiver)?;
++        Ok(Self {
+             common,
+             event_loop: RefCell::new(Some(event_loop)),
++            #[cfg(target_os = "linux")]
++            glib: None,
++            #[cfg(target_os = "linux")]
++            glib_source: RefCell::new(None),
+             loop_handle,
+             connection: RefCell::new(DisplayConnection::Headless(HeadlessConnection::new())),
+             allowed_modes,
+@@ -338,7 +371,40 @@ impl LinuxPlatform {
+             startup_environment: RefCell::new(Some(startup)),
+             pending_mode: RefCell::new(None),
+             transition_waiter: RefCell::new(None),
++        })
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(crate) fn new_attached(host: AttachedHost) -> anyhow::Result<Self> {
++        let glib = Glib::load()?;
++        let mut platform =
++            Self::new_inner(WindowingModes::all(), true, StartupEnvironment::default())?;
++        let _environment = GraphicalEnvironment::detect();
++        match host {
++            #[cfg(feature = "wayland")]
++            AttachedHost::Wayland(host) => {
++                platform.replace_connection(DisplayConnection::Wayland(
++                    crate::linux::WaylandConnection::attach_foreign(
++                        platform.loop_handle.clone(),
++                        platform.common.clone(),
++                        &_environment,
++                        host,
++                    )?,
++                ));
++            }
++            AttachedHost::X11 => {
++                #[cfg(feature = "x11")]
++                platform.replace_connection(platform.connect(
++                    Backend::X11,
++                    &_environment,
++                    StartupEnvironment::default(),
++                )?);
++                #[cfg(not(feature = "x11"))]
++                return Err(anyhow!("GPUI was built without the X11 backend"));
++            }
+         }
++        platform.glib = Some(glib);
++        Ok(platform)
+     }
+ 
+     /// Connects in the initial mode, before the app finishes launching.
+@@ -500,6 +566,11 @@ impl LinuxPlatform {
+ 
+     /// Validates a requested switch, then leaves it for the event loop to apply.
+     fn request_mode(&self, mode: WindowingRequest) -> Task<anyhow::Result<()>> {
++        if self.common.borrow().attached {
++            return Task::ready(Err(anyhow!(
++                "the host owns the attached display connection"
++            )));
++        }
+         if self.pending_mode.borrow().is_some() {
+             return Task::ready(Err(anyhow!(
+                 "a display mode transition is already in progress"
+@@ -551,9 +622,13 @@ impl LinuxPlatform {
+ 
+ impl Drop for LinuxPlatform {
+     fn drop(&mut self) {
++        #[cfg(target_os = "linux")]
++        drop(self.glib_source.get_mut().take());
+         self.replace_connection(DisplayConnection::Headless(HeadlessConnection::new()));
+         #[cfg(feature = "x11")]
+-        crate::linux::wait_for_clipboard_handovers();
++        if !self.common.borrow().attached {
++            crate::linux::wait_for_clipboard_handovers();
++        }
+     }
+ }
+ 
+@@ -652,6 +727,25 @@ impl Platform for LinuxPlatform {
+     }
+ 
+     fn run(&self, on_finish_launching: Box<dyn FnOnce()>) {
++        #[cfg(target_os = "linux")]
++        if let Some(glib) = &self.glib {
++            on_finish_launching();
++            let event_loop = self
++                .event_loop
++                .borrow_mut()
++                .take()
++                .expect("App is already running");
++            let flush: Option<Box<dyn Fn()>> = match &*self.connection.borrow() {
++                #[cfg(feature = "wayland")]
++                DisplayConnection::Wayland(connection) => Some(connection.attached_flush()),
++                _ => None,
++            };
++            *self.glib_source.borrow_mut() = Some(
++                glib.install(event_loop, flush)
++                    .expect("failed to attach the GPUI event loop"),
++            );
++            return;
++        }
+         self.connect_initially();
+         on_finish_launching();
+ 
+@@ -673,6 +767,13 @@ impl Platform for LinuxPlatform {
+     }
+ 
+     fn quit(&self) {
++        if self.common.borrow().attached {
++            let quit = self.with_common(|common| common.callbacks.quit.take());
++            if let Some(mut quit) = quit {
++                quit();
++            }
++            return;
++        }
+         self.with_common(|common| common.signal.stop());
+     }
+ 
+diff --git a/crates/gpui_platform_linux/src/linux/ui_timer.rs b/crates/gpui_platform_linux/src/linux/ui_timer.rs
+new file mode 100644
+index 0000000..c813230
+--- /dev/null
++++ b/crates/gpui_platform_linux/src/linux/ui_timer.rs
+@@ -0,0 +1,113 @@
++use std::time::{Duration, Instant};
++
++use calloop::{
++    LoopHandle, RegistrationToken,
++    timer::{TimeoutAction, Timer},
++};
++
++pub(crate) fn insert(
++    handle: &LoopHandle<'static, ()>,
++    attached: bool,
++    delay: Duration,
++    mut callback: impl FnMut(Instant) -> TimeoutAction + 'static,
++) -> anyhow::Result<RegistrationToken> {
++    #[cfg(target_os = "linux")]
++    if attached {
++        return timerfd::insert(handle, delay, callback);
++    }
++    let _ = attached;
++    handle
++        .insert_source(Timer::from_duration(delay), move |instant, _, _| {
++            callback(instant)
++        })
++        .map_err(|error| anyhow::anyhow!("{error}"))
++}
++
++// Calloop's own timer wheel bounds its poll timeout. In an attached loop GLib
++// polls the epoll fd instead, so the deadline must make that fd readable.
++#[cfg(target_os = "linux")]
++mod timerfd {
++    use std::{
++        io,
++        os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
++        ptr,
++        time::{Duration, Instant},
++    };
++
++    use calloop::{
++        Interest, LoopHandle, Mode, PostAction, RegistrationToken, generic::Generic,
++        timer::TimeoutAction,
++    };
++
++    pub(super) fn insert(
++        handle: &LoopHandle<'static, ()>,
++        delay: Duration,
++        mut callback: impl FnMut(Instant) -> TimeoutAction + 'static,
++    ) -> anyhow::Result<RegistrationToken> {
++        let fd = unsafe {
++            libc::timerfd_create(
++                libc::CLOCK_MONOTONIC,
++                libc::TFD_NONBLOCK | libc::TFD_CLOEXEC,
++            )
++        };
++        if fd < 0 {
++            return Err(io::Error::last_os_error().into());
++        }
++        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
++        let mut deadline = Instant::now() + delay;
++        arm(fd.as_raw_fd(), delay)?;
++        handle
++            .insert_source(
++                Generic::new(fd, Interest::READ, Mode::Level),
++                move |_, fd, _| {
++                    let mut expirations = 0_u64;
++                    let read = unsafe {
++                        libc::read(
++                            fd.as_raw_fd(),
++                            ptr::from_mut(&mut expirations).cast(),
++                            size_of::<u64>(),
++                        )
++                    };
++                    if read < 0 {
++                        let error = io::Error::last_os_error();
++                        return match error.kind() {
++                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => {
++                                Ok(PostAction::Continue)
++                            }
++                            _ => Err(error),
++                        };
++                    }
++                    let now = Instant::now();
++                    deadline = match callback(deadline) {
++                        TimeoutAction::Drop => return Ok(PostAction::Remove),
++                        TimeoutAction::ToInstant(next) => next,
++                        TimeoutAction::ToDuration(delay) => now + delay,
++                    };
++                    arm(
++                        fd.as_raw_fd(),
++                        deadline.saturating_duration_since(Instant::now()),
++                    )?;
++                    Ok(PostAction::Continue)
++                },
++            )
++            .map_err(|error| anyhow::anyhow!("{error}"))
++    }
++
++    fn arm(fd: RawFd, delay: Duration) -> io::Result<()> {
++        let delay = delay.max(Duration::from_nanos(1));
++        let spec = libc::itimerspec {
++            it_interval: libc::timespec {
++                tv_sec: 0,
++                tv_nsec: 0,
++            },
++            it_value: libc::timespec {
++                tv_sec: delay.as_secs().try_into().unwrap_or(libc::time_t::MAX),
++                tv_nsec: delay.subsec_nanos().into(),
++            },
++        };
++        if unsafe { libc::timerfd_settime(fd, 0, &spec, ptr::null_mut()) } < 0 {
++            return Err(io::Error::last_os_error());
++        }
++        Ok(())
++    }
++}
+diff --git a/crates/gpui_platform_linux/src/linux/wayland.rs b/crates/gpui_platform_linux/src/linux/wayland.rs
+index 8c0c183..5f8ae8f 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland.rs
+@@ -2,6 +2,8 @@ mod client;
+ mod clipboard;
+ mod cursor;
+ mod display;
++#[cfg(target_os = "linux")]
++mod foreign_reader;
+ mod popup;
+ mod serial;
+ pub(crate) mod window;
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index 5398470..4ff241d 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -14,11 +14,7 @@ use std::{
+ 
+ use anyhow::Context as _;
+ use ashpd::WindowIdentifier;
+-use calloop::{
+-    LoopHandle, RegistrationToken,
+-    ping::Ping,
+-    timer::{TimeoutAction, Timer},
+-};
++use calloop::{LoopHandle, RegistrationToken, ping::Ping, timer::TimeoutAction};
+ use filedescriptor::Pipe;
+ use gpui_util::{ResultExt as _, collections::FxHashMap};
+ use http_client::Url;
+@@ -361,6 +357,8 @@ pub(crate) struct Output {
+ }
+ 
+ pub(crate) struct WaylandClientState {
++    #[cfg(target_os = "linux")]
++    foreign_reader: Option<super::foreign_reader::ForeignReader>,
+     serial_tracker: SerialTracker,
+     globals: Globals,
+     pub(super) gpu_context: GpuContext,
+@@ -646,9 +644,11 @@ impl WaylandClientStatePtr {
+         let state = client.borrow();
+         let surface_id = surface_id.clone();
+         let this = self.clone();
+-        if let Err(err) = state.loop_handle.insert_source(
+-            Timer::from_duration(FRAME_RETRY_INTERVAL),
+-            move |deadline, _, _| {
++        if let Err(err) = crate::linux::ui_timer::insert(
++            &state.loop_handle,
++            state.common.borrow().attached,
++            FRAME_RETRY_INTERVAL,
++            move |deadline| {
+                 let Some(client) = this.0.upgrade() else {
+                     return TimeoutAction::Drop;
+                 };
+@@ -891,6 +891,8 @@ pub(crate) struct WaylandConnection(Rc<RefCell<WaylandClientState>>);
+ 
+ impl Drop for WaylandConnection {
+     fn drop(&mut self) {
++        #[cfg(target_os = "linux")]
++        drop(self.0.borrow_mut().foreign_reader.take());
+         let (loop_handle, registrations) = {
+             let mut state = self.0.borrow_mut();
+             (
+@@ -1001,6 +1003,36 @@ impl WaylandConnection {
+         };
+         let conn =
+             Connection::from_socket(stream).context("failed to connect to Wayland compositor")?;
++        Self::from_connection(handle, common, environment, conn, activation_token)
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(crate) fn attach_foreign(
++        handle: LoopHandle<'static, ()>,
++        common: Rc<RefCell<LinuxCommon>>,
++        environment: &GraphicalEnvironment,
++        host: crate::linux::WaylandHost,
++    ) -> anyhow::Result<Self> {
++        // WaylandHost's constructor guarantees the pointer and its lifetime.
++        let backend = unsafe {
++            wayland_backend::client::Backend::from_foreign_display(host.display.as_ptr().cast())
++        };
++        Self::from_connection(
++            handle,
++            common,
++            environment,
++            Connection::from_backend(backend),
++            None,
++        )
++    }
++
++    fn from_connection(
++        handle: LoopHandle<'static, ()>,
++        common: Rc<RefCell<LinuxCommon>>,
++        environment: &GraphicalEnvironment,
++        conn: Connection,
++        activation_token: Option<String>,
++    ) -> anyhow::Result<Self> {
+         let (globals, mut event_queue) = registry_queue_init::<WaylandClientStatePtr>(&conn)
+             .context("failed to initialize Wayland registry")?;
+         let qh = event_queue.handle();
+@@ -1069,6 +1101,8 @@ impl WaylandConnection {
+         let cursor = Cursor::new(&conn, &globals, 24);
+ 
+         let state = Rc::new(RefCell::new(WaylandClientState {
++            #[cfg(target_os = "linux")]
++            foreign_reader: None,
+             serial_tracker: SerialTracker::new(),
+             globals,
+             gpu_context,
+@@ -1238,6 +1272,33 @@ impl WaylandConnection {
+             .context("failed to receive initial Wayland state")
+             .log_err();
+ 
++        #[cfg(target_os = "linux")]
++        if client.0.borrow().common.borrow().attached {
++            let (pending, source) = calloop::ping::make_ping()?;
++            let connection = conn.clone();
++            client.register_source(
++                handle.insert_source(source, move |_, _, _| {
++                    if let Err(error) = crate::fast::wayland_connection::dispatch_pending(
++                        &connection,
++                        &mut event_queue,
++                        &mut pointer,
++                    ) {
++                        log::error!("attached Wayland queue: {error}");
++                        return;
++                    }
++                    if let Some(client) = pointer.try_get_client()
++                        && let Some(reader) = &client.borrow().foreign_reader
++                    {
++                        reader.queue_drained();
++                    }
++                }),
++                "failed to register attached Wayland queue",
++            )?;
++            client.0.borrow_mut().foreign_reader =
++                Some(super::foreign_reader::ForeignReader::start(conn, pending)?);
++            return Ok(client);
++        }
++
+         client.register_source(
+             crate::fast::wayland_connection::insert_source(&handle, conn, event_queue, pointer),
+             "failed to register Wayland connection source",
+@@ -1246,6 +1307,20 @@ impl WaylandConnection {
+         Ok(client)
+     }
+ 
++    #[cfg(target_os = "linux")]
++    pub(crate) fn attached_flush(&self) -> Box<dyn Fn()> {
++        let client = Rc::downgrade(&self.0);
++        let flush = move || {
++            if let Some(client) = client.upgrade()
++                && let Some(reader) = &client.borrow().foreign_reader
++            {
++                reader.flush();
++            }
++        };
++        flush();
++        Box::new(flush)
++    }
++
+     fn register_source<E: std::fmt::Display>(
+         &self,
+         result: Result<RegistrationToken, E>,
+@@ -2209,16 +2284,18 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                         let rate = state.repeat.characters_per_second;
+                         let repeat_interval = Duration::from_secs(1) / rate.max(1);
+                         let id = state.repeat.current_id;
+-                        state
+-                            .loop_handle
+-                            .insert_source(Timer::from_duration(state.repeat.delay), {
++                        crate::linux::ui_timer::insert(
++                            &state.loop_handle,
++                            state.common.borrow().attached,
++                            state.repeat.delay,
++                            {
+                                 let input = PlatformInput::KeyDown(KeyDownEvent {
+                                     keystroke,
+                                     is_held: true,
+                                     prefer_character_input: false,
+                                 });
+                                 let this = this.clone();
+-                                move |event_timestamp, _metadata, _| {
++                                move |event_timestamp| {
+                                     let Some(client) = this.0.upgrade() else {
+                                         return TimeoutAction::Drop;
+                                     };
+@@ -2240,8 +2317,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                                     // If the new scheduled time is in the past the event will repeat as soon as possible
+                                     TimeoutAction::ToInstant(event_timestamp + repeat_interval)
+                                 }
+-                            })
+-                            .unwrap();
++                            },
++                        )
++                        .unwrap();
+ 
+                         drop(state);
+                         focused_window.handle_input(input);
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/foreign_reader.rs b/crates/gpui_platform_linux/src/linux/wayland/foreign_reader.rs
+new file mode 100644
+index 0000000..aa23527
+--- /dev/null
++++ b/crates/gpui_platform_linux/src/linux/wayland/foreign_reader.rs
+@@ -0,0 +1,126 @@
++//! Read a shared libwayland display without preparing reads on the UI thread.
++
++use std::{
++    io::{self, Read as _, Write as _},
++    os::{fd::AsRawFd as _, unix::net::UnixStream},
++    thread::{self, JoinHandle},
++};
++
++use calloop::ping::Ping;
++use wayland_backend::client::WaylandError;
++use wayland_client::Connection;
++
++pub(super) struct ForeignReader {
++    wake: UnixStream,
++    thread: Option<JoinHandle<()>>,
++    connection: Connection,
++}
++
++impl ForeignReader {
++    pub(super) fn start(connection: Connection, pending: Ping) -> io::Result<Self> {
++        let (wake, receive) = UnixStream::pair()?;
++        wake.set_nonblocking(true)?;
++        receive.set_nonblocking(true)?;
++        let reader_connection = connection.clone();
++        let thread = thread::Builder::new()
++            .name("GPUI Wayland reader".into())
++            .spawn(move || {
++                if let Err(error) = run(&reader_connection, &receive, &pending) {
++                    log::error!("attached Wayland reader: {error}");
++                    pending.ping();
++                }
++            })?;
++        Ok(Self {
++            wake,
++            thread: Some(thread),
++            connection,
++        })
++    }
++
++    pub(super) fn queue_drained(&self) {
++        self.wake();
++    }
++
++    pub(super) fn flush(&self) {
++        if let Err(WaylandError::Io(error)) = self.connection.flush()
++            && error.kind() == io::ErrorKind::WouldBlock
++        {
++            self.wake();
++        }
++    }
++
++    fn wake(&self) {
++        // A full socket already has a wake pending.
++        let _ = (&self.wake).write(&[1]);
++    }
++}
++
++impl Drop for ForeignReader {
++    fn drop(&mut self) {
++        let _ = self.wake.shutdown(std::net::Shutdown::Both);
++        if let Some(thread) = self.thread.take() {
++            let _ = thread.join();
++        }
++    }
++}
++
++fn run(connection: &Connection, wake: &UnixStream, pending: &Ping) -> anyhow::Result<()> {
++    let mut read_signal = [0; 256];
++    loop {
++        let want_write = match connection.flush() {
++            Ok(()) => false,
++            Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => true,
++            Err(error) => return Err(error.into()),
++        };
++        // The host and Vulkan can also prepare reads. Holding this guard across
++        // a UI callback could make two readers on that thread wait on each other.
++        let guard = connection.prepare_read();
++        if guard.is_none() {
++            if let Some(error) = connection.backend().last_error() {
++                return Err(error.into());
++            }
++            // Our libwayland queue is already populated. Wait for the UI to
++            // dispatch it before preparing again, even if the display stays busy.
++            pending.ping();
++        }
++        let mut fds = [
++            libc::pollfd {
++                fd: wake.as_raw_fd(),
++                events: libc::POLLIN,
++                revents: 0,
++            },
++            libc::pollfd {
++                fd: guard
++                    .as_ref()
++                    .map_or(-1, |guard| guard.connection_fd().as_raw_fd()),
++                events: libc::POLLIN | if want_write { libc::POLLOUT } else { 0 },
++                revents: 0,
++            },
++        ];
++        let result = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
++        if result < 0 {
++            let error = io::Error::last_os_error();
++            if error.kind() == io::ErrorKind::Interrupted {
++                continue;
++            }
++            return Err(error.into());
++        }
++        if fds[0].revents != 0 {
++            match (&*wake).read(&mut read_signal) {
++                Ok(0) => return Ok(()),
++                Ok(_) => {}
++                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
++                Err(error) => return Err(error.into()),
++            }
++        }
++        if let Some(guard) = guard
++            && fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
++        {
++            match guard.read() {
++                Ok(_) => pending.ping(),
++                Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
++                Err(error) => return Err(error.into()),
++            }
++        }
++    }
++}
+diff --git a/crates/gpui_platform_linux/src/linux/x11/client.rs b/crates/gpui_platform_linux/src/linux/x11/client.rs
+index 540109a..e23c763 100644
+--- a/crates/gpui_platform_linux/src/linux/x11/client.rs
++++ b/crates/gpui_platform_linux/src/linux/x11/client.rs
+@@ -2087,10 +2087,13 @@ impl X11ClientState {
+         x_window: xproto::Window,
+         refresh_rate: Duration,
+     ) -> RegistrationToken {
+-        self.loop_handle
+-            .insert_source(calloop::timer::Timer::immediate(), {
++        crate::linux::ui_timer::insert(
++            &self.loop_handle,
++            self.common.borrow().attached,
++            Duration::ZERO,
++            {
+                 let this = self.this.clone();
+-                move |mut instant, (), _| {
++                move |mut instant| {
+                     let Some(client) = this.get_client() else {
+                         return calloop::timer::TimeoutAction::Drop;
+                     };
+@@ -2118,8 +2121,9 @@ impl X11ClientState {
+                     }
+                     calloop::timer::TimeoutAction::ToInstant(instant)
+                 }
+-            })
+-            .expect("Failed to initialize window refresh timer")
++            },
++        )
++        .expect("Failed to initialize window refresh timer")
+     }
+ 
+     fn get_cursor_icon(&mut self, style: CursorStyle) -> Option<xproto::Cursor> {

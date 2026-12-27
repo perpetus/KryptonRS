@@ -66,3 +66,7 @@
 0064-windows-Count-only-the-frames-that-are-presented.patch
 0065-windows-Activate-the-host-s-window-when-its-child-is.patch
 0066-windows-Keep-a-resized-window-s-old-frames-in-place.patch
+0067-gpui-Offer-native-child-parents-on-macOS-and-Linux.patch
+0068-linux-Run-the-platform-on-a-host-owned-GLib-context.patch
+0069-wayland-Host-GPUI-window-families-on-a-foreign-tople.patch
+0070-x11-Parent-GPUI-child-windows-to-a-host-XID.patch
