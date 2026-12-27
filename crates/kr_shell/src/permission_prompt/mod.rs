@@ -4,12 +4,13 @@
 //! [`place_anchored_popup`]. Ownership lasts until `hide_anchored_popup()`
 //! returns.
 
+mod measure;
 mod view;
 
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, Entity, Pixels, Subscription,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, Entity, Subscription,
     WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
     point,
     popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
@@ -19,7 +20,6 @@ use kr_core::{
     core::geometry::Rect,
     layout::popup_layout::{PopupExtent, place_anchored_popup, popup_viewport},
 };
-use kr_ui::{ActiveTheme as _, tokens::settings::BROWSER_TOOLS};
 
 use crate::chrome::hidden_popups;
 use crate::{Browser, DirtySignal, ShellHost, ShellSession};
@@ -121,25 +121,24 @@ impl PermissionPromptHost {
         };
         let (presented, prompt_info, client, rtl) = {
             let guard = session_entity.read(cx);
+            let client = guard.window_state().client;
             let perms = guard.store().permissions();
             let info = perms.prompt().map(|prompt| {
                 (
                     prompt.id,
                     perms.prompt_revision,
                     prompt.anchor,
-                    prompt.requests.len(),
-                    !prompt.embedding_origin.is_empty() && prompt.embedding_origin != prompt.origin,
-                    !prompt.message.is_empty(),
+                    measure::card_extent(prompt, popup_extent(client), cx),
                 )
             });
             (
                 guard.presented(),
                 info,
-                guard.window_state().client,
+                client,
                 guard.store().window().right_to_left,
             )
         };
-        let Some((id, revision, anchor, request_count, has_embedding, has_message)) =
+        let Some((id, revision, anchor, desired)) =
             prompt_info.filter(|_| presented && !client.is_empty())
         else {
             self.hide(cx);
@@ -157,13 +156,6 @@ impl PermissionPromptHost {
         self.active_request = id;
         self.active_revision = revision;
 
-        let desired = estimate_prompt_size(
-            client,
-            request_count,
-            has_embedding,
-            has_message,
-            cx.theme().sizes.menu.border_width,
-        );
         let frame = place_anchored_popup(client, anchor, desired, rtl, false);
         if frame.is_empty() {
             self.hide(cx);
@@ -347,25 +339,11 @@ fn remove_late_popup(
     });
 }
 
-fn estimate_prompt_size(
-    client: Rect,
-    request_count: usize,
-    has_embedding: bool,
-    has_message: bool,
-    border: Pixels,
-) -> PopupExtent {
+/// The room a popup has inside `client`.
+fn popup_extent(client: Rect) -> PopupExtent {
     let available = popup_viewport(client);
-    let width = f32::from(BROWSER_TOOLS.prompt_width).min(available.width);
-    let pad = 2.0 * (f32::from(BROWSER_TOOLS.prompt_padding) + f32::from(border));
-    let mut height = pad + 56.0 + 3.0 * 44.0 + request_count.max(1) as f32 * 32.0;
-    if has_embedding {
-        height += 40.0;
-    }
-    if has_message {
-        height += 36.0;
-    }
     PopupExtent {
-        width,
-        height: height.min(available.height),
+        width: available.width,
+        height: available.height,
     }
 }

@@ -42,6 +42,7 @@ type ChipAction = Box<dyn Fn(&mut PreviewShell, &mut Window, &mut Context<Previe
 use crate::{
     fake_browser::{FakeBrowser, WorkspacePreset},
     options::PreviewOptions,
+    sample_views::SampleView,
 };
 
 /// Preview implementation of [`ShellHost`], forwarding popup anchor requests to
@@ -83,6 +84,7 @@ pub(crate) struct PreviewShell {
     sidebar_reveal: Entity<ChromeRoot>,
     toolbar_reveal: Entity<ChromeRoot>,
     library: Entity<ChromeRoot>,
+    onboarding: Entity<ChromeRoot>,
     caption_hover_serial: Cell<u64>,
     caption_reveal_task: RefCell<Option<Task<()>>>,
     _subscriptions: Vec<Subscription>,
@@ -99,7 +101,8 @@ impl PreviewShell {
         let browser_trait: Rc<dyn Browser> = browser.clone();
         let session = create_session(browser_trait, host, cx);
 
-        let initial_state = window_state_from_gpui(window);
+        let quick = matches!(options.open, Some(SampleView::QuickWindow));
+        let initial_state = window_state_from_gpui(window, quick);
         let native_titlebar = NativeTitleBarMetrics {
             enabled: true,
             source: if cfg!(target_os = "windows") {
@@ -141,6 +144,10 @@ impl PreviewShell {
         let sidebar_reveal = mount_chrome(&session, ChromeSurface::SidebarReveal, window, cx);
         let toolbar_reveal = mount_chrome(&session, ChromeSurface::ToolbarReveal, window, cx);
         let library = mount_chrome(&session, ChromeSurface::Library, window, cx);
+        let onboarding = mount_chrome(&session, ChromeSurface::Onboarding, window, cx);
+        if let Some(view) = options.open {
+            view.open_when_laid_out(session.downgrade(), window);
+        }
         session.update(cx, |s, cx| {
             s.observe_reveal(&sidebar_reveal, cx);
             s.observe_reveal(&toolbar_reveal, cx);
@@ -153,7 +160,7 @@ impl PreviewShell {
 
         let session_bounds = session.clone();
         subscriptions.push(cx.observe_window_bounds(window, move |_, window, cx| {
-            let next = window_state_from_gpui(window);
+            let next = window_state_from_gpui(window, quick);
             session_bounds.update(cx, |s, cx| {
                 let _ = s.set_window_state(next, cx);
             });
@@ -183,6 +190,7 @@ impl PreviewShell {
             sidebar_reveal,
             toolbar_reveal,
             library,
+            onboarding,
             caption_hover_serial: Cell::new(0),
             caption_reveal_task: RefCell::new(None),
             _subscriptions: subscriptions,
@@ -1005,15 +1013,25 @@ impl Render for PreviewShell {
                 el.child(place(library_region, self.library.clone()).occlude())
             })
             .children(caption_strip)
+            .when(self.session.read(cx).onboarding().open, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .child(self.onboarding.clone()),
+                )
+            })
     }
 }
 
-fn window_state_from_gpui(window: &Window) -> WindowState {
+fn window_state_from_gpui(window: &Window, quick: bool) -> WindowState {
     let vp = window.viewport_size();
     let mut flags: Flags<WindowFlag> = Flags::EMPTY;
     flags.set(WindowFlag::Active, window.is_window_active());
     flags.set(WindowFlag::Maximized, window.is_maximized());
     flags.set(WindowFlag::Fullscreen, window.is_fullscreen());
+    flags.set(WindowFlag::Quick, quick);
     WindowState {
         flags,
         scale_factor: window.scale_factor(),

@@ -8,6 +8,7 @@ mod fake_library;
 mod fake_settings;
 mod options;
 mod preview_shell;
+mod sample_views;
 
 use std::{path::PathBuf, sync::Arc};
 

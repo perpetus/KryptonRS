@@ -1,13 +1,16 @@
 //! What the preview starts with, from its command line.
 //!
 //! `--look windows|macos|gnome|plasma`, `--dark`, `--light`,
-//! `--layout <names>` with commas between [`layout_flag`]'s names, and
-//! `--settings [page]`, where a page is one of [`settings_page`]'s names.
+//! `--layout <names>` with commas between [`layout_flag`]'s names,
+//! `--settings [page]`, where a page is one of [`settings_page`]'s names, and
+//! `--open <view>`, where a view is one of [`SampleView::named`]'s names.
 
 use kr_core::{
     core::flags::Flags,
     model::{layout::LayoutFlag, look::InterfaceLook, settings::SettingsSection},
 };
+
+use crate::sample_views::SampleView;
 
 /// The state the preview opens in.
 #[derive(Clone, Copy, Debug, Default)]
@@ -17,6 +20,7 @@ pub(crate) struct PreviewOptions {
     /// Added to the layout that the sample window starts in.
     pub layout: Flags<LayoutFlag>,
     pub settings: Option<SettingsSection>,
+    pub open: Option<SampleView>,
 }
 
 impl PreviewOptions {
@@ -52,6 +56,13 @@ impl PreviewOptions {
                             .and_then(settings_page)
                             .unwrap_or(SettingsSection::Appearance),
                     );
+                }
+                "--open" => {
+                    let name = args.next().unwrap_or_default();
+                    options.open = SampleView::named(&name);
+                    if options.open.is_none() {
+                        log::warn!("preview: no view named {name}");
+                    }
                 }
                 other => log::warn!("preview: unknown option {other}"),
             }

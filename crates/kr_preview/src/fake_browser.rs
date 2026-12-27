@@ -29,6 +29,7 @@ use kr_core::{
     model::{
         appearance::AppearancePrefs,
         browser_settings::BrowserSetting,
+        browser_tools::PermissionDecision,
         containers::{Container, ContainerCatalog, ContainerIcon},
         downloads::DownloadCommand,
         folder::{Folder, FolderCommand, FolderCommandKind, LiveFolderProvider},
@@ -1371,6 +1372,58 @@ impl Browser for FakeBrowser {
 
     fn can_edit_privacy_features(&self) -> bool {
         true
+    }
+
+    fn can_edit_workspace_theme(&self) -> bool {
+        true
+    }
+
+    fn edit_workspace_theme(
+        &self,
+        space: Option<SpaceId>,
+        theme: &WorkspaceTheme,
+        _commit: bool,
+        cx: &mut App,
+    ) {
+        let theme = theme.clone();
+        self.update_session_fallible(cx, |s, cx| s.set_workspace_theme(space, theme, cx));
+    }
+
+    fn can_edit_boost(&self) -> bool {
+        true
+    }
+
+    fn can_set_tab_icon(&self) -> bool {
+        true
+    }
+
+    fn can_onboard(&self) -> bool {
+        true
+    }
+
+    fn can_answer_glance_prompt(&self) -> bool {
+        true
+    }
+
+    fn can_dismiss_quick_window_notice(&self) -> bool {
+        true
+    }
+
+    fn can_promote_quick_window(&self) -> bool {
+        true
+    }
+
+    fn can_respond_to_permission_prompt(&self) -> bool {
+        true
+    }
+
+    fn respond_to_permission_prompt(
+        &self,
+        request: u64,
+        _decision: PermissionDecision,
+        cx: &mut App,
+    ) {
+        self.update_session(cx, |s, cx| s.dismiss_permission_prompt(request, cx));
     }
 
     fn set_layout_prefs(&self, prefs: LayoutPrefs, cx: &mut App) {
