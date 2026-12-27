@@ -99,6 +99,23 @@ owners and are not covered by KryptonRS's GPL-3.0 grant.
   [assets/icons/browsers/NOTICE.md](assets/icons/browsers/NOTICE.md).
   - Source: <https://github.com/alrra/browser-logos>
 
+## Interface looks (`crates/kr_ui/src/tokens/looks/`)
+
+The macOS look's component sizes, glass tints, light edges and control fills are
+ported from **Liqui Design**, Copyright (c) 2026 Fan Li, under the MIT license.
+Its text is in [licenses/Liqui-Design-MIT.txt](licenses/Liqui-Design-MIT.txt).
+None of its images, wallpapers or logos are included.
+
+- Source: <https://github.com/leefanv/liqui-design>
+
+The GNOME look's measurements and colours come from the Adwaita Design Kit by the
+**GNOME Project**, under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). They were
+changed to fit Krypton's controls. No GNOME icons, artwork or fonts are included.
+
+The looks are drawn by Krypton. macOS is a trademark of Apple Inc.; GNOME, KDE
+and Plasma belong to their owners. None of them endorses Krypton.
+
 ## gpui-fast (`third_party/gpui`)
 
 Longbridge's gpui-fast is a fork of GPUI. KryptonRS includes it as a pinned git
