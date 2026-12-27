@@ -456,7 +456,7 @@ impl ThemeEditor {
             tokens::BUTTON_SIZE
         };
         let disabled_fill = disabled_button_fill(theme.appearance);
-        let radius = theme.resolve_radius(tokens::BUTTON_RADIUS);
+        let radius = theme.corner(|corners| corners.button, tokens::BUTTON_RADIUS);
         // A disabled button isn't a tab stop.
         let focus = self.stops.handle(id, cx).tab_stop(enabled);
         let ring = keyboard_focused(&focus, window);
@@ -862,93 +862,93 @@ impl Render for ThemeEditor {
             .filter(|_| display.point_count > 0)
             .map_or(Point { x: 0.5, y: 0.5 }, |handle| handle.position);
         let board_display = display.clone();
-        let board =
-            div()
-                .id("workspace-theme-board")
-                .role(gpui::Role::Slider)
-                .aria_label(t!("theme-canvas"))
-                .track_focus(&self.board_focus)
-                .relative()
-                .flex_none()
-                .w(side)
-                .h(side)
-                .overflow_hidden()
-                .rounded(theme.resolve_radius(
-                    (tokens::RADIUS - tokens::BOARD_RADIUS_INSET).max(Pixels::ZERO),
-                ))
-                .bg(colors.board)
-                .child(
-                    svg()
-                        .path(DOTS)
-                        .text_color(colors.dots)
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size(DOTS_EXTENT),
-                )
-                .child(
-                    canvas(
-                        move |bounds, _, _| measure_board.set(bounds),
-                        |_, (), _, _| {},
-                    )
+        let board = div()
+            .id("workspace-theme-board")
+            .role(gpui::Role::Slider)
+            .aria_label(t!("theme-canvas"))
+            .track_focus(&self.board_focus)
+            .relative()
+            .flex_none()
+            .w(side)
+            .h(side)
+            .overflow_hidden()
+            .rounded(theme.corner(
+                |corners| corners.card,
+                (tokens::RADIUS - tokens::BOARD_RADIUS_INSET).max(Pixels::ZERO),
+            ))
+            .bg(colors.board)
+            .child(
+                svg()
+                    .path(DOTS)
+                    .text_color(colors.dots)
                     .absolute()
-                    .inset_0(),
+                    .top_0()
+                    .left_0()
+                    .size(DOTS_EXTENT),
+            )
+            .child(
+                canvas(
+                    move |bounds, _, _| measure_board.set(bounds),
+                    |_, (), _, _| {},
                 )
-                .children(handles)
-                .when(display.point_count == 0, |board| {
-                    board.child(
+                .absolute()
+                .inset_0(),
+            )
+            .children(handles)
+            .when(display.point_count == 0, |board| {
+                board.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_center()
+                        .font_family(theme.typography.family.clone())
+                        .text_size(theme.scale_font(tokens::HINT_SIZE))
+                        .text_color(colors.foreground)
+                        .child(t!("theme-canvas-hint")),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.press_board(&board_display, event, window, cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                this.board_key(primary, event, cx);
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .top(tokens::SCHEME_TOP)
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
                         div()
-                            .absolute()
-                            .inset_0()
                             .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_center()
-                            .font_family(theme.typography.family.clone())
-                            .text_size(theme.scale_font(tokens::HINT_SIZE))
-                            .text_color(colors.foreground)
-                            .child(t!("theme-canvas-hint")),
-                    )
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        this.press_board(&board_display, event, window, cx);
-                    }),
-                )
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                    this.board_key(primary, event, cx);
-                }))
-                .child(
-                    div()
-                        .absolute()
-                        .top(tokens::SCHEME_TOP)
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .flex()
-                                .when(rtl, Styled::flex_row_reverse)
-                                .gap(tokens::BUTTON_GAP)
-                                .children(schemes),
-                        ),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom(tokens::ACTION_BOTTOM)
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .flex()
-                                .when(rtl, Styled::flex_row_reverse)
-                                .gap(tokens::BUTTON_GAP)
-                                .children(actions),
-                        ),
-                );
+                            .when(rtl, Styled::flex_row_reverse)
+                            .gap(tokens::BUTTON_GAP)
+                            .children(schemes),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom(tokens::ACTION_BOTTOM)
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .when(rtl, Styled::flex_row_reverse)
+                            .gap(tokens::BUTTON_GAP)
+                            .children(actions),
+                    ),
+            );
 
         // Preset page: chevrons around a grid of swatches.
         let columns = geometry.preset_columns.min(preset_count).max(1);
@@ -1121,8 +1121,10 @@ impl Render for ThemeEditor {
                     )
                     .when(keyboard_focused(&self.opacity_focus, window), |slider| {
                         slider.child(
-                            FocusRing::new(theme.resolve_radius(tokens::BUTTON_RADIUS))
-                                .margin(SLIDER_MARGIN, Pixels::ZERO),
+                            FocusRing::new(
+                                theme.corner(|corners| corners.button, tokens::BUTTON_RADIUS),
+                            )
+                            .margin(SLIDER_MARGIN, Pixels::ZERO),
                         )
                     })
                     .on_mouse_down(
@@ -1260,7 +1262,7 @@ impl Render for ThemeEditor {
             .flex()
             .flex_col()
             .gap(tokens::ROW_GAP)
-            .rounded(theme.resolve_radius(tokens::CONTROLS_CARD_RADIUS))
+            .rounded(theme.corner(|corners| corners.card, tokens::CONTROLS_CARD_RADIUS))
             .border(px(metrics::CONTROLS_BORDER_WIDTH))
             .pt(tokens::CONTROLS_CARD_PADDING_TOP)
             .pb(tokens::CONTROLS_CARD_PADDING_BOTTOM)

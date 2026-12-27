@@ -461,8 +461,8 @@ impl Split {
         };
         let accent = theme.accent;
         let text = theme.palette.text;
-        let radius = theme.resolve_radius(dialog::ROW_RADIUS);
-        let check_radius = theme.resolve_radius(dialog::CHECK_RADIUS);
+        let radius = theme.corner(|corners| corners.row, dialog::ROW_RADIUS);
+        let check_radius = theme.corner(|corners| corners.small, dialog::CHECK_RADIUS);
         let icon_size = SPLIT_VIEW.member_icon_size;
         let rtl = self.rtl;
         let view_entity = cx.weak_entity();

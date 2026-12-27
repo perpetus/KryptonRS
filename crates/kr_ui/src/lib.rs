@@ -28,6 +28,7 @@ pub mod layout_preview;
 pub mod layout_rounding;
 pub mod look;
 mod look_font;
+mod look_preview;
 pub mod menu_row;
 mod native_slider;
 pub mod nav_pane;
@@ -69,6 +70,7 @@ pub use layout_preview::{
 };
 pub use look::{Look, LookSizes, LookStyle};
 pub use look_font::InstalledFonts;
+pub use look_preview::LookPreview;
 pub use menu_row::{MenuRow, MenuRowKind, MenuSectionHeader, MenuSeparator};
 pub use native_slider::NativeSlider;
 pub use nav_pane::{NavPaneItem, NavPaneMode, SettingsNavPane};

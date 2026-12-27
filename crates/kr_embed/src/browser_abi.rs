@@ -13,6 +13,7 @@ mod editors;
 mod inbox;
 mod library;
 mod local_models;
+mod look;
 mod onboarding;
 mod privacy;
 mod quick_window;
@@ -198,6 +199,7 @@ pub(super) struct BrowserCallbacks {
     inbox: inbox::InboxCalls,
     quick_window: quick_window::QuickWindowCalls,
     dictation: dictation::DictationCalls,
+    look: look::LookCalls,
     onboarding: onboarding::OnboardingCalls,
     anchors: anchors::AnchorCalls,
     tabs: tabs::TabCalls,
@@ -331,6 +333,7 @@ impl BrowserCallbacks {
             inbox: inbox::InboxCalls::read(record),
             quick_window: quick_window::QuickWindowCalls::read(record),
             dictation: dictation::DictationCalls::read(record),
+            look: look::LookCalls::read(record),
             onboarding: onboarding::OnboardingCalls::read(record),
             anchors: anchors::AnchorCalls::read(record),
             tabs: tabs::TabCalls::read(record),

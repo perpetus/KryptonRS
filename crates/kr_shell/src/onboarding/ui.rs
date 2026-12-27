@@ -84,7 +84,10 @@ impl Ui<'_, '_> {
         } = spec;
         let drawn = self.draw(control);
         let ring = enabled && self.ringed(&drawn);
-        let radius = self.cx.theme().resolve_radius(ONBOARDING.button_radius);
+        let radius = self
+            .cx
+            .theme()
+            .corner(|corners| corners.button, ONBOARDING.button_radius);
         let ink = if primary {
             self.style.on_accent
         } else {

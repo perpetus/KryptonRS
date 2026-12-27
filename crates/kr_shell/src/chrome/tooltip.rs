@@ -249,7 +249,7 @@ impl Render for TooltipView {
             .bg(colors.background)
             .border(self.border)
             .border_color(colors.border)
-            .rounded(theme.resolve_radius(TOOLTIP.radius))
+            .rounded(theme.corner(|corners| corners.tooltip, TOOLTIP.radius))
             .pl(TOOLTIP.padding_left)
             .pt(TOOLTIP.padding_top)
             .pr(TOOLTIP.padding_right)

@@ -307,14 +307,14 @@ impl BoostEditor {
                             .text_size(text_box::HEADER_SIZE)
                             .child(t!("boost-match")),
                     )
-                    .child(
-                        div().relative().child(matches).when(
-                            keyboard_focused(&focus, window),
-                            |field| {
-                                field.child(FocusRing::new(theme.resolve_radius(text_box::RADIUS)))
-                            },
-                        ),
-                    ),
+                    .child(div().relative().child(matches).when(
+                        keyboard_focused(&focus, window),
+                        |field| {
+                            field.child(FocusRing::new(
+                                theme.corner(|corners| corners.field, text_box::RADIUS),
+                            ))
+                        },
+                    )),
             )
             .when(self.details_error, |card| {
                 card.child(

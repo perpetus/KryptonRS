@@ -46,6 +46,7 @@ pub struct SettingsCompletion {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SettingsHostCapabilities {
     pub appearance_editable: bool,
+    pub look_editable: bool,
     pub layout_editable: bool,
     pub browser_editable: bool,
     pub actionable: bool,
@@ -175,6 +176,10 @@ impl Store {
         if changed {
             self.settings.appearance_editable = host.appearance_editable;
             self.settings.icon_pack_editable &= host.appearance_editable;
+        }
+        if self.settings.look_editable != host.look_editable {
+            self.settings.look_editable = host.look_editable;
+            changed = true;
         }
         if self.settings.layout_editable != host.layout_editable {
             self.settings.layout_editable = host.layout_editable;

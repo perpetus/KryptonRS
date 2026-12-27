@@ -137,7 +137,10 @@ impl Render for NotificationView {
             .items_center()
             .px(pad_x)
             .py(pad_y)
-            .rounded(cx.theme().resolve_radius(NOTIFICATION.radius))
+            .rounded(
+                cx.theme()
+                    .corner(|corners| corners.toast, NOTIFICATION.radius),
+            )
             .bg(bg)
             .when(high_contrast, |el| {
                 el.border(border_width).border_color(border_color)

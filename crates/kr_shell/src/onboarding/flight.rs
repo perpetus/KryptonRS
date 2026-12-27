@@ -137,7 +137,11 @@ impl Flight {
                 .left(px(trip.from.x - client.x - half))
                 .top(px(trip.from.y - client.y - half))
                 .size(TILE)
-                .rounded(ui.cx.theme().resolve_radius(ONBOARDING.icon_radius))
+                .rounded(
+                    ui.cx
+                        .theme()
+                        .corner(|corners| corners.tile, ONBOARDING.icon_radius),
+                )
                 .bg(style.tile)
                 .flex()
                 .items_center()

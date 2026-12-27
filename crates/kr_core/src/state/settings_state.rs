@@ -34,11 +34,14 @@ pub struct SettingsState {
     interface_font: Option<String>,
     look: InterfaceLook,
     system_look: ResolvedLook,
+    interface_themes: String,
     pub open: bool,
     pub navigation_collapsed: bool,
     pub section: SettingsSection,
     pub open_serial: u32,
     pub appearance_editable: bool,
+    /// The browser stores a look for the profile.
+    pub look_editable: bool,
     pub layout_editable: bool,
     pub icon_pack_editable: bool,
     pub capabilities: SettingsCapabilities,
@@ -78,6 +81,20 @@ impl SettingsState {
     /// Applies the profile's choice and reports whether it changed.
     pub fn set_look_choice(&mut self, look: InterfaceLook) -> bool {
         std::mem::replace(&mut self.look, look) != look
+    }
+
+    /// The user's own themes, as the document the browser stores. It goes back
+    /// unchanged with a new choice.
+    #[must_use]
+    pub fn interface_themes(&self) -> &str {
+        &self.interface_themes
+    }
+
+    /// Keeps the stored document of the user's own themes.
+    pub fn set_interface_themes(&mut self, themes: &str) {
+        if self.interface_themes != themes {
+            themes.clone_into(&mut self.interface_themes);
+        }
     }
 
     /// Records the desktop's own look and reports whether it changed.

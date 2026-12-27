@@ -124,7 +124,7 @@ fn tool(ui: &mut Ui<'_, '_>, spec: Tool) -> AnyElement {
     let ring = enabled && ui.ringed(&drawn);
     let theme = ui.cx.theme();
     let colors = editor_colors(theme);
-    let radius = theme.resolve_radius(tokens::BUTTON_RADIUS);
+    let radius = theme.corner(|corners| corners.button, tokens::BUTTON_RADIUS);
     div()
         .id(control.id())
         .role(Role::Button)

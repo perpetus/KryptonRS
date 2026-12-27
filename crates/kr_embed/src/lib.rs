@@ -28,6 +28,7 @@ mod import_abi;
 mod inbox_abi;
 mod library_abi;
 mod logging;
+mod look_abi;
 mod media_abi;
 mod menu_abi;
 mod menu_metadata_abi;

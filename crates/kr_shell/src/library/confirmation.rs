@@ -98,7 +98,7 @@ impl LibraryPanel {
         let text = |key: LibraryText| kr_i18n::text(key.fluent_id());
         let theme = cx.theme();
         let palette = downloads::colors(session, cx);
-        let radius = theme.resolve_radius(LIBRARY_LIST.control_radius);
+        let radius = theme.corner(|corners| corners.button, LIBRARY_LIST.control_radius);
         let hover = colors.pill_hover;
         let button = |id: &'static str, label: SharedString| {
             div()
@@ -118,7 +118,7 @@ impl LibraryPanel {
             .aria_description(text(help))
             .w_full()
             .p(LIBRARY.opt_in_padding_bottom)
-            .rounded(theme.resolve_radius(LIBRARY.opt_in_radius))
+            .rounded(theme.corner(|corners| corners.dialog, LIBRARY.opt_in_radius))
             .bg(core_color_to_rgba(palette.opt_in))
             .border_1()
             .border_color(core_color_to_rgba(palette.opt_in_border))

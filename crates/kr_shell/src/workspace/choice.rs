@@ -267,8 +267,11 @@ impl Render for SidebarCreationChoice {
         .absolute()
         .inset_0();
 
-        let radius = theme.resolve_radius(SPACE_CREATION.field_radius);
-        let button_radius = theme.resolve_radius(SPACE_CREATION.choice_button_radius);
+        let radius = theme.corner(|corners| corners.field, SPACE_CREATION.field_radius);
+        let button_radius = theme.corner(
+            |corners| corners.button,
+            SPACE_CREATION.choice_button_radius,
+        );
         let font_size = theme.scale_font(theme.typography.size);
         let hover_bg = theme.palette.tab_hover;
         let text_color = theme.chrome_ink.text;

@@ -62,7 +62,7 @@ impl SpacesSection {
         };
         let theme = cx.theme();
         let ink = session.space_ink(id, cx);
-        let radius = theme.resolve_radius(LIBRARY_SPACES.card_radius);
+        let radius = theme.corner(|corners| corners.card, LIBRARY_SPACES.card_radius);
         let base = if theme.system.high_contrast {
             theme.palette.window_background
         } else {
@@ -185,7 +185,7 @@ impl SpacesSection {
             .items_center()
             .justify_center()
             .size(LIBRARY_SPACES.header_icon_size)
-            .rounded(theme.resolve_radius(HEADER_ICON_RADIUS))
+            .rounded(theme.corner(|corners| corners.small, HEADER_ICON_RADIUS))
             .text_size(theme.scale_font(LIBRARY_SPACES.header_glyph_size))
             .when(!has_icon, |el| {
                 el.border_1()
@@ -257,7 +257,7 @@ impl SpacesSection {
                     .bottom(-LIBRARY_SPACES.header_hover_block)
                     .left(-LIBRARY_SPACES.header_hover_inline)
                     .right(-LIBRARY_SPACES.header_hover_inline)
-                    .rounded(theme.resolve_radius(LIBRARY_SPACES.row_radius))
+                    .rounded(theme.corner(|corners| corners.row, LIBRARY_SPACES.row_radius))
                     .group_hover(group, move |style| style.bg(header_hover)),
             )
             .when(show_icon, |el| el.child(icon))

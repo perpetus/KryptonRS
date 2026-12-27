@@ -144,7 +144,7 @@ impl MediaCardView {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(theme.resolve_radius(t.button_radius))
+            .rounded(theme.corner(|corners| corners.toolbar_button, t.button_radius))
             .when(self.interactive && enabled, |el| {
                 el.hover(|s| s.bg(theme.palette.button_hover))
                     .active(|s| s.bg(theme.palette.button_pressed))
@@ -238,7 +238,7 @@ impl MediaCardView {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(theme.resolve_radius(t.button_radius))
+            .rounded(theme.corner(|corners| corners.toolbar_button, t.button_radius))
             .child(face)
             .when(self.interactive && has_image, |el| {
                 el.child(
@@ -483,7 +483,7 @@ impl RenderOnce for MediaCardView {
             .bg(core_color_to_rgba(self.palette.card))
             .border_1()
             .border_color(core_color_to_rgba(self.palette.card_outline))
-            .rounded(theme.resolve_radius(t.card_radius))
+            .rounded(theme.corner(|corners| corners.card, t.card_radius))
             .when(self.interactive, |el| {
                 el.on_click(move |_, _, cx| send_command(&session, id, MediaCommand::Focus, cx))
             })

@@ -290,6 +290,7 @@ impl ShellSession {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut store = Store::default();
+        let _first = store.set_system_look(look::desktop_look());
         if let Some(theme) = theme {
             let _initial_theme = store.set_theme(theme);
         }
@@ -3640,6 +3641,7 @@ impl ShellSession {
     ) -> kr_core::core::result::Result {
         let caps = kr_core::state::store::SettingsHostCapabilities {
             appearance_editable: self.browser.can_edit_appearance(),
+            look_editable: self.browser.can_edit_look(),
             layout_editable: self.browser.can_edit_layout(),
             browser_editable: self.browser.can_edit_settings(),
             actionable: self.browser.can_invoke_settings(),

@@ -46,7 +46,7 @@ pub(super) fn render(
     palette: &QuickPalette,
     theme: &Theme,
 ) -> AnyElement {
-    let radius = theme.resolve_radius(QUICK_WINDOW.radius);
+    let radius = theme.corner(|corners| corners.address, QUICK_WINDOW.radius);
     let chooser = label.chooser;
     div()
         .flex()
@@ -124,7 +124,7 @@ fn promote_button(
             .flex_none()
             .px(QUICK_WINDOW.shortcut_padding_inline)
             .py(QUICK_WINDOW.shortcut_padding_block)
-            .rounded(theme.resolve_radius(QUICK_WINDOW.shortcut_radius))
+            .rounded(theme.corner(|corners| corners.small, QUICK_WINDOW.shortcut_radius))
             .bg(palette.chip)
             .text_size(font_size * QUICK_WINDOW.shortcut_scale)
             .text_color(palette.chip_ink)

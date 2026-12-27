@@ -179,6 +179,13 @@ impl Store {
             | change(Dirty::Containers, markers))
     }
 
+    /// Applies the profile's stored look and the themes stored with it.
+    #[must_use]
+    pub fn set_interface_theme(&mut self, look: InterfaceLook, themes: &str) -> Changes {
+        self.settings.set_interface_themes(themes);
+        self.set_look_choice(look)
+    }
+
     /// Applies the look the profile chose.
     #[must_use]
     pub fn set_look_choice(&mut self, look: InterfaceLook) -> Changes {

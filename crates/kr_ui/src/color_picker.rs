@@ -422,7 +422,7 @@ impl ColorPicker {
     }
 
     fn spectrum_view(&self, theme: &Theme, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let radius = theme.resolve_radius(CONTROL_RADIUS);
+        let radius = theme.corner(|corners| corners.button, CONTROL_RADIUS);
         let stroke = CONTROL_STROKE.get(theme.appearance);
         let measured = Rc::clone(&self.spectrum);
         let square = div()
@@ -510,7 +510,9 @@ impl ColorPicker {
             .relative()
             .child(combo)
             .when(keyboard_focused(&self.model_focus, window), |field| {
-                field.child(FocusRing::new(theme.resolve_radius(CONTROL_RADIUS)))
+                field.child(FocusRing::new(
+                    theme.corner(|corners| corners.button, CONTROL_RADIUS),
+                ))
             })
             .into_any_element()
     }
@@ -524,7 +526,7 @@ impl ColorPicker {
             .h(px(tokens::FIELD_HEIGHT))
             .pl(text_box::PADDING_LEFT)
             .pr(text_box::PADDING_RIGHT)
-            .rounded(theme.resolve_radius(text_box::RADIUS))
+            .rounded(theme.corner(|corners| corners.field, text_box::RADIUS))
             .border_1()
             .border_color(CONTROL_STROKE.get(theme.appearance))
             .bg(crate::tokens::native_controls::button::FILL.get(theme.appearance))

@@ -124,6 +124,8 @@ fn entry_visible(
         SettingsEntryKind::Action(action) => source.browser.supports_action(action),
         SettingsEntryKind::Appearance => {
             source.settings.appearance_editable
+                && (entry.label != SettingsLabel::Settings(SettingsText::InterfaceLook)
+                    || source.settings.look_editable)
                 && (entry.label != SettingsLabel::Settings(SettingsText::SettingsInterfaceFont)
                     || source.settings.interface_font().is_some())
                 && (entry.label != SettingsLabel::Settings(SettingsText::SettingsIcons)

@@ -244,7 +244,7 @@ impl RenderOnce for DownloadEntry {
             .w_full()
             .h(t.entry_height)
             .px(t.entry_padding_inline)
-            .rounded(theme.resolve_radius(t.entry_radius))
+            .rounded(theme.corner(|corners| corners.card, t.entry_radius))
             .when(self.interactive, |el| {
                 el.hover(|el| el.bg(theme.palette.button_hover))
                     .on_hover(move |entered, window, _| {

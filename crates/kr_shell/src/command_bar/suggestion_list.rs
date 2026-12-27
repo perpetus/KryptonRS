@@ -360,7 +360,7 @@ pub(crate) fn render_suggestion_viewport(
 pub(super) fn render_placeholder_row(index: usize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.search.description;
-    let radius = theme.resolve_radius(OVERLAY.icon_radius);
+    let radius = theme.corner(|corners| corners.small, OVERLAY.icon_radius);
     let row = div()
         .id(("command-bar-pending", index))
         .w_full()
@@ -529,7 +529,7 @@ pub(crate) fn render_suggestion_row<V: 'static>(
         .py(OVERLAY.row_padding_block)
         .border(OVERLAY.row_border_width)
         .border_color(transparent)
-        .rounded(theme.resolve_radius(OVERLAY.row_radius))
+        .rounded(theme.corner(|corners| corners.row, OVERLAY.row_radius))
         .bg(bg)
         .when(!selected, |row| row.active(|s| s.bg(theme.search.hover)))
         .flex()
@@ -562,7 +562,7 @@ pub(crate) fn render_suggestion_row<V: 'static>(
             div()
                 .w(OVERLAY.rich_image_size + OVERLAY.icon_padding * 2.0)
                 .p(OVERLAY.icon_padding)
-                .rounded(theme.resolve_radius(OVERLAY.icon_radius))
+                .rounded(theme.corner(|corners| corners.small, OVERLAY.icon_radius))
                 .mr(OVERLAY.icon_gap)
                 .flex()
                 .items_center()
@@ -614,7 +614,7 @@ pub(crate) fn render_suggestion_row<V: 'static>(
                     div()
                         .w(OVERLAY.action_chip_size)
                         .h(OVERLAY.action_chip_size)
-                        .rounded(theme.resolve_radius(OVERLAY.action_chip_radius))
+                        .rounded(theme.corner(|corners| corners.small, OVERLAY.action_chip_radius))
                         .bg(theme.palette.pill)
                         .flex()
                         .items_center()
@@ -640,7 +640,7 @@ pub(crate) fn render_suggestion_row<V: 'static>(
                 .ml(OVERLAY.icon_gap)
                 .w(OVERLAY.action_chip_size)
                 .h(OVERLAY.action_chip_size)
-                .rounded(theme.resolve_radius(OVERLAY.action_chip_radius))
+                .rounded(theme.corner(|corners| corners.small, OVERLAY.action_chip_radius))
                 .flex()
                 .items_center()
                 .justify_center()

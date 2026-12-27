@@ -1,23 +1,39 @@
 //! The look that the interface draws its controls in.
 
+use std::rc::Rc;
+
 use gpui::Context;
 use kr_core::model::look::{InterfaceLook, ResolvedLook};
 
 use super::ShellSession;
 
+/// The look that matches the desktop this process runs on.
+pub(super) fn desktop_look() -> ResolvedLook {
+    if cfg!(target_os = "windows") {
+        ResolvedLook::Windows
+    } else if cfg!(target_os = "macos") {
+        ResolvedLook::MacOs
+    } else {
+        ResolvedLook::of_linux_desktop(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+    }
+}
+
 impl ShellSession {
+    /// Asks the browser to store `look` for the profile. Its answer changes
+    /// what every window draws.
+    pub fn choose_look(&self, look: InterfaceLook, cx: &mut Context<Self>) {
+        let settings = self.store.settings();
+        if !settings.look_editable || settings.look_choice() == look {
+            return;
+        }
+        let themes = settings.interface_themes().to_owned();
+        let browser = Rc::clone(&self.browser);
+        cx.defer(move |cx| browser.set_interface_theme(look, &themes, cx));
+    }
+
     /// Draws the look the profile chose.
     pub fn set_look_choice(&mut self, look: InterfaceLook, cx: &mut Context<Self>) {
         let changes = self.store.set_look_choice(look);
-        if !changes.is_empty() {
-            self.sync_window_theme(cx);
-            self.apply_changes(changes, cx);
-        }
-    }
-
-    /// Records the look of the desktop the browser runs on.
-    pub fn set_system_look(&mut self, look: ResolvedLook, cx: &mut Context<Self>) {
-        let changes = self.store.set_system_look(look);
         if !changes.is_empty() {
             self.sync_window_theme(cx);
             self.apply_changes(changes, cx);

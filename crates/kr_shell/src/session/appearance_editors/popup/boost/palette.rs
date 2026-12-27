@@ -275,7 +275,7 @@ pub(super) fn render(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(theme.resolve_radius(tokens::RADIUS))
+        .rounded(theme.corner(|corners| corners.button, tokens::RADIUS))
         .bg(colors.tile)
         .hover(move |button| button.bg(hover))
         .active(move |button| button.bg(pressed))
@@ -293,7 +293,9 @@ pub(super) fn render(
                 .color(colors.text),
         )
         .when(keyboard_focused(&accent_focus, window), |button| {
-            button.child(FocusRing::new(theme.resolve_radius(tokens::RADIUS)))
+            button.child(FocusRing::new(
+                theme.corner(|corners| corners.button, tokens::RADIUS),
+            ))
         });
     div()
         .id("boost-palette")
@@ -303,7 +305,7 @@ pub(super) fn render(
         .flex_none()
         .size(px(metrics::PALETTE_SIZE))
         .p(px(metrics::PALETTE_PADDING))
-        .rounded(theme.resolve_radius(tokens::PALETTE_RADIUS))
+        .rounded(theme.corner(|corners| corners.button, tokens::PALETTE_RADIUS))
         .overflow_hidden()
         .when(!framed, |palette| palette.bg(colors.header))
         .when(framed, |palette| {
@@ -313,7 +315,7 @@ pub(super) fn render(
             div()
                 .relative()
                 .size(px(side))
-                .rounded(theme.resolve_radius(tokens::RADIUS))
+                .rounded(theme.corner(|corners| corners.button, tokens::RADIUS))
                 .overflow_hidden()
                 .bg(colors.tile)
                 .child(

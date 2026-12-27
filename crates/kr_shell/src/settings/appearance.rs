@@ -36,6 +36,7 @@ use super::{
         render_interface_section, render_layout_section, toggle_row,
     },
     interface_switch::interface_switch_rows,
+    look_cards::look_row,
     style::SettingsStyle,
 };
 
@@ -59,6 +60,11 @@ pub(crate) fn render_appearance(
     // 1. Theme
     if appearance_editable {
         let mut rows: Vec<AnyElement> = Vec::new();
+
+        // Look
+        if panel.state.look_editable {
+            rows.push(look_row(panel.state, style, cb));
+        }
 
         // Color scheme
         let scheme_idx = SETTINGS_COLOR_SCHEMES

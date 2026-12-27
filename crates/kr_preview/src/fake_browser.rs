@@ -38,6 +38,7 @@ use kr_core::{
         },
         library::{LibraryCommand, LibrarySection},
         library_history::LibraryCapabilities,
+        look::InterfaceLook,
         menu::{MenuItem, MenuItemType, MenuKind, MenuTree},
         multi_page::split::{SplitLayout, make_split, reduce_split},
         navigation::{Disposition, NavCommand, NavState, SecurityLevel},
@@ -1385,6 +1386,14 @@ impl Browser for FakeBrowser {
         self.update_settings(cx, |_, store| {
             store.set_appearance(prefs, true, interface_font)
         });
+    }
+
+    fn can_edit_look(&self) -> bool {
+        true
+    }
+
+    fn set_interface_theme(&self, look: InterfaceLook, _themes: &str, cx: &mut App) {
+        self.update_session(cx, |session, cx| session.set_look_choice(look, cx));
     }
 
     fn edit_browser_setting(

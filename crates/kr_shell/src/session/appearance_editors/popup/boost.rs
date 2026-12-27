@@ -499,7 +499,7 @@ impl BoostEditor {
         let theme = cx.theme();
         let hover = theme.palette.button_hover;
         let pressed = theme.palette.button_pressed;
-        let radius = theme.resolve_radius(tokens::RADIUS);
+        let radius = theme.corner(|corners| corners.button, tokens::RADIUS);
         let (tile, text) = (colors.tile, colors.text);
         let cell = |index: usize, family: &'static str| {
             let aria = if family.is_empty() {
@@ -656,7 +656,7 @@ impl Render for BoostEditor {
                     .items_center()
                     .h(px(metrics::HEADER_HEIGHT))
                     .p(px(metrics::FONT_PANEL_PADDING))
-                    .rounded(theme.resolve_radius(tokens::RADIUS))
+                    .rounded(theme.corner(|corners| corners.button, tokens::RADIUS))
                     .bg(colors.tile)
                     .relative()
                     .child(self.flyout.probe(Section::Details))
@@ -686,7 +686,9 @@ impl Render for BoostEditor {
                             .color(colors.text),
                     )
                     .when(keyboard_focused(&title_focus, window), |title| {
-                        title.child(FocusRing::new(theme.resolve_radius(tokens::RADIUS)))
+                        title.child(FocusRing::new(
+                            theme.corner(|corners| corners.button, tokens::RADIUS),
+                        ))
                     }),
             )
             .child(

@@ -14,6 +14,7 @@ use kr_core::{
         browser_settings::{BrowserSetting, SettingsAction},
         containers::{Container, ContainerEdit, ContainerIcon},
         local_models::{LocalModelCommand, LocalModelKind},
+        look::InterfaceLook,
         settings::{LayoutChoice, LayoutEdit, SettingsSection, ShortcutChord, ShortcutResult},
         space::Space,
         workspace_editor::WorkspaceEditKind,
@@ -483,6 +484,12 @@ impl SettingsView {
         cx.defer(move |cx| {
             browser.resize_sidebar(width, cx);
         });
+    }
+
+    pub(super) fn apply_look(&self, look: InterfaceLook, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.upgrade() {
+            session.update(cx, |session, cx| session.choose_look(look, cx));
+        }
     }
 
     pub(super) fn apply_interface_font(&self, family: String, cx: &mut Context<Self>) {

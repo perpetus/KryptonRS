@@ -27,7 +27,7 @@ pub(super) fn text_box(
                 .when_some(height, |field, height| field.h(height).items_start())
                 .pl(text_box::PADDING_LEFT)
                 .pr(text_box::PADDING_RIGHT)
-                .rounded(theme.resolve_radius(text_box::RADIUS))
+                .rounded(theme.corner(|corners| corners.field, text_box::RADIUS))
                 .border_1()
                 .border_color(if dark {
                     text_box::STROKE_DARK

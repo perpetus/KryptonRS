@@ -1117,7 +1117,7 @@ impl Render for SidebarSpaceCreation {
             c.set_fills(field_fill, secondary_fill, cx);
         });
 
-        let field_radius = theme.resolve_radius(SPACE_CREATION.field_radius);
+        let field_radius = theme.corner(|corners| corners.field, SPACE_CREATION.field_radius);
         let description_opacity = if contrast {
             1.0
         } else {

@@ -43,7 +43,7 @@ const fn row(
 }
 
 /// The shared Settings catalog. Filtering a page preserves its row order.
-pub const SETTINGS_ENTRIES: [SettingsEntry; 79] = {
+pub const SETTINGS_ENTRIES: [SettingsEntry; 80] = {
     use crate::model::ui_text::{
         containers::ContainersText, layout::LayoutText, settings::SettingsText, tabs::TabsText,
     };
@@ -256,6 +256,12 @@ pub const SETTINGS_ENTRIES: [SettingsEntry; 79] = {
             Settings(SettingsText::SettingsLicense),
             Settings(SettingsText::SettingsOpenBrowserHelp),
             Kind::Action(Action::License),
+        ),
+        row(
+            Section::Appearance,
+            Settings(SettingsText::InterfaceLook),
+            Settings(SettingsText::InterfaceLookHelp),
+            Kind::Appearance,
         ),
         row(
             Section::Appearance,

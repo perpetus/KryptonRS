@@ -397,11 +397,11 @@ impl NativeTitleBar {
             Appearance::Light
         });
         let floor = caption_floor(
-            palette,
+            &palette,
             snap.layout.caption_overlay && !setup && !high_contrast && !fullscreen,
             floor_source,
         );
-        inner.apply_theme(palette, dark, high_contrast, floor);
+        inner.apply_theme(&palette, dark, high_contrast, floor);
 
         let metrics_changed = if scale_changed || visibility_changed {
             inner.publish_metrics()
@@ -588,7 +588,7 @@ impl NativeTitleBarInner {
 
     fn apply_theme(
         &mut self,
-        palette: Palette,
+        palette: &Palette,
         dark_scheme: bool,
         high_contrast: bool,
         floor: Option<Rgba>,
@@ -1062,7 +1062,7 @@ impl CaptionFloorSource {
 /// The opaque floor of a revealed bar under the system caption buttons
 /// (`FloatingChrome::FloorColor`, `shell_view.cpp:3783-3797`).
 fn caption_floor(
-    palette: Palette,
+    palette: &Palette,
     visible_overlay: bool,
     source: CaptionFloorSource,
 ) -> Option<Rgba> {

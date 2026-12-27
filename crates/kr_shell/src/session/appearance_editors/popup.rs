@@ -384,13 +384,12 @@ impl AppearanceHost {
             );
             return;
         }
-        let radius = f32::from(session.resolved_theme(cx).resolve_radius(
-            if matches!(key, EditorKey::Boost(_)) {
-                boost_tokens::RADIUS
-            } else {
-                cx.theme().sizes.menu.radius
-            },
-        ));
+        let theme = session.resolved_theme(cx);
+        let radius = f32::from(if matches!(key, EditorKey::Boost(_)) {
+            theme.corner(|corners| corners.popover, boost_tokens::RADIUS)
+        } else {
+            theme.resolve_radius(cx.theme().sizes.menu.radius)
+        });
         let border = f32::from(cx.theme().sizes.menu.border_width);
         let Ok(geometry) = parent.update(cx, |_, window, cx| {
             FlyoutGeometry::compute(width, height, radius, border, window, cx)

@@ -378,7 +378,7 @@ impl QuickBar {
         let browser = Rc::clone(&host.browser);
         let edit_browser = Rc::clone(&host.browser);
         let edit_session = host.session.clone();
-        let radius = theme.resolve_radius(QUICK_WINDOW.radius);
+        let radius = theme.corner(|corners| corners.address, QUICK_WINDOW.radius);
         let field = div()
             .id(ID)
             .role(Role::Button)
@@ -566,7 +566,10 @@ fn profile_button(
     let anchor = Anchor::default();
     let probe = anchor_probe(&anchor);
     let session = host.session.clone();
-    let radius = theme.resolve_radius(QUICK_WINDOW.profile_radius);
+    let radius = theme.corner(
+        |corners| corners.toolbar_button,
+        QUICK_WINDOW.profile_radius,
+    );
     let button = div()
         .id(ID)
         .role(Role::Button)

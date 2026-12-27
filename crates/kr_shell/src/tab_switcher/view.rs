@@ -354,7 +354,10 @@ impl Render for TabSwitcherView {
                 .flex_1()
                 .min_w(px(0.0))
                 .p(TAB_SWITCHER.card_padding)
-                .rounded(cx.theme().resolve_radius(TAB_SWITCHER.card_radius))
+                .rounded(
+                    cx.theme()
+                        .corner(|corners| corners.card, TAB_SWITCHER.card_radius),
+                )
                 .border(TAB_SWITCHER.border_width)
                 .border_color(border)
                 .cursor_pointer()
@@ -392,7 +395,10 @@ impl Render for TabSwitcherView {
                     div()
                         .w_full()
                         .h(image_height)
-                        .rounded(cx.theme().resolve_radius(TAB_SWITCHER.card_radius))
+                        .rounded(
+                            cx.theme()
+                                .corner(|corners| corners.card, TAB_SWITCHER.card_radius),
+                        )
                         .overflow_hidden()
                         .bg(thumbnail_bg)
                         .flex()
@@ -436,7 +442,10 @@ impl Render for TabSwitcherView {
             .aria_label(aria_name)
             .w(surface_width)
             .p(TAB_SWITCHER.padding)
-            .rounded(cx.theme().resolve_radius(TAB_SWITCHER.radius))
+            .rounded(
+                cx.theme()
+                    .corner(|corners| corners.dialog, TAB_SWITCHER.radius),
+            )
             .flex()
             .flex_col()
             .gap(TAB_SWITCHER.header_gap)
@@ -506,7 +515,10 @@ fn content_rect_px(rect: Rect, scale: f32) -> PopupBackdropRectPx {
 fn backdrop_spec(rect: Rect, scale: f32, cx: &gpui::App) -> PopupBackdropSpec {
     PopupBackdropSpec {
         material: MenuMaterialKind::AcrylicThin,
-        corner_radius_dip: f32::from(cx.theme().resolve_radius(TAB_SWITCHER.radius)),
+        corner_radius_dip: f32::from(
+            cx.theme()
+                .corner(|corners| corners.dialog, TAB_SWITCHER.radius),
+        ),
         border_thickness_dip: 0.0,
         content_rect: content_rect_px(rect, scale),
     }

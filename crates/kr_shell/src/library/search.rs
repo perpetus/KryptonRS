@@ -274,7 +274,7 @@ impl SearchHeader {
         cx: &Context<Self>,
     ) -> gpui::Div {
         let theme = cx.theme();
-        let radius = theme.resolve_radius(LIBRARY_LIST.control_radius);
+        let radius = theme.corner(|corners| corners.field, LIBRARY_LIST.control_radius);
         let hover = colors.pill_hover;
         div()
             .absolute()
@@ -388,7 +388,10 @@ impl SearchHeader {
                         .aria_label(t!("library-filter-done"))
                         .px(LIBRARY_LIST.chip_padding_inline)
                         .py(LIBRARY_LIST.done_padding_block)
-                        .rounded(cx.theme().resolve_radius(LIBRARY_LIST.control_radius))
+                        .rounded(
+                            cx.theme()
+                                .corner(|corners| corners.field, LIBRARY_LIST.control_radius),
+                        )
                         .bg(colors.pill)
                         .hover(move |style| style.bg(hover))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -405,7 +408,7 @@ impl SearchHeader {
         cx: &Context<Self>,
     ) -> gpui::Div {
         let theme = cx.theme();
-        let radius = theme.resolve_radius(LIBRARY_LIST.control_radius);
+        let radius = theme.corner(|corners| corners.field, LIBRARY_LIST.control_radius);
         let heading = theme.scale_font(LIBRARY.title_size) * LIBRARY_LIST.filter_heading_scale;
         let measured = Rc::clone(&self.filter_height);
         div()

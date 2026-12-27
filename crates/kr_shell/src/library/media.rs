@@ -158,7 +158,7 @@ impl MediaSection {
         let id = tile.id;
         let hover = colors.pill_hover;
         let picture = tile.image.and_then(|image| session.resolve_image(image));
-        let thumb_radius = theme.resolve_radius(LIBRARY.thumb_radius);
+        let thumb_radius = theme.corner(|corners| corners.small, LIBRARY.thumb_radius);
         let file = tile.file;
         div()
             .id(("library-media", id.get()))
@@ -173,7 +173,7 @@ impl MediaSection {
             .justify_center()
             .size(side)
             .p(LIBRARY.tile_padding)
-            .rounded(theme.resolve_radius(LIBRARY.tile_radius))
+            .rounded(theme.corner(|corners| corners.tile, LIBRARY.tile_radius))
             .bg(colors.pill)
             .hover(move |style| style.bg(hover))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -335,7 +335,7 @@ impl MediaSection {
             .pt(LIBRARY.opt_in_padding_top)
             .px(LIBRARY.opt_in_padding_inline)
             .pb(LIBRARY.opt_in_padding_bottom)
-            .rounded(theme.resolve_radius(LIBRARY.opt_in_radius))
+            .rounded(theme.corner(|corners| corners.dialog, LIBRARY.opt_in_radius))
             .bg(core_color_to_rgba(palette.opt_in))
             .border_1()
             .border_color(core_color_to_rgba(palette.opt_in_border))
@@ -379,7 +379,7 @@ impl MediaSection {
                     .w_full()
                     .px(LIBRARY.accent_padding_inline)
                     .py(LIBRARY.accent_padding_block)
-                    .rounded(theme.resolve_radius(LIBRARY.accent_radius))
+                    .rounded(theme.corner(|corners| corners.button, LIBRARY.accent_radius))
                     .bg(colors.accent)
                     .text_color(colors.accent_text)
                     .font_weight(FontWeight::SEMIBOLD)

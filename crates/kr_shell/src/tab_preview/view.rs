@@ -272,7 +272,10 @@ impl Render for TabPreviewView {
             .bg(bg)
             .border(TAB_HOVER.border_width)
             .border_color(border)
-            .rounded(cx.theme().resolve_radius(TAB_HOVER.radius))
+            .rounded(
+                cx.theme()
+                    .corner(|corners| corners.popover, TAB_HOVER.radius),
+            )
             .opacity(opacity)
             .font_family(font_family)
             .child(

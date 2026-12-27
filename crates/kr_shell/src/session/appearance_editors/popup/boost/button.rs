@@ -92,7 +92,7 @@ impl BoostEditor {
         cx: &App,
     ) -> Stateful<Div> {
         let theme = cx.theme();
-        let radius = theme.resolve_radius(tokens::RADIUS);
+        let radius = theme.corner(|corners| corners.button, tokens::RADIUS);
         let focus = self.stops.handle(action.id.clone(), cx);
         // Natively the tooltip repeats the label, so an icon alone has none.
         let tip = action

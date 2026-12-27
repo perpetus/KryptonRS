@@ -75,7 +75,7 @@ impl ListSection {
             .items_center()
             .justify_center()
             .size(LIBRARY_DETAIL.boost_box)
-            .rounded(theme.resolve_radius(LIBRARY_DETAIL.boost_box_radius))
+            .rounded(theme.corner(|corners| corners.row, LIBRARY_DETAIL.boost_box_radius))
             .border(LIBRARY_DETAIL.boost_box_border)
             .border_color(LIBRARY_DETAIL.boost_box_fill)
             .bg(LIBRARY_DETAIL.boost_box_fill)
@@ -138,7 +138,7 @@ impl ListSection {
             let _closed = section.update(cx, |this, cx| this.switch_boost(id, on, cx));
         });
         Self::row(&shell, colors, cx)
-            .rounded(theme.resolve_radius(LIBRARY_DETAIL.boost_radius))
+            .rounded(theme.corner(|corners| corners.card, LIBRARY_DETAIL.boost_radius))
             .p(LIBRARY_DETAIL.boost_padding)
             .pl(LIBRARY_DETAIL.boost_padding_start)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

@@ -339,7 +339,10 @@ impl Render for PermissionPromptView {
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .p(BROWSER_TOOLS.prompt_padding)
-            .rounded(cx.theme().resolve_radius(BROWSER_TOOLS.prompt_radius))
+            .rounded(
+                cx.theme()
+                    .corner(|corners| corners.popover, BROWSER_TOOLS.prompt_radius),
+            )
             .bg(card_bg)
             .border(border_width)
             .border_color(border_color)
@@ -485,7 +488,10 @@ fn content_rect_px(rect: Rect, scale: f32) -> PopupBackdropRectPx {
 fn backdrop_spec(rect: Rect, scale: f32, cx: &gpui::App) -> PopupBackdropSpec {
     PopupBackdropSpec {
         material: MenuMaterialKind::Default,
-        corner_radius_dip: f32::from(cx.theme().resolve_radius(BROWSER_TOOLS.prompt_radius)),
+        corner_radius_dip: f32::from(
+            cx.theme()
+                .corner(|corners| corners.popover, BROWSER_TOOLS.prompt_radius),
+        ),
         border_thickness_dip: f32::from(cx.theme().sizes.menu.border_width),
         content_rect: content_rect_px(rect, scale),
     }

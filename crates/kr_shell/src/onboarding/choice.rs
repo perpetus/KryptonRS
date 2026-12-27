@@ -123,7 +123,7 @@ impl Ui<'_, '_> {
         let ring = enabled && self.ringed(&drawn);
         let style = self.style;
         let theme = self.cx.theme();
-        let radius = theme.resolve_radius(ONBOARDING.option_radius);
+        let radius = theme.corner(|corners| corners.card, ONBOARDING.option_radius);
         let (block, inline) = if compact {
             (HALF_GAP, HALF_GAP)
         } else {
@@ -242,7 +242,10 @@ impl Ui<'_, '_> {
         let ring = enabled && self.ringed(&drawn);
         let style = self.style;
         let colors = mark_colors(style);
-        let radius = self.cx.theme().resolve_radius(CHECK_RADIUS);
+        let radius = self
+            .cx
+            .theme()
+            .corner(|corners| corners.small, CHECK_RADIUS);
         let mark = div()
             .flex_none()
             .size(MARK)
@@ -328,7 +331,11 @@ impl Ui<'_, '_> {
         div()
             .flex_none()
             .size(TILE)
-            .rounded(self.cx.theme().resolve_radius(ONBOARDING.icon_radius))
+            .rounded(
+                self.cx
+                    .theme()
+                    .corner(|corners| corners.tile, ONBOARDING.icon_radius),
+            )
             .bg(style.tile)
             .flex()
             .items_center()

@@ -15,6 +15,7 @@ mod interface_switch;
 pub(crate) mod layout_diagram;
 mod links;
 mod local_models;
+mod look_cards;
 pub(crate) mod privacy;
 mod reorder;
 mod search;
@@ -678,6 +679,12 @@ impl Render for SettingsView {
                 });
             })
         };
+        let on_look: appearance_options::LookHandler = {
+            let entity = view_entity.clone();
+            Rc::new(move |look, _, cx| {
+                entity.update(cx, |this, cx| this.apply_look(look, cx));
+            })
+        };
         let on_browser_setting: general::BrowserSettingHandler = {
             let entity = view_entity.clone();
             Rc::new(move |setting, value, _, cx| {
@@ -989,6 +996,7 @@ impl Render for SettingsView {
                     &AppearanceCallbacks {
                         open_dropdown,
                         on_toggle_dropdown: on_toggle_dd,
+                        on_look,
                         on_appearance_edit,
                         on_browser_setting,
                         on_action,

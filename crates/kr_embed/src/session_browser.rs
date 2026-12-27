@@ -821,6 +821,22 @@ impl Browser for EmbedBrowser {
         self.host.can_edit_appearance()
     }
 
+    fn can_edit_look(&self) -> bool {
+        self.host.can_edit_look()
+    }
+
+    fn set_interface_theme(
+        &self,
+        look: kr_core::model::look::InterfaceLook,
+        themes: &str,
+        cx: &mut App,
+    ) {
+        let themes = themes.to_owned();
+        self.defer_host(cx, move |host, cx| {
+            host.set_interface_theme(look, &themes, cx);
+        });
+    }
+
     fn can_edit_layout(&self) -> bool {
         self.host.can_edit_layout()
     }

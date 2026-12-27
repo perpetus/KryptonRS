@@ -408,7 +408,10 @@ impl Render for WorkspaceIconPicker {
         .absolute()
         .inset_0();
 
-        let button_radius = theme.resolve_radius(SPACE_CREATION.choice_button_radius);
+        let button_radius = theme.corner(
+            |corners| corners.button,
+            SPACE_CREATION.choice_button_radius,
+        );
         let hover_bg = theme.palette.tab_hover;
         let show_outline = self.compact && empty;
         let outline_color = self.outline_ink.unwrap_or(theme.chrome_ink.muted);
@@ -535,7 +538,10 @@ fn render_picker_flyout_content(picker: &Entity<WorkspaceIconPicker>, cx: &App) 
             .aria_selected(active)
             .min_h(WORKSPACE_PICKER_TABS.tab_min_height)
             .px(WORKSPACE_PICKER_TABS.tab_padding)
-            .rounded(cx.theme().resolve_radius(WORKSPACE_PICKER_TABS.tab_radius))
+            .rounded(
+                cx.theme()
+                    .corner(|corners| corners.small, WORKSPACE_PICKER_TABS.tab_radius),
+            )
             .when(active, |el| el.bg(tab_fill))
             .hover(move |s| s.bg(hover))
             .flex()
@@ -611,7 +617,10 @@ fn render_picker_flyout_content(picker: &Entity<WorkspaceIconPicker>, cx: &App) 
         .h(px(PICKER_SEARCH_HEIGHT_DIP))
         .px(px(8.0))
         .mb(WORKSPACE_PICKER.gap)
-        .rounded(cx.theme().resolve_radius(WORKSPACE_PICKER_TABS.tab_radius))
+        .rounded(
+            cx.theme()
+                .corner(|corners| corners.field, WORKSPACE_PICKER_TABS.tab_radius),
+        )
         .bg(theme.palette.pill)
         .border(theme.sizes.menu.border_width)
         .border_color(theme.menu.border)
@@ -671,7 +680,9 @@ fn render_symbol_rows(
     let selected_bg = theme.palette.tab_active;
     let icon_ink = theme.chrome_ink.icon;
     let cell = WORKSPACE_PICKER.cell_size;
-    let radius = cx.theme().resolve_radius(WORKSPACE_PICKER_TABS.tab_radius);
+    let radius = cx
+        .theme()
+        .corner(|corners| corners.small, WORKSPACE_PICKER_TABS.tab_radius);
 
     let mut out = Vec::with_capacity(range.len());
     for row_idx in range {

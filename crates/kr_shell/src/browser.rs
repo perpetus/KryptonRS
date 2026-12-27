@@ -687,6 +687,21 @@ pub trait Browser: 'static {
     ) {
     }
 
+    /// Whether the browser stores a look for the profile.
+    fn can_edit_look(&self) -> bool {
+        false
+    }
+
+    /// Stores the chosen look and the user's own themes, then publishes them
+    /// to each of the profile's windows.
+    fn set_interface_theme(
+        &self,
+        _look: kr_core::model::look::InterfaceLook,
+        _themes: &str,
+        _cx: &mut App,
+    ) {
+    }
+
     /// Notifies the host when Settings visibility changes.
     fn settings_visibility_changed(
         &self,

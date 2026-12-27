@@ -113,9 +113,12 @@ impl CardLook {
         let theme = session.resolved_theme(cx);
         let colors = CardColors::resolve(kind, session, theme);
         let (radius, glow) = match kind {
-            CardKind::Intro => (QUICK_WINDOW.intro_radius, false),
+            CardKind::Intro => (
+                theme.corner(|corners| corners.card, QUICK_WINDOW.intro_radius),
+                false,
+            ),
             CardKind::Download(_) => (
-                QUICK_WINDOW.download_radius,
+                theme.corner(|corners| corners.popover, QUICK_WINDOW.download_radius),
                 theme.customization.show_shadows && !colors.contrast,
             ),
         };
@@ -123,7 +126,7 @@ impl CardLook {
             colors,
             family: theme.typography.family.clone(),
             font_size: theme.scale_font(theme.typography.size),
-            radius: theme.resolve_radius(radius),
+            radius,
             glow,
         }
     }
@@ -407,7 +410,7 @@ impl CardView {
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .flex_none()
             .p(QUICK_WINDOW.dismiss_padding)
-            .rounded(theme.resolve_radius(QUICK_WINDOW.dismiss_radius))
+            .rounded(theme.corner(|corners| corners.small, QUICK_WINDOW.dismiss_radius))
             .hover(move |el| el.bg(hover))
             .active(move |el| el.bg(pressed))
             .on_click(move |_, _, cx| {

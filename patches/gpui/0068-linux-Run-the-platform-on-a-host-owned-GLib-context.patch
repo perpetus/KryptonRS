@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 27 Dec 2026 16:28:03 +0530
-Subject: [PATCH 68/70] linux: Run the platform on a host-owned GLib context
+Subject: [PATCH 68/71] linux: Run the platform on a host-owned GLib context
 
 ---
  crates/gpui_platform/src/gpui_platform.rs     |  14 ++
@@ -21,7 +21,7 @@ Subject: [PATCH 68/70] linux: Run the platform on a host-owned GLib context
  create mode 100644 crates/gpui_platform_linux/src/linux/wayland/foreign_reader.rs
 
 diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
-index ce23d8e..12be6b6 100644
+index ce23d8e6f..12be6b624 100644
 --- a/crates/gpui_platform/src/gpui_platform.rs
 +++ b/crates/gpui_platform/src/gpui_platform.rs
 @@ -27,6 +27,20 @@ pub fn application_attached() -> gpui::Result<gpui::Application> {
@@ -46,7 +46,7 @@ index ce23d8e..12be6b6 100644
  pub use gpui_platform_windows::AttachedGraphicsWarmup;
  
 diff --git a/crates/gpui_platform_linux/src/gpui_platform_linux.rs b/crates/gpui_platform_linux/src/gpui_platform_linux.rs
-index dc0842f..7d99b19 100644
+index dc0842f8b..7d99b19fa 100644
 --- a/crates/gpui_platform_linux/src/gpui_platform_linux.rs
 +++ b/crates/gpui_platform_linux/src/gpui_platform_linux.rs
 @@ -2,4 +2,8 @@
@@ -59,7 +59,7 @@ index dc0842f..7d99b19 100644
 +pub use linux::{AttachedHost, attached_platform};
  pub use linux::{current_platform, linux_platform};
 diff --git a/crates/gpui_platform_linux/src/linux.rs b/crates/gpui_platform_linux/src/linux.rs
-index bb78757..43b2fe8 100644
+index bb787578f..43b2fe8c8 100644
 --- a/crates/gpui_platform_linux/src/linux.rs
 +++ b/crates/gpui_platform_linux/src/linux.rs
 @@ -1,3 +1,5 @@
@@ -127,7 +127,7 @@ index bb78757..43b2fe8 100644
  /// A windowed platform connects to the display server the process environment names, or starts
 diff --git a/crates/gpui_platform_linux/src/linux/attached.rs b/crates/gpui_platform_linux/src/linux/attached.rs
 new file mode 100644
-index 0000000..526e23b
+index 000000000..526e23bc8
 --- /dev/null
 +++ b/crates/gpui_platform_linux/src/linux/attached.rs
 @@ -0,0 +1,141 @@
@@ -273,7 +273,7 @@ index 0000000..526e23b
 +    drop(unsafe { Box::from_raw(data.cast::<Turn>()) });
 +}
 diff --git a/crates/gpui_platform_linux/src/linux/dispatcher.rs b/crates/gpui_platform_linux/src/linux/dispatcher.rs
-index 621a59a..7ab0781 100644
+index 621a59a96..7ab0781ad 100644
 --- a/crates/gpui_platform_linux/src/linux/dispatcher.rs
 +++ b/crates/gpui_platform_linux/src/linux/dispatcher.rs
 @@ -193,6 +193,7 @@ pub(crate) struct PriorityQueueCalloopReceiver<T> {
@@ -319,7 +319,7 @@ index 621a59a..7ab0781 100644
                          Err(_) => {
                              disconnected = true;
 diff --git a/crates/gpui_platform_linux/src/linux/platform.rs b/crates/gpui_platform_linux/src/linux/platform.rs
-index ea44095..91c332b 100644
+index ea44095fd..91c332bd5 100644
 --- a/crates/gpui_platform_linux/src/linux/platform.rs
 +++ b/crates/gpui_platform_linux/src/linux/platform.rs
 @@ -38,6 +38,12 @@ use gpui::{
@@ -543,7 +543,7 @@ index ea44095..91c332b 100644
  
 diff --git a/crates/gpui_platform_linux/src/linux/ui_timer.rs b/crates/gpui_platform_linux/src/linux/ui_timer.rs
 new file mode 100644
-index 0000000..c813230
+index 000000000..c81323060
 --- /dev/null
 +++ b/crates/gpui_platform_linux/src/linux/ui_timer.rs
 @@ -0,0 +1,113 @@
@@ -661,7 +661,7 @@ index 0000000..c813230
 +    }
 +}
 diff --git a/crates/gpui_platform_linux/src/linux/wayland.rs b/crates/gpui_platform_linux/src/linux/wayland.rs
-index 8c0c183..5f8ae8f 100644
+index 8c0c18376..5f8ae8fd3 100644
 --- a/crates/gpui_platform_linux/src/linux/wayland.rs
 +++ b/crates/gpui_platform_linux/src/linux/wayland.rs
 @@ -2,6 +2,8 @@ mod client;
@@ -674,7 +674,7 @@ index 8c0c183..5f8ae8f 100644
  mod serial;
  pub(crate) mod window;
 diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
-index 5398470..4ff241d 100644
+index 539847036..4ff241dc0 100644
 --- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
 @@ -14,11 +14,7 @@ use std::{
@@ -861,7 +861,7 @@ index 5398470..4ff241d 100644
                          focused_window.handle_input(input);
 diff --git a/crates/gpui_platform_linux/src/linux/wayland/foreign_reader.rs b/crates/gpui_platform_linux/src/linux/wayland/foreign_reader.rs
 new file mode 100644
-index 0000000..aa23527
+index 000000000..aa235275c
 --- /dev/null
 +++ b/crates/gpui_platform_linux/src/linux/wayland/foreign_reader.rs
 @@ -0,0 +1,126 @@
@@ -992,7 +992,7 @@ index 0000000..aa23527
 +    }
 +}
 diff --git a/crates/gpui_platform_linux/src/linux/x11/client.rs b/crates/gpui_platform_linux/src/linux/x11/client.rs
-index 540109a..e23c763 100644
+index 540109a16..e23c7630b 100644
 --- a/crates/gpui_platform_linux/src/linux/x11/client.rs
 +++ b/crates/gpui_platform_linux/src/linux/x11/client.rs
 @@ -2087,10 +2087,13 @@ impl X11ClientState {

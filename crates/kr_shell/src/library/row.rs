@@ -124,7 +124,7 @@ impl ListSection {
             .gap(LIBRARY.row_gap)
             .px(LIBRARY.row_padding_inline)
             .py(LIBRARY_LIST.row_padding_block)
-            .rounded(theme.resolve_radius(LIBRARY.row_radius))
+            .rounded(theme.corner(|corners| corners.card, LIBRARY.row_radius))
             .when(shell.active, |el| {
                 el.bg(with_opacity(colors.text, LIBRARY_LIST.row_hover_alpha))
             })
@@ -235,7 +235,7 @@ impl ListSection {
         let icon = div()
             .flex_none()
             .size(LIBRARY.row_icon_size)
-            .rounded(theme.resolve_radius(LIBRARY_LIST.row_icon_radius))
+            .rounded(theme.corner(|corners| corners.small, LIBRARY_LIST.row_icon_radius))
             .overflow_hidden()
             .map(|el| match picture {
                 Some(picture) => el.child(img(picture).size_full().object_fit(ObjectFit::Contain)),
@@ -454,7 +454,7 @@ impl ListSection {
                 .icon
                 .and_then(|image| session.resolve_image(image));
             return frame
-                .rounded(theme.resolve_radius(LIBRARY_LIST.download_icon_radius))
+                .rounded(theme.corner(|corners| corners.small, LIBRARY_LIST.download_icon_radius))
                 .overflow_hidden()
                 .map(|el| match picture {
                     Some(picture) => {

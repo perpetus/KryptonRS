@@ -219,7 +219,10 @@ pub(crate) fn render_containers(
         let swatch = div()
             .flex_none()
             .size(CONTAINERS.swatch_size)
-            .rounded(cx.theme().resolve_radius(CONTAINERS.swatch_radius))
+            .rounded(
+                cx.theme()
+                    .corner(|corners| corners.small, CONTAINERS.swatch_radius),
+            )
             .bg(swatch_bg)
             .when(style.high_contrast, |el| {
                 el.border(SETTINGS.border_width).border_color(style.border)
@@ -565,7 +568,10 @@ pub(crate) fn render_container_dialog(
                     .role(Role::RadioButton)
                     .aria_label(kr_i18n::text(key))
                     .size(px(36.0))
-                    .rounded(cx.theme().resolve_radius(CONTAINERS.swatch_radius))
+                    .rounded(
+                        cx.theme()
+                            .corner(|corners| corners.small, CONTAINERS.swatch_radius),
+                    )
                     .border(if selected {
                         px(2.0)
                     } else {
@@ -615,7 +621,10 @@ pub(crate) fn render_container_dialog(
                     .role(Role::RadioButton)
                     .aria_label(kr_i18n::text(key))
                     .size(px(36.0))
-                    .rounded(cx.theme().resolve_radius(CONTAINERS.swatch_radius))
+                    .rounded(
+                        cx.theme()
+                            .corner(|corners| corners.small, CONTAINERS.swatch_radius),
+                    )
                     .border(if selected {
                         px(2.0)
                     } else {

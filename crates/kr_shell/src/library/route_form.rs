@@ -262,7 +262,9 @@ impl RouteForm {
     }
 
     fn render_matches(&self, colors: LibraryColors, cx: &Context<Self>) -> gpui::Div {
-        let radius = cx.theme().resolve_radius(LIBRARY_LIST.control_radius);
+        let radius = cx
+            .theme()
+            .corner(|corners| corners.field, LIBRARY_LIST.control_radius);
         let kinds = [
             (RoutingMatch::Domain, t!("library-route-domain")),
             (RoutingMatch::Contains, t!("library-route-contains")),
@@ -332,7 +334,7 @@ impl RouteForm {
             .items_center()
             .gap(LIBRARY_LIST.control_gap)
             .px(LIBRARY_LIST.control_padding)
-            .rounded(theme.resolve_radius(LIBRARY_LIST.control_radius))
+            .rounded(theme.corner(|corners| corners.field, LIBRARY_LIST.control_radius))
             .bg(if self.picker.is_open() {
                 hover
             } else {
@@ -371,7 +373,9 @@ impl RouteForm {
     }
 
     fn render_buttons(&self, colors: LibraryColors, cx: &Context<Self>) -> gpui::Div {
-        let radius = cx.theme().resolve_radius(LIBRARY_LIST.control_radius);
+        let radius = cx
+            .theme()
+            .corner(|corners| corners.field, LIBRARY_LIST.control_radius);
         let hover = colors.pill_hover;
         let button = |id: &'static str, label: SharedString| {
             div()
@@ -444,7 +448,7 @@ impl Render for RouteForm {
                     .h(LIBRARY_LIST.control_height)
                     .mt(LIBRARY_DETAIL.form_gap)
                     .px(LIBRARY_LIST.control_padding)
-                    .rounded(theme.resolve_radius(LIBRARY_LIST.control_radius))
+                    .rounded(theme.corner(|corners| corners.field, LIBRARY_LIST.control_radius))
                     .bg(colors.pill)
                     .when(self.error, |el| {
                         el.shadow(vec![BoxShadow {

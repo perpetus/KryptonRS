@@ -94,14 +94,13 @@ impl CommandBarGeometry {
             anchor_valid.unwrap_or_default()
         };
 
-        let raw_radius = if address_only {
-            QUICK_WINDOW.radius
+        let corner_radius_dip = f32::from(if address_only {
+            theme.corner(|corners| corners.address, QUICK_WINDOW.radius)
         } else if attached {
-            theme.radii.pill
+            theme.resolve_radius(theme.radii.pill)
         } else {
-            theme.radii.overlay
-        };
-        let corner_radius_dip = f32::from(theme.resolve_radius(raw_radius));
+            theme.resolve_radius(theme.radii.overlay)
+        });
 
         let border_w = f32::from(OVERLAY.border_width);
         let input_height_dip = if attached {

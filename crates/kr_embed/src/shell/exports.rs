@@ -173,6 +173,7 @@ unsafe fn create(params: *const KrCreateParams, out: *mut KrShellUI) -> KrResult
             workspace_abi::install(&mut table);
             crate::boost_abi::install(&mut table);
             settings_abi::install(&mut table);
+            crate::look_abi::install(&mut table);
             crate::search_engines_abi::install(&mut table);
             crate::import_abi::install(&mut table);
             crate::containers_abi::install(&mut table);

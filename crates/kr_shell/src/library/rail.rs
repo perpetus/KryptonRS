@@ -93,7 +93,7 @@ impl LibraryPanel {
     ) -> AnyElement {
         let theme = cx.theme();
         let customizing = self.customizing();
-        let radius = theme.resolve_radius(LIBRARY.tab_radius);
+        let radius = theme.corner(|corners| corners.row, LIBRARY.tab_radius);
         let label = kr_i18n::text(library_section_text(section).fluent_id());
         let colors = look.colors;
         let group = label.clone();

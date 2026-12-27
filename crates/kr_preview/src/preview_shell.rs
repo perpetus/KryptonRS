@@ -1000,7 +1000,9 @@ impl Render for PreviewShell {
                 el.child(place(rect, self.toolbar_reveal.clone()))
             })
             .when(!library_region.is_empty(), |el| {
-                el.child(place(library_region, self.library.clone()))
+                // In the browser the panel is a window of its own, so the
+                // sidebar under it gets no input.
+                el.child(place(library_region, self.library.clone()).occlude())
             })
             .children(caption_strip)
     }

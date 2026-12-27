@@ -663,11 +663,14 @@ impl FlyoutWindowController {
         self.state.pending.get() || self.state.shown.get()
     }
 
+    /// Redraws the open card with its owner's current state. The redraw waits
+    /// for the running update to end, because a click inside the card is
+    /// already updating its window.
     pub(crate) fn notify_content(&self, cx: &mut App) {
         if self.state.shown.get()
             && let Some(popup) = self.state.popup.get()
         {
-            drop(popup.update(cx, |_, _, cx| cx.notify()));
+            cx.defer(move |cx| drop(popup.update(cx, |_, _, cx| cx.notify())));
         }
     }
 

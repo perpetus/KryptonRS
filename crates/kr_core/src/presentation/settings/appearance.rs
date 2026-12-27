@@ -7,6 +7,7 @@ use crate::model::{
         MenuMaterialKind, NewTabBehavior, SearchBarBehavior,
     },
     glass::GlassMode,
+    look::InterfaceLook,
     ui_text::{settings::SettingsText, theme::ThemeText},
 };
 use crate::presentation::appearance_controls::edit_appearance_controls;
@@ -16,6 +17,15 @@ pub const SETTINGS_COLOR_SCHEMES: [(ColorScheme, ThemeText); 3] = [
     (ColorScheme::System, ThemeText::ThemeSystem),
     (ColorScheme::Light, ThemeText::ThemeLight),
     (ColorScheme::Dark, ThemeText::ThemeDark),
+];
+
+/// The looks a user can choose.
+pub const SETTINGS_LOOKS: [(InterfaceLook, SettingsText); 5] = [
+    (InterfaceLook::System, SettingsText::InterfaceLookSystem),
+    (InterfaceLook::Windows, SettingsText::InterfaceLookWindows),
+    (InterfaceLook::MacOs, SettingsText::InterfaceLookMacOs),
+    (InterfaceLook::Gnome, SettingsText::InterfaceLookGnome),
+    (InterfaceLook::Plasma, SettingsText::InterfaceLookPlasma),
 ];
 
 /// Menu materials in the source order.

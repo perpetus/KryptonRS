@@ -13,6 +13,7 @@ use kr_core::{
             AnimationSpeed, MAXIMUM_INTERFACE_FONT, MINIMUM_INTERFACE_FONT, ReduceMotion, RowHeight,
         },
         layout::LayoutPrefs,
+        look::InterfaceLook,
         settings::{LayoutChoice, LayoutEdit},
     },
     presentation::settings::layout::{
@@ -35,6 +36,7 @@ use super::{
 
 pub(crate) type DropdownToggleHandler = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App)>;
 pub(crate) type AppearanceEditHandler = Rc<dyn Fn(AppearanceEdit, &mut Window, &mut App)>;
+pub(crate) type LookHandler = Rc<dyn Fn(InterfaceLook, &mut Window, &mut App)>;
 pub(crate) type InterfaceFontHandler = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub(crate) type LayoutChoiceHandler = Rc<dyn Fn(LayoutChoice, &mut Window, &mut App)>;
 pub(crate) type LayoutEditHandler = Rc<dyn Fn(LayoutEdit, &mut Window, &mut App)>;
@@ -45,6 +47,7 @@ pub(crate) type SidebarWidthHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 pub(crate) struct AppearanceCallbacks {
     pub open_dropdown: Option<SharedString>,
     pub on_toggle_dropdown: DropdownToggleHandler,
+    pub on_look: LookHandler,
     pub on_appearance_edit: AppearanceEditHandler,
     pub on_browser_setting: BrowserSettingHandler,
     pub on_action: SettingsActionHandler,
