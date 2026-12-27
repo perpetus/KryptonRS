@@ -94,7 +94,7 @@ impl Typography {
         Self {
             family: SharedString::new_static(FAMILY),
             settings_family: SharedString::new_static(SETTINGS_FAMILY),
-            icon_family: SharedString::new_static(ICON_FAMILY),
+            icon_family: SharedString::new_static(crate::symbol_font::FAMILY),
             shortcut_family: SharedString::new_static(SHORTCUT_FAMILY),
             emoji_family: SharedString::new_static(EMOJI_FAMILY),
             size: px(14.0),
@@ -139,16 +139,13 @@ const SETTINGS_FAMILY: &str = SETTINGS.font_family;
 const SETTINGS_FAMILY: &str = ".SystemUIFont";
 
 #[cfg(windows)]
-const ICON_FAMILY: &str = "Segoe Fluent Icons";
-#[cfg(not(windows))]
-const ICON_FAMILY: &str = ".SystemUIFont";
-
-#[cfg(windows)]
 const SHORTCUT_FAMILY: &str = APP_MENU.shortcut_family;
 #[cfg(not(windows))]
 const SHORTCUT_FAMILY: &str = ".SystemUIFont";
 
 #[cfg(windows)]
 const EMOJI_FAMILY: &str = WORKSPACE_PICKER.emoji_family;
-#[cfg(not(windows))]
-const EMOJI_FAMILY: &str = ".SystemUIFont";
+#[cfg(target_os = "macos")]
+const EMOJI_FAMILY: &str = "Apple Color Emoji";
+#[cfg(not(any(windows, target_os = "macos")))]
+const EMOJI_FAMILY: &str = "Noto Color Emoji";

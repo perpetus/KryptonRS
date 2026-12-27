@@ -234,6 +234,7 @@ pub static STYLE: LookStyle = LookStyle {
             navigation_item_height: px(36.0),
             navigation_icon_size: px(16.0),
             card_radius: px(12.0),
+            title_bar_height: px(46.0),
             ..SETTINGS
         },
     },

@@ -36,10 +36,16 @@ onboarding-search-body = What you type in the address field goes here first.
 onboarding-privacy-title = Decide what's shared
 onboarding-privacy-body = These features stay off until you turn them on. You can change them later in Settings.
 onboarding-default-title = Make Krypton your default?
-onboarding-default-body = Links from other apps will open in Krypton. Windows will ask you to confirm.
+onboarding-default-body = { SYSTEM() ->
+    [windows] Links from other apps will open in Krypton. Windows will ask you to confirm.
+   *[other] Links from other apps will open in Krypton. Your system may ask you to confirm.
+}
 onboarding-make-default = Make default
 onboarding-not-now = Not now
-onboarding-default-waiting = Waiting for Windows…
+onboarding-default-waiting = { SYSTEM() ->
+    [windows] Waiting for Windows…
+   *[other] Waiting for your system…
+}
 onboarding-default-done = Krypton is your default browser
 onboarding-ready-title = This is Krypton.
 onboarding-ready-body = Type where you'd like to go.

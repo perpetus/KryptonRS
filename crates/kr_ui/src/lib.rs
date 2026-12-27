@@ -41,6 +41,7 @@ pub mod settings_card;
 pub mod slider;
 pub mod spell_check;
 pub mod sprite_icon;
+mod symbol_font;
 pub mod text_input;
 pub mod text_menu;
 pub mod text_trim;
@@ -85,6 +86,7 @@ pub use spell_check::{
     init_spell_checker, spell_checker,
 };
 pub use sprite_icon::{Sprite, SpriteIcon, SpriteStripCache};
+pub use symbol_font::offers_symbol;
 pub use text_input::{
     TextInput, TextInputContextItem, TextInputContextMenu, TextInputPolicy, TextInputScope,
     TextInputVariant,

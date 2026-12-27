@@ -648,6 +648,10 @@ impl ShellHost for EmbedHost {
         native_handle(window).is_some_and(platform::settings_window::outside_press)
     }
 
+    fn hides_tool_windows(&self) -> bool {
+        cfg!(target_os = "windows")
+    }
+
     fn tool_window_visibility_changed(&self, kind: ToolWindowKind, window: &Window, visible: bool) {
         let Some(hwnd) = native_handle(window) else {
             return;

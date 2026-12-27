@@ -17,7 +17,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use fluent_bundle::{FluentResource, concurrent::FluentBundle};
+use fluent_bundle::{FluentResource, FluentValue, concurrent::FluentBundle};
 use gpui::SharedString;
 
 pub use argument::Argument;
@@ -32,6 +32,15 @@ type Bundle = FluentBundle<FluentResource>;
 /// One bundle per locale, parsed the first time a lookup needs it. A normal run
 /// only parses the active locale and English.
 static BUNDLES: [OnceLock<Bundle>; LOCALE_COUNT] = [const { OnceLock::new() }; LOCALE_COUNT];
+
+/// What `SYSTEM()` selects on in messages that name the system or its keys.
+const SYSTEM: &str = if cfg!(target_os = "windows") {
+    "windows"
+} else if cfg!(target_os = "macos") {
+    "macos"
+} else {
+    "linux"
+};
 
 /// Ids already reported missing, so a message drawn every frame warns once.
 static MISSING: Mutex<BTreeSet<Box<str>>> = Mutex::new(BTreeSet::new());
@@ -111,6 +120,9 @@ fn bundle(locale: &locale::Locale) -> Bundle {
     // change direction are isolated where they're made instead, so ordinary
     // text stays clean.
     bundle.set_use_isolating(false);
+    if let Err(error) = bundle.add_function("SYSTEM", |_, _| FluentValue::from(SYSTEM)) {
+        log::error!("i18n: cannot add SYSTEM(): {error}");
+    }
     for &(name, source) in locale.sources {
         let resource = match FluentResource::try_new(source.to_owned()) {
             Ok(resource) => resource,

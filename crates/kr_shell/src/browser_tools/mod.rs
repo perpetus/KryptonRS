@@ -17,7 +17,7 @@ use gpui::{
 };
 use kr_ui::tokens::settings::BROWSER_TOOLS;
 
-use crate::{Browser, DirtySignal, ShellHost, ShellSession, ToolWindowKind};
+use crate::{Browser, DirtySignal, ShellHost, ShellSession, ToolWindowKind, chrome::window_frame};
 
 use self::tasks_view::TaskManagerView;
 
@@ -64,6 +64,10 @@ impl BrowserToolsHost {
 
     pub(crate) fn destroy(&mut self, cx: &mut App) {
         self.allow_close.set(true);
+        self.close(cx);
+    }
+
+    fn close(&mut self, cx: &mut App) {
         self.tasks_visible = false;
         if let Some(window) = self.tasks_window.take() {
             drop(window.update(cx, |_, window, _| window.remove_window()));
@@ -84,7 +88,9 @@ impl BrowserToolsHost {
 
     fn sync_tasks(&mut self, open: bool, serial: u32, cx: &mut Context<Self>) {
         if !open {
-            if self.tasks_visible {
+            if !self.host.hides_tool_windows() {
+                self.close(cx);
+            } else if self.tasks_visible {
                 self.tasks_visible = false;
                 if let Some(window) = self.tasks_window {
                     let host = Rc::clone(&self.host);
@@ -191,7 +197,13 @@ fn tool_window_options(title: gpui::SharedString) -> WindowOptions {
         is_movable: true,
         is_resizable: true,
         is_minimizable: true,
-        window_background: WindowBackgroundAppearance::Opaque,
+        window_background: if cfg!(target_os = "linux") {
+            // The frame's shadow and corners need it.
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
+        window_decorations: window_frame::decorations(),
         ..WindowOptions::default()
     }
 }

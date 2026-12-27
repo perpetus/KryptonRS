@@ -19,7 +19,10 @@ use kr_ui::{
     tokens::{menus::APP_MENU, settings::BROWSER_TOOLS},
 };
 
-use crate::{Browser, ShellSession};
+use crate::{
+    Browser, ShellSession,
+    chrome::window_frame::{WindowFrame, framed, title_bar},
+};
 
 use super::icons::task_icon_role;
 
@@ -272,8 +275,9 @@ impl TaskManagerView {
 }
 
 impl Render for TaskManagerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let frame = WindowFrame::titled(window, theme);
         let bg = theme.palette.window_background;
         let surface = theme.palette.overlay;
         let border = theme.palette.overlay_border;
@@ -312,12 +316,15 @@ impl Render for TaskManagerView {
         let list_view = cx.entity();
         let row_inline = cx.theme().sizes.app_menu.row_padding_inline;
 
-        div()
+        let close = self.session.clone();
+        let content = div()
             .id("task-manager-root")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key_down))
+            .relative()
             .size_full()
             .p(BROWSER_TOOLS.padding)
+            .pt(BROWSER_TOOLS.padding.max(frame.strip))
             .bg(bg)
             .text_color(text)
             .font_family(font_family)
@@ -643,6 +650,15 @@ impl Render for TaskManagerView {
                             .child(end_label),
                     ),
             )
+            .children(title_bar(frame, text, move |_, cx| {
+                if let Some(session) = close.upgrade() {
+                    cx.defer(move |cx| {
+                        session.update(cx, ShellSession::dismiss_task_manager);
+                    });
+                }
+            }))
+            .into_any_element();
+        framed(frame, content, window, cx.theme())
     }
 }
 

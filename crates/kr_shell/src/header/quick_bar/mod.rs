@@ -30,10 +30,7 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, FocusStop, Icon, IconArtwork, IconButton, IconRole, Theme,
-    tokens::{
-        chrome::CAPTION,
-        settings::{QUICK_WINDOW, QuickWindowPalette},
-    },
+    tokens::settings::{QUICK_WINDOW, QuickWindowPalette},
 };
 
 use self::{
@@ -471,7 +468,7 @@ impl Render for QuickBar {
             px(0.0)
         };
         let promote_width = (px(layout.toolbar.width)
-            - CAPTION.button_width * 3.0
+            - captions::width(theme)
             - QUICK_WINDOW.gap
             - back_width
             - QUICK_WINDOW.address_minimum_width)
@@ -514,19 +511,26 @@ impl Render for QuickBar {
                 .child(captions::render(
                     &host,
                     content.maximized,
+                    window.is_window_active(),
                     colors.icon,
                     theme,
                 ))
         });
+        let (first, last) = if captions::leading(theme) {
+            (captions, None)
+        } else {
+            (None, captions)
+        };
         div()
             .relative()
             .size_full()
             .flex()
             .items_center()
             .child(self.pass_probe())
+            .children(first)
             .children(navigation)
             .child(address)
-            .children(captions)
+            .children(last)
             .into_any_element()
     }
 }

@@ -21,8 +21,8 @@ use kr_core::{
 };
 use kr_ui::{
     ActiveTheme as _, BUNDLED_FONTS, ComboBox, ComboBoxItem, CornerStyle as UiCornerStyle,
-    IconPack as UiIconPack, IconRole, LayoutPreview, RadioCard, SegmentedChoice, SettingsCard,
-    SettingsRow, SettingsSectionView, Spacing, TextInput, ToggleSwitch,
+    IconPack as UiIconPack, IconRole, InstalledFonts, LayoutPreview, RadioCard, SegmentedChoice,
+    SettingsCard, SettingsRow, SettingsSectionView, Spacing, TextInput, ToggleSwitch,
     assets::icon_pack_asset_path,
     tokens::settings::{APPEARANCE_CONTROLS, SETTINGS, SETTINGS_LAYOUT_PREVIEW},
 };
@@ -235,6 +235,29 @@ pub(crate) fn render_corners_section(
         .into_any_element()
 }
 
+/// The system's own fonts that the picker offers.
+fn installed_fonts(cx: &App) -> Vec<&'static str> {
+    if cfg!(target_os = "windows") {
+        // Every Windows that Krypton runs on has them.
+        return vec!["Segoe UI Variable", "Segoe UI", "Calibri", "Arial"];
+    }
+    InstalledFonts::among(
+        &[
+            "Adwaita Sans",
+            "Cantarell",
+            "Noto Sans",
+            "Ubuntu Sans",
+            "Ubuntu",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Helvetica Neue",
+            "Avenir Next",
+            "Arial",
+        ],
+        cx,
+    )
+}
+
 /// Renders Font & Interface controls (interface font picker, font size stepper,
 /// row height, reduce motion, animation speed).
 #[expect(
@@ -270,12 +293,14 @@ pub(crate) fn render_interface_section(
             items.push(ComboBoxItem::with_font(spec.name, spec.family));
             values.push(Some(spec.family.to_owned()));
         }
-        items.push(ComboBoxItem::header(kr_i18n::t!(
-            "settings-installed-fonts"
-        )));
-        values.push(None);
-        let system_fonts = ["Segoe UI Variable", "Segoe UI", "Calibri", "Arial"];
-        for fam in system_fonts {
+        let installed = installed_fonts(cx);
+        if !installed.is_empty() {
+            items.push(ComboBoxItem::header(kr_i18n::t!(
+                "settings-installed-fonts"
+            )));
+            values.push(None);
+        }
+        for fam in installed {
             if current_font.eq_ignore_ascii_case(fam) {
                 selected = items.len();
             }

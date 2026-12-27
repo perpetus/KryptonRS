@@ -20,6 +20,10 @@ role/accent mapping tables in `assets/icons/packs/roles/*.json` and
 | Tabler Icons | `@tabler/icons` `3.49.0` | MIT | [assets/icons/packs/tabler/LICENSE](assets/icons/packs/tabler/LICENSE) | <https://github.com/tabler/tabler-icons> |
 | Radix Icons | `@radix-ui/react-icons` `1.3.2` | MIT | [assets/icons/packs/radix/LICENSE](assets/icons/packs/radix/LICENSE) | <https://github.com/radix-ui/icons> |
 
+`crates/kr_ui/assets/krypton-symbols.ttf`, the symbol font of systems other than
+Windows, is made of drawings from the same Fluent System Icons package by
+`tools/gen_symbol_font.py`, under the same MIT license.
+
 ## Chrome SVGs, Library sprite strips, and theme grain (`assets/icons/`, `assets/textures/`)
 
 The standalone SVGs in `assets/icons/*.svg` (except `globe.svg`, noted below,

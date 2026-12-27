@@ -209,6 +209,12 @@ pub trait ShellHost: 'static {
         false
     }
 
+    /// Whether the host hides a tool window that is dismissed and shows it
+    /// again later. Elsewhere it is closed and opened anew.
+    fn hides_tool_windows(&self) -> bool {
+        false
+    }
+
     /// Notifies the host when a top-level tool window becomes visible or hides
     /// so `kr_embed` can show/hide it and queue a hover refresh on hide.
     fn tool_window_visibility_changed(

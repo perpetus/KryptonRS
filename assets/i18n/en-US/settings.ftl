@@ -49,7 +49,10 @@ settings-privacy-help = Control optional features and manage site access.
 settings-search-help = Choose the search engine used by the address field.
 settings-downloads-help = Choose where downloaded files are saved.
 settings-languages-help = The browser manages preferred languages, translation, and spell check.
-settings-accessibility-help = Native controls follow Windows text scaling, contrast, and motion preferences.
+settings-accessibility-help = { SYSTEM() ->
+    [windows] Native controls follow Windows text scaling, contrast, and motion preferences.
+   *[other] Controls follow the system's text scaling, contrast, and motion preferences.
+}
 settings-about-help = Product information comes from the browser running this window.
 settings-default-browser = Default browser
 settings-is-default = Krypton is your default browser
@@ -97,7 +100,10 @@ settings-browser-settings = Open browser settings
 settings-version = Version
 settings-build = Build
 settings-no-results = No matching settings
-settings-menu-help = Choose the material used behind menus. Availability follows Windows transparency settings.
+settings-menu-help = { SYSTEM() ->
+    [windows] Choose the material used behind menus. Availability follows Windows transparency settings.
+   *[other] Choose the material used behind menus. Availability follows the system's transparency settings.
+}
 settings-compact-help = Hide browser bars until you move the pointer to their edge.
 settings-pin-help = Keep this bar visible while compact mode is enabled.
 settings-hover-help = Choose the information shown when you hover over a tab.
@@ -201,8 +207,14 @@ settings-installed-fonts = Installed fonts
 settings-icons-description = Changes the style of icons across Krypton.
 settings-two-tone-icons = Two-tone icons
 settings-two-tone-icons-description = Colours part of each icon with the accent colour
-settings-windows-accent = Use Windows accent colour
-settings-windows-accent-description = Two-tone icons and switches use your Windows accent colour
+settings-windows-accent = { SYSTEM() ->
+    [windows] Use Windows accent colour
+   *[other] Use the system accent colour
+}
+settings-windows-accent-description = { SYSTEM() ->
+    [windows] Two-tone icons and switches use your Windows accent colour
+   *[other] Two-tone icons and switches use your system's accent colour
+}
 settings-menu-density = Menu density
 settings-menu-density-detail = Changes the size and spacing of native browser menus.
 settings-menu-density-minimal = Minimal

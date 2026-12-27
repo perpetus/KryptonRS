@@ -5,6 +5,7 @@ mod backdrop_spike;
 mod fake_browser;
 mod fake_folders;
 mod fake_library;
+mod fake_settings;
 mod options;
 mod preview_shell;
 

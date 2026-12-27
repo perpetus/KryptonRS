@@ -5,7 +5,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::prelude::*;
-use gpui::{Div, Pixels, Rgba, Role, SharedString, Stateful, div, px};
+use gpui::{App, Div, Pixels, Rgba, Role, SharedString, Stateful, Window, div, px};
 use kr_core::{
     layout::shell_layout::ShellLayout,
     model::window::{WindowCommand, WindowFlag},
@@ -24,7 +24,7 @@ const MAXIMIZE: &str = "\u{E922}";
 const RESTORE: &str = "\u{E923}";
 const CLOSE: &str = "\u{E8BB}";
 
-pub(super) struct WindowButton {
+pub(crate) struct WindowButton {
     pub id: &'static str,
     pub label: SharedString,
     glyph: &'static str,
@@ -35,7 +35,7 @@ pub(super) struct WindowButton {
 
 /// How a bar draws its buttons. Close brings its own fills.
 #[derive(Clone, Copy)]
-pub(super) struct ButtonLook {
+pub(crate) struct ButtonLook {
     pub ink: Rgba,
     pub hover: Rgba,
     pub pressed: Rgba,
@@ -43,7 +43,7 @@ pub(super) struct ButtonLook {
 }
 
 /// Minimize, maximize or restore, and close.
-pub(super) fn window_buttons(ids: [&'static str; 3], maximized: bool) -> [WindowButton; 3] {
+pub(crate) fn window_buttons(ids: [&'static str; 3], maximized: bool) -> [WindowButton; 3] {
     let [minimize, toggle, close] = ids;
     let (toggle_glyph, toggle_icon, toggle_label) = if maximized {
         (RESTORE, "window-restore", t!("window-restore"))
@@ -75,19 +75,31 @@ pub(super) fn window_buttons(ids: [&'static str; 3], maximized: bool) -> [Window
     ]
 }
 
+/// Sends `command` to the browser's window.
+pub(super) fn send(
+    command: WindowCommand,
+    browser: &Rc<dyn Browser>,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let browser = Rc::clone(browser);
+    move |_, cx| {
+        let browser = Rc::clone(&browser);
+        cx.defer(move |cx| browser.window_command(command, cx));
+    }
+}
+
 impl WindowButton {
     /// `held` is set while the system reports the pointer on the button, and
     /// says whether it is pressed. The button follows its own pointer events
     /// otherwise.
-    pub(super) fn render(
+    pub(crate) fn render(
         &self,
         look: ButtonLook,
         held: Option<bool>,
-        browser: &Rc<dyn Browser>,
+        press: impl Fn(&mut Window, &mut App) + 'static,
         theme: &Theme,
     ) -> Stateful<Div> {
-        let (id, glyph, command) = (self.id, self.glyph, self.command);
-        let close = command == WindowCommand::Close && !theme.system.high_contrast;
+        let (id, glyph) = (self.id, self.glyph);
+        let close = self.command == WindowCommand::Close && !theme.system.high_contrast;
         let (hover, pressed) = if close {
             (CAPTION.close_hover, CAPTION.close_pressed)
         } else {
@@ -116,7 +128,6 @@ impl WindowButton {
         } else {
             look.ink
         };
-        let browser = Rc::clone(browser);
         div()
             .id(id)
             .role(Role::Button)
@@ -129,10 +140,7 @@ impl WindowButton {
             .when_some(held, |el, down| el.bg(if down { pressed } else { hover }))
             .hover(move |el| el.bg(hover))
             .active(move |el| el.bg(pressed))
-            .on_click(move |_, _, cx| {
-                let browser = Rc::clone(&browser);
-                cx.defer(move |cx| browser.window_command(command, cx));
-            })
+            .on_click(move |_, window, cx| press(window, cx))
             .child(mark(ink).when(close, |el| el.group_hover(id, |el| el.opacity(0.0))))
             .when(close, |el| {
                 el.child(
@@ -187,7 +195,7 @@ pub(super) fn joined_buttons(
                 .map(|pointer| pointer.pressed);
             let corner = button.command == WindowCommand::Close && !over_sidebar;
             button
-                .render(look, held, browser, theme)
+                .render(look, held, send(button.command, browser), theme)
                 .when(corner, |el| el.rounded_tr(px(layout.card_radius)))
                 .child(window_button_probe(Rc::clone(collector), index))
         })

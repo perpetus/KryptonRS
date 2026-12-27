@@ -13,7 +13,7 @@ use crate::ActiveTheme as _;
 use crate::color::with_opacity;
 use crate::icon::{Icon, IconRole, IconSurface, IconView};
 use crate::layout_rounding::round_layout;
-use crate::tokens::menus::{APP_MENU, CONTEXT_MENU, MenuDensity};
+use crate::tokens::menus::{CONTEXT_MENU, MenuDensity};
 
 /// Click callback fired when an enabled menu row is activated.
 type MenuClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -219,6 +219,7 @@ impl RenderOnce for MenuRow {
         } else {
             theme.palette.menu_disabled
         };
+        let shortcut_family = theme.typography.shortcut_family.clone();
         let shortcut_color = if self.enabled {
             with_opacity(ink, ink.a * theme.sizes.app_menu.accelerator_opacity)
         } else {
@@ -350,7 +351,7 @@ impl RenderOnce for MenuRow {
                         .flex_none()
                         .ml(CONTEXT_MENU.shortcut_leading_gap)
                         .mr(CONTEXT_MENU.shortcut_trailing_gap)
-                        .font_family(SharedString::new_static(APP_MENU.shortcut_family))
+                        .font_family(shortcut_family)
                         .text_size(font_size)
                         .text_color(shortcut_color)
                         .child(shortcut),

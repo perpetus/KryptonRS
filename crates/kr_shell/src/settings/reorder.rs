@@ -1,8 +1,8 @@
 //! The parts shared by Settings lists whose rows can be dragged into a new order.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Div, ElementId, Stateful, div, px};
-use kr_ui::{Icon, IconRole, IconView, tokens::workspace::CONTAINERS};
+use gpui::{AnyElement, App, Div, ElementId, Rgba, Stateful, Window, div, px};
+use kr_ui::{ActiveTheme as _, tokens::workspace::CONTAINERS};
 
 use super::style::SettingsStyle;
 
@@ -24,11 +24,27 @@ pub(crate) fn drag_grip(id: impl Into<ElementId>, style: SettingsStyle) -> State
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            IconView::new(Icon::Role(IconRole::LayoutRows))
-                .size(px(12.0))
-                .color(style.secondary),
-        )
+        .child(GripDots {
+            ink: style.secondary,
+        })
+}
+
+/// The grip's symbol, from the font that the system's symbols come from.
+#[derive(IntoElement)]
+struct GripDots {
+    ink: Rgba,
+}
+
+impl RenderOnce for GripDots {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        const DOTS: &str = "\u{E76F}";
+        div()
+            .font_family(cx.theme().typography.icon_family.clone())
+            .text_size(CONTAINERS.glyph_size)
+            .line_height(CONTAINERS.glyph_size)
+            .text_color(self.ink)
+            .child(DOTS)
+    }
 }
 
 /// The line on the row at `index` when the dragged row would land there. The

@@ -5,16 +5,19 @@
 //! desktop look.
 
 use gpui::{App, px};
-use kr_core::model::{
-    appearance::{
-        AppearanceFlag, AppearancePrefs, IconPack as CoreIconPack, MenuDensity as CoreMenuDensity,
-        menu_density_of,
+use kr_core::{
+    metrics::look::ChromeMetrics,
+    model::{
+        appearance::{
+            AppearanceFlag, AppearancePrefs, IconPack as CoreIconPack,
+            MenuDensity as CoreMenuDensity, menu_density_of,
+        },
+        appearance_controls::{
+            AnimationSpeed, CornerStyle as CoreCornerStyle, ReduceMotion as CoreReduceMotion,
+            RowHeight as CoreRowHeight,
+        },
+        look::ResolvedLook,
     },
-    appearance_controls::{
-        AnimationSpeed, CornerStyle as CoreCornerStyle, ReduceMotion as CoreReduceMotion,
-        RowHeight as CoreRowHeight,
-    },
-    look::ResolvedLook,
 };
 use kr_ui::{
     Appearance, AppearanceSettings, BUNDLED_FONTS, BundledFontLoader, BundledFontState,
@@ -100,6 +103,18 @@ pub const fn theme_look(look: ResolvedLook) -> Look {
         ResolvedLook::Gnome => Look::Gnome,
         ResolvedLook::Plasma => Look::Plasma,
     }
+}
+
+/// The layout's half of the theme's look.
+#[must_use]
+pub(crate) const fn look_metrics(look: Look) -> &'static ChromeMetrics {
+    match look {
+        Look::Windows => ResolvedLook::Windows,
+        Look::MacOs => ResolvedLook::MacOs,
+        Look::Gnome => ResolvedLook::Gnome,
+        Look::Plasma => ResolvedLook::Plasma,
+    }
+    .metrics()
 }
 
 /// The look's spacing and corners, with the sizes that the layout maths uses

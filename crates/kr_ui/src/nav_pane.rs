@@ -43,6 +43,7 @@ pub struct SettingsNavPane {
     secondary_color: Rgba,
     accent_color: Rgba,
     footer: Option<AnyElement>,
+    top_room: Pixels,
     on_select: Option<NavSelectHandler>,
     on_toggle_pane: Option<NavActionHandler>,
     on_double_click: Option<NavActionHandler>,
@@ -75,6 +76,7 @@ impl SettingsNavPane {
             secondary_color,
             accent_color,
             footer: None,
+            top_room: px(8.0),
             on_select: None,
             on_toggle_pane: None,
             on_double_click: None,
@@ -85,6 +87,13 @@ impl SettingsNavPane {
     #[must_use]
     pub fn footer(mut self, footer: impl IntoElement) -> Self {
         self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    /// Space above the items, for window buttons that lie over the pane.
+    #[must_use]
+    pub const fn top_room(mut self, room: Pixels) -> Self {
+        self.top_room = room;
         self
     }
 
@@ -137,7 +146,7 @@ impl RenderOnce for SettingsNavPane {
             .h_full()
             .flex()
             .flex_col()
-            .pt(px(8.0))
+            .pt(self.top_room)
             .pb(px(8.0))
             .when(!expanded, |el| {
                 el.child(

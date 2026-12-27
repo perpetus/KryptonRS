@@ -36,7 +36,7 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, App, AsyncApp, Bounds, ClickEvent, Context, Entity,
     FocusHandle, Focusable as _, KeyDownEvent, MouseButton, MouseDownEvent, Role, ScrollHandle,
     SharedString, Subscription, TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowHandle, WindowKind, WindowOptions, div, point, px, size,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, px, size,
 };
 use kr_core::{
     core::ids::{PrivacyFeatureId, SpaceId},
@@ -55,7 +55,9 @@ use kr_ui::{
 };
 
 use crate::{
-    Browser, DirtySignal, ShellHost, ShellSession, ToolWindowKind, host::forward_unhandled_root_key,
+    Browser, DirtySignal, ShellHost, ShellSession, ToolWindowKind,
+    chrome::window_frame::{self, CaptionButtons, FrameButtons, TitleStrip, WindowFrame, framed},
+    host::forward_unhandled_root_key,
 };
 
 use self::{
@@ -73,7 +75,7 @@ use self::{
     privacy::{PrivacyCallbacks, render_privacy},
     search::search_settings,
     shortcuts::{ShortcutCallbacks, ShortcutsUiState, keystroke_to_chord, render_shortcuts},
-    style::SettingsStyle,
+    style::{SettingsStyle, navigation_fill},
     workspaces::{WorkspaceDialogDraft, WorkspacesCallbacks, render_workspaces},
 };
 
@@ -117,6 +119,10 @@ impl SettingsHost {
 
     pub(crate) fn destroy(&mut self, cx: &mut App) {
         self.allow_close.set(true);
+        self.close(cx);
+    }
+
+    fn close(&mut self, cx: &mut App) {
         self.visible = false;
         if let Some(window) = self.window.take() {
             drop(window.update(cx, |_, window, cx| {
@@ -137,7 +143,9 @@ impl SettingsHost {
             (state.open, state.open_serial)
         };
         if !open {
-            if self.visible {
+            if !self.host.hides_tool_windows() {
+                self.close(cx);
+            } else if self.visible {
                 self.visible = false;
                 if let Some(window) = self.window {
                     let host = Rc::clone(&self.host);
@@ -269,7 +277,15 @@ fn settings_window_options(title: SharedString) -> WindowOptions {
         // C++ Settings uses Mica; only the navigation pane shows it, because
         // the content pane takes the opaque Settings background
         // (`settings_window.cpp:93, 136-140`).
-        window_background: WindowBackgroundAppearance::MicaBackdrop,
+        window_background: if cfg!(windows) {
+            WindowBackgroundAppearance::MicaBackdrop
+        } else if cfg!(target_os = "linux") {
+            // The frame's shadow and corners need it.
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        },
+        window_decorations: window_frame::decorations(),
         window_min_size: Some(size(SETTINGS.minimum_width, SETTINGS.minimum_height)),
         ..WindowOptions::default()
     }
@@ -308,7 +324,7 @@ pub struct SettingsView {
 /// Creates a standalone [`SettingsView`] entity attached to `session`.
 pub fn mount_settings(
     session: &Entity<ShellSession>,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> Entity<SettingsView> {
     let browser = Rc::clone(session.read(cx).browser());
@@ -348,9 +364,13 @@ impl SettingsView {
         browser: Rc<dyn Browser>,
         host: Rc<dyn ShellHost>,
         allow_close: Rc<Cell<bool>>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        if cfg!(not(target_os = "windows")) {
+            // The font list offers only what is installed.
+            kr_ui::InstalledFonts::list(cx);
+        }
         let search_input = cx.new(|cx| {
             let mut input = TextInput::new(
                 "settings-search-input",
@@ -457,7 +477,9 @@ impl SettingsView {
         let shortcuts_search_sub = cx.observe(&shortcuts_search_input, |_, _, cx| {
             cx.notify();
         });
-        let mut subscriptions = vec![search_sub, shortcuts_search_sub];
+        // The frame shows whether the window is the active one.
+        let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
+        let mut subscriptions = vec![search_sub, shortcuts_search_sub, activation];
         if let Some(session_entity) = session.upgrade() {
             let signal = session_entity.read(cx).settings_signal();
             subscriptions.push(cx.observe(&signal, |this, _, cx| {
@@ -607,7 +629,8 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = SettingsStyle::resolve(cx);
         let theme = cx.theme();
-        let viewport_w = window.viewport_size().width;
+        let frame = WindowFrame::seamless(window, theme);
+        let viewport_w = frame.content_width(window);
         let can_expand = viewport_w >= SETTINGS.expanded_threshold;
         let query = self.search_input.read(cx).value().to_owned();
         let hits = if self.search_open {
@@ -1197,6 +1220,7 @@ impl Render for SettingsView {
             style.accent,
         )
         .footer(search_footer)
+        .top_room(if frame.leading { frame.strip } else { px(8.0) })
         .on_select(move |idx, _, cx| {
             if let Some(&target) = sections_copy.get(idx) {
                 nav_select_entity.update(cx, |this, cx| {
@@ -1317,12 +1341,21 @@ impl Render for SettingsView {
 
         let privacy_confirm_id = privacy_confirm.as_ref().map(|(id, _)| *id);
         let privacy_confirm_overlay = privacy_confirm.map(|(_, el)| el);
-        div()
+        let close = cx.weak_entity();
+        // Only what lies free of the navigation's items moves the window.
+        let strip_left = if frame.leading {
+            px(0.0)
+        } else if pane_open && nav_mode == NavPaneMode::Expanded {
+            SETTINGS.navigation_width
+        } else {
+            SETTINGS.navigation_compact_width
+        };
+        let content = div()
             .id("settings-root")
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
-            .when(style.high_contrast, |el| el.bg(style.background))
+            .when_some(navigation_fill(theme, &style), Styled::bg)
             .text_color(style.foreground)
             .flex()
             .flex_row()
@@ -1420,68 +1453,19 @@ impl Render for SettingsView {
                     .pb(page_pad)
                     .child(animated_content),
             )
-            .child(settings_caption_close(
+            .child(TitleStrip::new(frame, strip_left))
+            .child(CaptionButtons::new(
+                frame,
+                FrameButtons::Close,
                 style.foreground,
-                cx.theme().typography.icon_family.clone(),
+                move |_, cx| {
+                    let _closed = close.update(cx, |this, cx| this.request_close(cx));
+                },
             ))
             .when_some(privacy_confirm_overlay, ParentElement::child)
             .when_some(container_dialog_overlay, ParentElement::child)
             .when_some(workspace_dialog_overlay, ParentElement::child)
-            .into_any_element()
+            .into_any_element();
+        framed(frame, content, window, cx.theme())
     }
-}
-
-/// The Windows caption close button C++ Settings gets from its system title
-/// bar: Segoe Fluent Icons `ChromeClose` (U+E8BB), not the chrome icon pack.
-fn settings_caption_close(ink: gpui::Rgba, icon_family: SharedString) -> impl IntoElement {
-    const CHROME_CLOSE: &str = "\u{E8BB}";
-    let tokens = kr_ui::tokens::chrome::CAPTION;
-    let glyph = move |color: gpui::Rgba| {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .font_family(icon_family.clone())
-            .text_size(tokens.glyph_size)
-            .line_height(tokens.glyph_size)
-            .text_color(color)
-            .child(CHROME_CLOSE)
-    };
-    div()
-        .id("settings-caption-close")
-        .role(Role::Button)
-        .aria_label(kr_i18n::t!("window-close-window"))
-        .window_control_area(WindowControlArea::Close)
-        .absolute()
-        .top_0()
-        .right_0()
-        .w(tokens.button_width)
-        .h(SETTINGS.title_bar_height)
-        .flex()
-        .items_center()
-        .justify_center()
-        .group("settings-caption")
-        .hover(move |el| el.bg(tokens.close_hover))
-        .active(move |el| el.bg(tokens.close_pressed))
-        .child(
-            div()
-                .relative()
-                .size(tokens.glyph_size)
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .group_hover("settings-caption", |el| el.opacity(0.0))
-                        .child(glyph(ink)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(0.0)
-                        .group_hover("settings-caption", |el| el.opacity(1.0))
-                        .child(glyph(tokens.close_glyph_hover)),
-                ),
-        )
 }

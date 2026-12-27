@@ -12,7 +12,7 @@ pub(crate) mod tab_motion;
 pub(crate) mod tab_strip;
 pub(crate) mod tab_strip_shapes;
 pub(crate) mod top_chrome;
-mod window_buttons;
+pub(crate) mod window_buttons;
 
 use std::{cell::RefCell, rc::Rc};
 

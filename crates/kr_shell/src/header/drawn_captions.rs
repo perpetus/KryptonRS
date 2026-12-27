@@ -1,10 +1,8 @@
 //! The window buttons in the look's own style, in whichever bar the layout
 //! puts them.
 
-use std::rc::Rc;
-
 use gpui::prelude::*;
-use gpui::{Div, Pixels, Rgba, Role, SharedString, Stateful, div, px, svg};
+use gpui::{App, Div, Pixels, Rgba, Role, SharedString, Stateful, Window, div, px, svg};
 use kr_core::{
     core::geometry::Rect,
     layout::drawn_captions::CaptionHome,
@@ -18,9 +16,9 @@ use kr_ui::{
 
 use super::{
     ToolbarColors,
-    window_buttons::{ButtonLook, WindowButton, window_buttons},
+    window_buttons::{ButtonLook, WindowButton, send, window_buttons},
 };
-use crate::{Browser, ShellSession};
+use crate::ShellSession;
 
 /// Pointing at one of the Mac look's buttons lights all three.
 const GROUP: &str = "window-buttons";
@@ -75,14 +73,20 @@ pub(crate) fn render(
                         height,
                     },
                     held,
-                    browser,
+                    send(command, browser),
                     theme,
                 ),
                 Some(style) => {
                     let paint =
                         Paint::resolve(&style.captions, command, colors.icon, active, theme);
                     paint
-                        .button(button, &style.captions, held, pointer.is_some(), browser)
+                        .button(
+                            button,
+                            &style.captions,
+                            held,
+                            pointer.is_some(),
+                            send(command, browser),
+                        )
                         .w(width)
                         .h(height)
                 }
@@ -100,6 +104,24 @@ pub(crate) fn render(
             .group(GROUP)
             .children(buttons.into_iter().flatten()),
     )
+}
+
+/// One button of a window that isn't the browser's.
+pub(crate) fn separate_button(
+    button: &WindowButton,
+    sizes: &CaptionSizes,
+    ink: Rgba,
+    active: bool,
+    press: impl Fn(&mut Window, &mut App) + 'static,
+    theme: &Theme,
+) -> Stateful<Div> {
+    Paint::resolve(sizes, button.command, ink, active, theme)
+        .button(button, sizes, None, false, press)
+}
+
+/// Lights the buttons inside together, where the look does that.
+pub(crate) fn lit_together(row: Div) -> Div {
+    row.group(GROUP)
 }
 
 impl Paint {
@@ -191,10 +213,10 @@ impl Paint {
         sizes: &CaptionSizes,
         held: Option<bool>,
         near: bool,
-        browser: &Rc<dyn Browser>,
+        press: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
         let (hover, pressed, symbol_hover) = (self.hover, self.pressed, self.symbol_hover);
-        let (id, command) = (button.id, button.command);
+        let id = button.id;
         let lit = held.is_some() || (near && self.lights_together);
         let hovers = if self.lights_together { GROUP } else { id };
         let fill = match held {
@@ -202,7 +224,6 @@ impl Paint {
             _ if lit => hover,
             _ => self.rest,
         };
-        let browser = Rc::clone(browser);
         div()
             .id(id)
             .role(Role::Button)
@@ -213,10 +234,7 @@ impl Paint {
             .justify_center()
             .group(id)
             .opacity(self.opacity)
-            .on_click(move |_, _, cx| {
-                let browser = Rc::clone(&browser);
-                cx.defer(move |cx| browser.window_command(command, cx));
-            })
+            .on_click(move |_, window, cx| press(window, cx))
             .child(
                 div()
                     .id("disc")

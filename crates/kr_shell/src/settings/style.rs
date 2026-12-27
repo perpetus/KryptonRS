@@ -114,6 +114,18 @@ impl SettingsStyle {
     }
 }
 
+/// The fill behind the navigation. `None` lets Windows' material through.
+#[must_use]
+pub(crate) fn navigation_fill(theme: &Theme, style: &SettingsStyle) -> Option<Rgba> {
+    if style.high_contrast {
+        Some(style.background)
+    } else if cfg!(target_os = "windows") && theme.look == Look::Windows {
+        None
+    } else {
+        Some(theme.palette.window_background)
+    }
+}
+
 /// The ink on fills of the theme's accent.
 #[must_use]
 pub(crate) fn accent_ink_of(theme: &Theme) -> Rgba {

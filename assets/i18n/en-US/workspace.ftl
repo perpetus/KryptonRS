@@ -14,7 +14,11 @@ workspace-choose-icon = Choose an icon or emoji
 workspace-search-icons = Search icons and emoji
 workspace-icons = Icons
 workspace-emoji = Emoji
-workspace-custom-emoji = More emoji: type or press Windows + .
+workspace-custom-emoji = { SYSTEM() ->
+    [windows] More emoji: type or press Windows + .
+    [macos] More emoji: type or press Control + Command + Space
+   *[other] More emoji: type or paste one
+}
 workspace-profile = Profile
 workspace-new-profile = New profile
 workspace-profile-name = New profile name

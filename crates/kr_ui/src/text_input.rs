@@ -1954,7 +1954,8 @@ impl Render for TextInput {
                 let scale = if attached {
                     1.0
                 } else {
-                    OVERLAY.input_font_scale
+                    // The other looks have one size for every field.
+                    theme.pick(|_| 1.0, OVERLAY.input_font_scale)
                 };
                 let base: f32 = theme.typography.size.into();
                 let pad_x = if row_supplies_padding {

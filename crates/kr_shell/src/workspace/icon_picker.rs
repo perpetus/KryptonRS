@@ -254,7 +254,9 @@ impl WorkspaceIconPicker {
         for (index, symbol) in workspace_symbols().iter().enumerate() {
             if workspace_symbol_matches(symbol, &self.query) {
                 if symbol.icon {
-                    self.filtered_icons.push(index);
+                    if kr_ui::offers_symbol(symbol.value) {
+                        self.filtered_icons.push(index);
+                    }
                 } else {
                     self.filtered_emoji.push(index);
                 }

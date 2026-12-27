@@ -7,7 +7,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    num::NonZeroU32,
+    num::{NonZeroU32, NonZeroU64},
     sync::Arc,
 };
 
@@ -17,13 +17,18 @@ use kr_core::{
         color::Color,
         flags::Flags,
         geometry::{Point, Rect},
-        ids::{DownloadId, FolderId, LibraryItemId, ProfileId, SpaceId, SplitGroupId, TabId},
+        ids::{
+            DownloadId, FolderId, LibraryItemId, ProfileId, SearchEngineId, SpaceId, SplitGroupId,
+            TabId,
+        },
         result::{Error, ErrorCode, Result as CoreResult},
     },
     layout::shell_layout::{
         frameless, next_sidebar_mode, sidebar_mode_of, with_browser_layout, with_sidebar_mode,
     },
     model::{
+        appearance::AppearancePrefs,
+        browser_settings::BrowserSetting,
         containers::{Container, ContainerCatalog, ContainerIcon},
         downloads::DownloadCommand,
         folder::{Folder, FolderCommand, FolderCommandKind, LiveFolderProvider},
@@ -46,12 +51,12 @@ use kr_core::{
         workspace_theme::{ThemePoint, ThemeScheme, WorkspaceTheme},
     },
     presentation::settings::layout::edit_layout,
-    state::store::{Changes, LibraryHistoryQuery, MenuRequest},
+    state::store::{Changes, LibraryHistoryQuery, MenuRequest, Store},
 };
 use kr_shell::{Browser, MultiPageCapabilities, MultiPageCommand, ShellSession};
 use kr_ui::{ActiveTheme as _, Appearance};
 
-use crate::{fake_folders, fake_library::FakeLibrary};
+use crate::{fake_folders, fake_library::FakeLibrary, fake_settings::FakeSettings};
 
 /// Workspace gradient presets available in the preview controls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -280,6 +285,7 @@ pub(crate) struct FakeBrowser {
     preset: Cell<WorkspacePreset>,
     active_menu: Cell<Option<(NonZeroU32, MenuKind, u64)>>,
     pub(crate) library: FakeLibrary,
+    settings: FakeSettings,
 }
 
 impl Default for FakeBrowser {
@@ -335,6 +341,7 @@ impl Default for FakeBrowser {
             preset: Cell::new(WorkspacePreset::Default),
             active_menu: Cell::new(None),
             library: FakeLibrary::default(),
+            settings: FakeSettings::default(),
         }
     }
 }
@@ -464,6 +471,7 @@ impl FakeBrowser {
             drop(s.set_folders(seed_folders, cx));
             s.update_catalog_store(cx, |store| (self.library.seed(store), ()));
         });
+        self.update_settings(cx, FakeSettings::seed);
 
         let mut split_a = None;
         let mut split_b = None;
@@ -587,6 +595,19 @@ impl FakeBrowser {
         let ws_theme = workspace_theme_for_preset(preset);
         self.update_session(cx, |s, cx| {
             drop(s.set_workspace_theme(active_space, ws_theme, cx));
+        });
+    }
+
+    fn update_settings(
+        &self,
+        cx: &mut App,
+        update: impl FnOnce(&FakeSettings, &mut Store) -> CoreResult<Changes>,
+    ) {
+        self.update_session_fallible(cx, |session, cx| {
+            session.update_store(cx, |store| match update(&self.settings, store) {
+                Ok(changes) => (changes, Ok(changes)),
+                Err(error) => (Changes::EMPTY, Err(error)),
+            })
         });
     }
 
@@ -1309,6 +1330,77 @@ impl Browser for FakeBrowser {
 
     fn can_edit_workspaces(&self) -> bool {
         true
+    }
+
+    fn can_open_site_settings(&self) -> bool {
+        true
+    }
+
+    fn can_edit_appearance(&self) -> bool {
+        true
+    }
+
+    fn can_edit_layout(&self) -> bool {
+        true
+    }
+
+    fn can_edit_settings(&self) -> bool {
+        true
+    }
+
+    fn can_invoke_settings(&self) -> bool {
+        true
+    }
+
+    fn can_set_default_browser(&self) -> bool {
+        true
+    }
+
+    fn can_choose_search(&self) -> bool {
+        true
+    }
+
+    fn can_edit_shortcuts(&self) -> bool {
+        true
+    }
+
+    fn can_sleep_tabs(&self) -> bool {
+        true
+    }
+
+    fn can_edit_privacy_features(&self) -> bool {
+        true
+    }
+
+    fn set_layout_prefs(&self, prefs: LayoutPrefs, cx: &mut App) {
+        self.apply_prefs(prefs, cx);
+    }
+
+    fn set_appearance_prefs(
+        &self,
+        prefs: AppearancePrefs,
+        interface_font: Option<&str>,
+        cx: &mut App,
+    ) {
+        self.update_settings(cx, |_, store| {
+            store.set_appearance(prefs, true, interface_font)
+        });
+    }
+
+    fn edit_browser_setting(
+        &self,
+        request: NonZeroU64,
+        setting: BrowserSetting,
+        value: u32,
+        cx: &mut App,
+    ) {
+        self.update_settings(cx, |settings, store| {
+            settings.edit(store, request, setting, value)
+        });
+    }
+
+    fn set_default_search_engine(&self, engine: SearchEngineId, cx: &mut App) {
+        self.update_settings(cx, |settings, store| settings.choose_engine(store, engine));
     }
 
     fn can_set_space_profiles(&self) -> bool {

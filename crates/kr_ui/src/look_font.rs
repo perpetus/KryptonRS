@@ -67,6 +67,27 @@ impl Typography {
 }
 
 impl InstalledFonts {
+    /// Lists the installed families, so that [`Self::among`] knows them.
+    pub fn list(cx: &mut App) {
+        let _names = Self::names(cx);
+    }
+
+    /// Those of `families` that are installed. Empty until they are listed.
+    #[must_use]
+    pub fn among(families: &[&'static str], cx: &App) -> Vec<&'static str> {
+        let Some(names) = cx
+            .try_global::<Self>()
+            .and_then(|fonts| fonts.names.as_deref())
+        else {
+            return Vec::new();
+        };
+        families
+            .iter()
+            .filter(|family| names.iter().any(|name| name == *family))
+            .copied()
+            .collect()
+    }
+
     /// The installed families, or `None` while they are being listed.
     fn names(cx: &mut App) -> Option<Arc<[String]>> {
         if let Some(fonts) = cx.try_global::<Self>() {
