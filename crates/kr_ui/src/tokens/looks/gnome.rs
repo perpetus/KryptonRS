@@ -142,6 +142,7 @@ const fn colors(surfaces: &Surfaces) -> LookColors {
         groove: wash(ink, 0.10),
         segment: raised,
         text_selection: 0.30,
+        rim: None,
     }
 }
 

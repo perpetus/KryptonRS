@@ -446,6 +446,7 @@ impl Render for TabSwitcherView {
                 cx.theme()
                     .corner(|corners| corners.dialog, TAB_SWITCHER.radius),
             )
+            .shadow(cx.theme().surface_shadows(Vec::new()))
             .flex()
             .flex_col()
             .gap(TAB_SWITCHER.header_gap)

@@ -84,6 +84,7 @@ impl DialogLook {
             .border(self.stroke_width)
             .border_color(self.stroke)
             .bg(self.base)
+            .shadow(theme.surface_shadows(Vec::new()))
             .overflow_hidden()
     }
 

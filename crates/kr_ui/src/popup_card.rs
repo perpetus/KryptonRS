@@ -191,6 +191,7 @@ pub fn render_dropdown(
         .rounded(theme.resolve_radius(theme.sizes.menu.radius))
         .text_color(theme.palette.text)
         .bg(card_fill(backdrop, cx))
+        .shadow(theme.surface_shadows(Vec::new()))
         .border(frame.border)
         .border_color(theme.menu.border)
         .p(theme.sizes.menu.padding)

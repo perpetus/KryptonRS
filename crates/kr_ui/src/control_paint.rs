@@ -1,13 +1,17 @@
 //! Fills and outlines of controls, rows and menus, resolved from the theme's
 //! look.
 
-use gpui::{Rgba, StatefulInteractiveElement, StyleRefinement, Styled};
+use gpui::{BoxShadow, Pixels, Rgba, StatefulInteractiveElement, StyleRefinement, Styled, px};
 
 use crate::{
     Theme,
-    color::wash,
+    color::{rgb, wash},
     look::{ControlFill, LookColors, MenuHighlight},
 };
+
+/// The glow under the bright line on a glass edge.
+const RIM_GLOW_DEPTH: Pixels = px(2.0);
+const RIM_GLOW_BLUR: Pixels = px(1.5);
 
 /// A control's fill and outline by state.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -134,6 +138,26 @@ impl Theme {
         self.look_colors().map_or(self.palette.selection, |colors| {
             wash(self.accent, colors.text_selection)
         })
+    }
+
+    /// The shadows of a popup or dialog: its own `shadows` and, in a look that
+    /// draws glass, the light on its upper and lower edges.
+    #[must_use]
+    pub fn surface_shadows(&self, mut shadows: Vec<BoxShadow>) -> Vec<BoxShadow> {
+        if let Some(rim) = self.look_colors().and_then(|colors| colors.rim) {
+            let light = |offset: Pixels, blur: Pixels, opacity: f32| {
+                BoxShadow::new(px(0.0), offset, wash(rgb(0xFF_FFFF), opacity).into())
+                    .blur_radius(blur)
+                    .inset()
+            };
+            shadows.extend([
+                light(rim.depth, px(0.0), rim.line),
+                light(-rim.depth, px(0.0), rim.line),
+                light(RIM_GLOW_DEPTH, RIM_GLOW_BLUR, rim.glow),
+                light(-RIM_GLOW_DEPTH, RIM_GLOW_BLUR, rim.glow),
+            ]);
+        }
+        shadows
     }
 
     /// How menus mark the row under the pointer.

@@ -565,6 +565,7 @@ impl Render for AnchoredCardPopup {
             .rounded(radius)
             .overflow_hidden()
             .bg(card_bg)
+            .shadow(theme.surface_shadows(Vec::new()))
             .when(self.geometry.border_thickness_dip > 0.0, |el| {
                 el.border(border_w).border_color(theme.menu.border)
             })

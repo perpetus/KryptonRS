@@ -753,6 +753,7 @@ impl Render for InboxView {
             .border(theme.sizes.menu.border_width)
             .border_color(theme.menu.border)
             .bg(fill)
+            .shadow(theme.surface_shadows(Vec::new()))
             .text_color(theme.palette.text)
             .font_family(theme.typography.family.clone())
             .on_hover(cx.listener(|this, &hovered, _, cx| {

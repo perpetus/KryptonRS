@@ -357,6 +357,7 @@ impl Render for PermissionPromptView {
                     .corner(|corners| corners.popover, BROWSER_TOOLS.prompt_radius),
             )
             .bg(card_bg)
+            .shadow(theme.surface_shadows(Vec::new()))
             .border(border_width)
             .border_color(border_color)
             .overflow_y_scroll()

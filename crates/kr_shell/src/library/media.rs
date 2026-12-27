@@ -339,13 +339,13 @@ impl MediaSection {
             .bg(core_color_to_rgba(palette.opt_in))
             .border_1()
             .border_color(core_color_to_rgba(palette.opt_in_border))
-            .shadow(css_shadow(
+            .shadow(theme.surface_shadows(css_shadow(
                 with_opacity(kr_ui::color::rgb(0), LIBRARY.opt_in_shadow_alpha),
                 px(0.0),
                 LIBRARY.opt_in_shadow_offset,
                 LIBRARY.opt_in_shadow_blur,
                 px(0.0),
-            ))
+            )))
             .flex()
             .flex_col()
             .items_center()

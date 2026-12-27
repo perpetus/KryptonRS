@@ -213,6 +213,19 @@ pub struct LookColors {
     pub segment: Rgba,
     /// How strongly the accent fills selected text.
     pub text_selection: f32,
+    /// The light on the edges of popups and dialogs.
+    pub rim: Option<RimLight>,
+}
+
+/// Light along the upper and lower edges of a glass surface.
+#[derive(Clone, Copy, Debug)]
+pub struct RimLight {
+    /// The opacity of the bright line at the edge.
+    pub line: f32,
+    /// How far that line reaches in, the surface's outline included.
+    pub depth: Pixels,
+    /// The opacity of the glow inside it.
+    pub glow: f32,
 }
 
 /// A control's fill in each state, and its outline.

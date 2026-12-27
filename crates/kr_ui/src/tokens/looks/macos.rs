@@ -11,7 +11,7 @@ use crate::{
     color::{argb, rgb, wash},
     look::{
         CaptionShape, CaptionSizes, ControlFill, Corners, FocusStyle, LookColors, LookSizes,
-        LookStyle, MenuHighlight, SegmentSizes, SliderSizes, SwitchSizes, TextSizes,
+        LookStyle, MenuHighlight, RimLight, SegmentSizes, SliderSizes, SwitchSizes, TextSizes,
     },
     palette::Palette,
     tokens::{
@@ -43,6 +43,7 @@ struct Surfaces {
     control_edge: Rgba,
     segment: Rgba,
     text_selection: f32,
+    rim: RimLight,
 }
 
 const fn colors(surfaces: &Surfaces) -> LookColors {
@@ -61,6 +62,7 @@ const fn colors(surfaces: &Surfaces) -> LookColors {
         control_edge,
         segment,
         text_selection,
+        rim,
     } = *surfaces;
     let button = ControlFill {
         rest: control,
@@ -144,6 +146,7 @@ const fn colors(surfaces: &Surfaces) -> LookColors {
         groove: wash(ink, 0.07),
         segment,
         text_selection,
+        rim: Some(rim),
     }
 }
 
@@ -195,6 +198,11 @@ pub static STYLE: LookStyle = LookStyle {
         control_edge: argb(0x291C_1C28),
         segment: rgb(0xFF_FFFF),
         text_selection: 0.30,
+        rim: RimLight {
+            line: 0.85,
+            depth: px(2.0),
+            glow: 0.50,
+        },
     }),
     dark: colors(&Surfaces {
         ink: argb(0xD9FF_FFFF),
@@ -211,6 +219,11 @@ pub static STYLE: LookStyle = LookStyle {
         control_edge: argb(0x38FF_FFFF),
         segment: argb(0x40FF_FFFF),
         text_selection: 0.50,
+        rim: RimLight {
+            line: 0.32,
+            depth: px(1.0),
+            glow: 0.10,
+        },
     }),
     sizes: LookSizes {
         menu: MenuTokens {

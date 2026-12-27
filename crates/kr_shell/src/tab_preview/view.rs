@@ -270,6 +270,7 @@ impl Render for TabPreviewView {
             .flex_col()
             .overflow_hidden()
             .bg(bg)
+            .shadow(theme.surface_shadows(Vec::new()))
             .border(TAB_HOVER.border_width)
             .border_color(border)
             .rounded(

@@ -527,6 +527,7 @@ impl Render for Dropdown {
                     .border(self.border)
                     .border_color(theme.menu.border)
                     .bg(background)
+                    .shadow(theme.surface_shadows(Vec::new()))
                     .child(
                         div()
                             .id("combo-box-item-list")

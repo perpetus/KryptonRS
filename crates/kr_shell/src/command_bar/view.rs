@@ -1415,6 +1415,7 @@ impl Render for CommandBarView {
             .rounded(radius)
             .overflow_hidden()
             .bg(card_bg)
+            .shadow(theme.surface_shadows(Vec::new()))
             .border(OVERLAY.border_width)
             .border_color(card_border)
             .child(inner_animated);
