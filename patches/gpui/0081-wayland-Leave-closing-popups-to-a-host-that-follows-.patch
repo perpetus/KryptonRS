@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 23:44:47 +0530
+Subject: [PATCH 81/81] wayland: Leave closing popups to a host that follows
+ the pointer
+
+A press on an attached host's own surface, or losing the keyboard, closed every
+popup of that window at once, passive ones included. A host that follows the
+pointer decides that itself, so GPUI now only takes the keyboard from them.
+Opening and closing a popup also looks up the keyboard's window again, so it
+never stays with a popup that has gone.
+---
+ .../src/linux/wayland/client.rs               | 11 ++++++
+ .../src/linux/wayland/host_pointer.rs         |  7 ++++
+ .../src/linux/wayland/hosted.rs               | 34 +++++++++++++++----
+ 3 files changed, 46 insertions(+), 6 deletions(-)
+
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index d194bc149..913b5266c 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -810,6 +810,17 @@ impl WaylandClientStatePtr {
+ 
+     #[cfg(target_os = "linux")]
+     pub(super) fn dismiss_hosted_popups(&self, root: &Rc<super::hosted::HostToplevel>) {
++        let followed = self.try_get_client().is_some_and(|client| {
++            let state = client.borrow();
++            state
++                .host
++                .as_ref()
++                .is_some_and(|host| host.pointer.is_followed())
++        });
++        if followed {
++            root.release_grabs();
++            return;
++        }
+         for window in self.hosted_windows(root) {
+             window.dismiss_hosted_popup();
+         }
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/host_pointer.rs b/crates/gpui_platform_linux/src/linux/wayland/host_pointer.rs
+index bb9420c07..ecae34294 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/host_pointer.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/host_pointer.rs
+@@ -66,6 +66,10 @@ pub(super) struct PointerTracker {
+ }
+ 
+ impl PointerTracker {
++    pub(super) fn is_followed(&self) -> bool {
++        self.changed.borrow().is_some()
++    }
++
+     pub(super) fn clear(&self) {
+         self.entered.borrow_mut().take();
+         self.changed.borrow_mut().take();
+@@ -77,6 +81,9 @@ impl WaylandHost {
+     /// and its popups. GPUI's own dispatch follows, so the callback may close or
+     /// restack windows, but it may not assume that an application is unborrowed.
+     /// Returning `true` for a press keeps it from GPUI's windows.
++    ///
++    /// From then on the host also decides which popups close. A press on its own
++    /// surface, or losing the keyboard, only takes the keyboard from them.
+     pub fn on_pointer_change(
+         &self,
+         callback: impl Fn(NonZeroIsize, WaylandPointerChange) -> bool + 'static,
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/hosted.rs b/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
+index 73b464ec1..106501ccc 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
+@@ -28,12 +28,15 @@ pub(super) fn logical_bounds(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+     Bounds::from_corners(start, end)
+ }
+ 
++/// Asks the client to look up the keyboard's window again, on a later turn.
++type FocusChanged = Rc<RefCell<Option<Box<dyn Fn()>>>>;
++
+ /// A borrowed system-libwayland display and its registered top levels.
+ #[derive(Clone)]
+ pub struct WaylandHost {
+     pub(crate) display: NonNull<c_void>,
+     toplevels: Rc<RefCell<FxHashMap<NonZeroIsize, Rc<HostToplevel>>>>,
+-    focus_changed: Rc<RefCell<Option<Box<dyn Fn()>>>>,
++    focus_changed: FocusChanged,
+     client: Rc<RefCell<Option<WaylandClientStatePtr>>>,
+     key_press: Rc<Cell<Option<WaylandKeyPress>>>,
+     next_toplevel: Rc<Cell<isize>>,
+@@ -202,6 +205,7 @@ impl WaylandHost {
+                 grabs: RefCell::new(Vec::new()),
+                 children: RefCell::new(Vec::new()),
+                 pointer: Cell::default(),
++                focus_changed: Rc::clone(&self.focus_changed),
+             }),
+         );
+         Ok(key)
+@@ -331,15 +335,13 @@ impl WaylandHost {
+     /// Changes the host's requested keyboard routing while preserving native focus.
+     pub fn set_keyboard_owner(&self, key: NonZeroIsize, owner: WaylandKeyboardOwner) -> Result<()> {
+         let toplevel = self.toplevel(key)?;
+-        if toplevel.keyboard.replace(owner) != owner
+-            && let Some(notify) = &*self.focus_changed.borrow()
+-        {
++        if toplevel.keyboard.replace(owner) != owner {
+             if owner == WaylandKeyboardOwner::Page
+                 && let Some(client) = self.client.borrow().clone()
+             {
+                 client.release_hosted_ime(&toplevel);
+             }
+-            notify();
++            toplevel.focus_changed();
+         }
+         Ok(())
+     }
+@@ -349,7 +351,9 @@ impl WaylandHost {
+         Ok(self.toplevel(key)?.effective_keyboard_owner())
+     }
+ 
+-    /// Ends hosted keyboard ownership when the browser focuses its own UI.
++    /// Ends hosted keyboard ownership when the browser focuses its own UI. GPUI's
++    /// popups close, unless the host closes them itself because it follows the
++    /// pointer.
+     pub fn take_keyboard(&self, key: NonZeroIsize) -> Result<()> {
+         let root = self.toplevel(key)?;
+         root.keyboard.set(WaylandKeyboardOwner::Page);
+@@ -459,6 +463,7 @@ pub(super) struct HostToplevel {
+     grabs: RefCell<Vec<AnyWindowHandle>>,
+     pub(super) children: RefCell<Vec<(WlSubsurface, WlSurface)>>,
+     pub(super) pointer: Cell<super::host_pointer::WaylandPointer>,
++    focus_changed: FocusChanged,
+ }
+ 
+ impl HostToplevel {
+@@ -492,6 +497,7 @@ impl HostToplevel {
+ 
+     pub(super) fn grabbed(&self, window: AnyWindowHandle) {
+         self.grabs.borrow_mut().push(window);
++        self.focus_changed();
+     }
+ 
+     pub(super) fn release_window(&self, window: AnyWindowHandle) {
+@@ -500,6 +506,22 @@ impl HostToplevel {
+         {
+             self.keyboard.set(WaylandKeyboardOwner::Page);
+         }
++        self.focus_changed();
++    }
++
++    /// Takes the keyboard from every popup and leaves them open.
++    pub(super) fn release_grabs(&self) {
++        let grabs = self.grabs.take();
++        for window in grabs {
++            self.release_window(window);
++        }
++        self.focus_changed();
++    }
++
++    fn focus_changed(&self) {
++        if let Some(notify) = &*self.focus_changed.borrow() {
++            notify();
++        }
+     }
+ 
+     pub(super) fn queue_commit(self: &Rc<Self>, executor: &ForegroundExecutor) {

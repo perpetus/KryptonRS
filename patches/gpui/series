@@ -75,3 +75,9 @@
 0073-linux-Make-finished-GPUI-scenes-transferable-to-a-re.patch
 0074-wayland-Render-attached-windows-on-a-presentation-wo.patch
 0075-wayland-Recover-the-presentation-worker-after-device.patch
+0076-wayland-Place-hosted-chrome-from-the-window-geometry.patch
+0077-wayland-Commit-attached-windows-only-from-their-pres.patch
+0078-wayland-Report-the-pointer-over-an-attached-host-s-w.patch
+0079-wayland-Move-open-the-menu-of-and-stack-an-attached-.patch
+0080-wayland-Give-an-attached-host-s-floating-windows-the.patch
+0081-wayland-Leave-closing-popups-to-a-host-that-follows-.patch

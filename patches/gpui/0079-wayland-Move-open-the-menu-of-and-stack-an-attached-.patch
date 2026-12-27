@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 23:24:57 +0530
+Subject: [PATCH 79/81] wayland: Move, open the menu of and stack an attached
+ host's window
+
+The host has no serial of its own for a press on a GPUI child, so the request
+has to go through GPUI's seat.
+---
+ .../gpui_platform_linux/src/linux/wayland.rs  |  2 +
+ .../src/linux/wayland/host_toplevel.rs        | 88 +++++++++++++++++++
+ 2 files changed, 90 insertions(+)
+ create mode 100644 crates/gpui_platform_linux/src/linux/wayland/host_toplevel.rs
+
+diff --git a/crates/gpui_platform_linux/src/linux/wayland.rs b/crates/gpui_platform_linux/src/linux/wayland.rs
+index e32413b3a..a08449e33 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland.rs
+@@ -7,6 +7,8 @@ mod foreign_reader;
+ #[cfg(target_os = "linux")]
+ pub(crate) mod host_pointer;
+ #[cfg(target_os = "linux")]
++mod host_toplevel;
++#[cfg(target_os = "linux")]
+ pub(crate) mod hosted;
+ mod popup;
+ mod serial;
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/host_toplevel.rs b/crates/gpui_platform_linux/src/linux/wayland/host_toplevel.rs
+new file mode 100644
+index 000000000..b4b52b2f0
+--- /dev/null
++++ b/crates/gpui_platform_linux/src/linux/wayland/host_toplevel.rs
+@@ -0,0 +1,88 @@
++//! What an attached host asks of its own top level through GPUI's seat.
++
++use std::{ffi::c_void, num::NonZeroIsize, ptr::NonNull};
++
++use anyhow::{Context as _, Result};
++use gpui::{Pixels, Point};
++use wayland_client::{
++    Connection, Proxy as _,
++    protocol::{wl_seat::WlSeat, wl_surface::WlSurface},
++};
++use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
++
++use super::{hosted::WaylandHost, serial::SerialKind};
++
++impl WaylandHost {
++    /// Lets the compositor move the window with the button that is down on one
++    /// of its GPUI windows. The pointer leaves the window until it goes up.
++    pub fn start_toplevel_move(&self, key: NonZeroIsize) -> Result<()> {
++        let (toplevel, seat, serial) = self.pressed_toplevel(key)?;
++        toplevel._move(&seat, serial);
++        self.wake();
++        Ok(())
++    }
++
++    /// Opens the compositor's menu for the window, in application DIPs from the
++    /// corner of its geometry.
++    pub fn show_toplevel_menu(&self, key: NonZeroIsize, position: Point<Pixels>) -> Result<()> {
++        let units = self.toplevel(key)?.units_per_dip.get();
++        let (toplevel, seat, serial) = self.pressed_toplevel(key)?;
++        let position = position.map(|value| (f32::from(value) * units).round() as i32);
++        toplevel.show_window_menu(&seat, serial, position.x, position.y);
++        self.wake();
++        Ok(())
++    }
++
++    fn pressed_toplevel(&self, key: NonZeroIsize) -> Result<(XdgToplevel, WlSeat, u32)> {
++        let root = self.toplevel(key)?;
++        let client = self
++            .client()
++            .and_then(|client| client.try_get_client())
++            .context("the attached application has stopped")?;
++        let state = client.borrow();
++        let seat = state.wl_seat.clone();
++        let connection = Connection::from_backend(
++            seat.backend()
++                .upgrade()
++                .context("Wayland connection closed")?,
++        );
++        let toplevel = XdgToplevel::from_id(&connection, root.xdg_toplevel.clone())?;
++        let serial = state.serial_tracker.get(SerialKind::MousePress).as_raw();
++        Ok((toplevel, seat, serial))
++    }
++
++    /// Stacks mapped children in the given order, from the lowest to the highest.
++    /// Children that aren't listed keep their order below them. Nothing is sent
++    /// when the order already holds.
++    pub fn stack_children(&self, key: NonZeroIsize, order: &[NonNull<c_void>]) -> Result<()> {
++        let root = self.toplevel(key)?;
++        let rank = |surface: &WlSurface| {
++            order
++                .iter()
++                .position(|listed| listed.as_ptr().cast() == surface.id().as_ptr())
++        };
++        {
++            let mut children = root.children.borrow_mut();
++            if children.is_sorted_by_key(|(_, surface)| rank(surface)) {
++                return Ok(());
++            }
++            children.sort_by_key(|(_, surface)| rank(surface));
++            // Every child already is above the host's own surfaces.
++            for pair in children.windows(2) {
++                if let [(_, below), (role, _)] = pair {
++                    role.place_above(below);
++                }
++            }
++        }
++        if let Some(client) = self.client().and_then(|client| client.try_get_client()) {
++            root.queue_commit(&client.borrow().globals.executor);
++        }
++        Ok(())
++    }
++
++    fn wake(&self) {
++        if let Some(client) = self.client() {
++            client.wake();
++        }
++    }
++}
