@@ -19,7 +19,7 @@ use crate::{
     logging,
     platform::{
         self, NativeWindow, hosted_window::hosted_options, input::SurfaceRegistration,
-        native_handle, native_titlebar::is_sdk_caption_window,
+        native_handle,
     },
     reentrancy,
     snapshot::ShellSnapshot,
@@ -357,6 +357,10 @@ impl SurfaceWindow {
         // cleanly instead of `SWP_SHOWWINDOW` skipping `WM_SHOWWINDOW` (`events.rs:1533`).
         // `SteadySurfaces::restack` owns the sibling order.
         if moved_or_resized {
+            #[cfg(target_os = "linux")]
+            let placed =
+                platform::place_surface_dips(hwnd, region.x, region.y, region.width, region.height);
+            #[cfg(not(target_os = "linux"))]
             let placed = platform::place_surface(hwnd, left, top, width, height);
             if let Err(error) = placed {
                 logging::write(
@@ -571,6 +575,13 @@ impl SteadySurfaces {
         }
     }
 
+    /// Closes every surface, because the window they belong to lost its role.
+    #[cfg(target_os = "linux")]
+    pub(super) fn detach_frame(&self, cx: &mut App) {
+        self.frame_shown.set(false);
+        self.close(cx);
+    }
+
     /// Closes the Library's window, unless the panel is in use again. The next
     /// opening creates it anew.
     fn close_unused_library(&self, cx: &mut App) {
@@ -684,20 +695,23 @@ impl SteadySurfaces {
     /// reveals and steady surfaces directly below them restores the full top
     /// prefix while issuing zero `SetWindowPos` calls when already in order.
     pub(super) fn restack(&self) {
-        let mut sdk = [None; 4];
-        let mut sdk_len = 0usize;
-        let mut child = platform::first_child(self.frame);
-        while let Some(current) = child.filter(|current| !platform::window_invalid(*current)) {
-            if is_sdk_caption_window(current)
-                && let Some(slot) = sdk.get_mut(sdk_len)
-            {
-                *slot = Some(current);
-                sdk_len += 1;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut sdk = [None; 4];
+            let mut sdk_len = 0usize;
+            let mut child = platform::first_child(self.frame);
+            while let Some(current) = child.filter(|current| !platform::window_invalid(*current)) {
+                if platform::native_titlebar::is_sdk_caption_window(current)
+                    && let Some(slot) = sdk.get_mut(sdk_len)
+                {
+                    *slot = Some(current);
+                    sdk_len += 1;
+                }
+                child = platform::next_sibling(current);
             }
-            child = platform::next_sibling(current);
+            self.caption_windows.set(Some(sdk));
+            self.apply_stack(sdk);
         }
-        self.caption_windows.set(Some(sdk));
-        self.apply_stack(sdk);
     }
 
     /// The frequent pointer path checks the live z-order prefix without

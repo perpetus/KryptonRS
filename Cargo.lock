@@ -2621,11 +2621,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "env_logger",
- "gpui",
- "gpui_platform",
+ "kr_abi_types",
  "kr_gpui_patches",
  "kr_i18n",
- "kr_ui",
  "libc",
  "log",
  "wayland-client",

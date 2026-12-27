@@ -7,13 +7,11 @@ publish.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow = "1.0.103"
 env_logger.workspace = true
-gpui.workspace = true
-gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 kr_i18n.workspace = true
-kr_ui.workspace = true
+kr_abi_types = { path = "../kr_abi_types" }
 log.workspace = true
 libc = "0.2.191"
-wayland-client = "0.31.15"
+wayland-client = { version = "0.31.15", features = ["system", "dlopen"] }
 wayland-protocols = { version = "0.32.13", features = ["client"] }
 x11rb = "0.13.2"
 

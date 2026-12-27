@@ -71,3 +71,4 @@
 0069-wayland-Host-GPUI-window-families-on-a-foreign-tople.patch
 0070-x11-Parent-GPUI-child-windows-to-a-host-XID.patch
 0071-linux-Load-emoji-fonts-that-are-asked-for-by-name.patch
+0072-wayland-Bind-hosted-chrome-to-its-native-parent-life.patch

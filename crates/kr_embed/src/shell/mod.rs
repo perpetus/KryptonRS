@@ -67,6 +67,8 @@ pub(super) struct Shell {
     input: InputRegistration,
     pub(super) app: Rc<ApplicationHandle>,
     _log: LogRegistration,
+    #[cfg(target_os = "linux")]
+    linux_detach_pending: Rc<Cell<bool>>,
 }
 
 impl Shell {
@@ -219,6 +221,8 @@ impl Shell {
                 stats,
                 id,
                 input,
+                #[cfg(target_os = "linux")]
+                linux_detach_pending: Rc::new(Cell::new(false)),
                 app,
                 _log: registration,
             })
@@ -256,6 +260,11 @@ impl Shell {
                 shell.update_session_direct(cx, |s, cx, _snap| {
                     let _update = s.set_presented(presented, cx);
                 });
+                #[cfg(target_os = "linux")]
+                if !presented {
+                    shell.embed_host.close(cx);
+                    shell.surfaces.close(cx);
+                }
             });
             None
         }
@@ -273,6 +282,35 @@ impl Shell {
             self.surfaces.close(cx);
         }
     }
+    #[cfg(target_os = "linux")]
+    fn finish_linux_detach(&self) {
+        self.linux_detach_pending.set(true);
+        let pending = Rc::clone(&self.linux_detach_pending);
+        let surfaces = Rc::clone(&self.surfaces);
+        let host = Rc::clone(&self.embed_host);
+        runtime::later(move |cx| {
+            if pending.replace(false) {
+                host.close(cx);
+                surfaces.detach_frame(cx);
+            }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn drain_linux_detach(&self) {
+        if self.linux_detach_pending.get() {
+            let _closed = reentrancy::with_app_update(&self.app, |cx| {
+                self.linux_detach_pending.set(false);
+                self.embed_host.close(cx);
+                self.surfaces.detach_frame(cx);
+            });
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn finish_linux_bind(&self) {
+        self.surfaces.open_with_frame(&self.app);
+    }
 }
 
 impl Drop for Shell {
@@ -285,6 +323,8 @@ impl Drop for Shell {
             drop(self.popup_observers.borrow_mut().take());
             drop(self.observer.borrow_mut().take());
         }
+        #[cfg(target_os = "linux")]
+        runtime::free_frame(self.id);
     }
 }
 

@@ -6,9 +6,11 @@
 )]
 
 use std::{
+    collections::HashSet,
     ffi::{c_int, c_uint, c_void},
     fs::File,
     io::{self, Read as _, Write as _},
+    mem::size_of,
     os::{
         fd::{AsFd as _, AsRawFd as _, FromRawFd as _},
         unix::net::UnixStream,
@@ -17,8 +19,11 @@ use std::{
     thread,
 };
 
-use gpui::{ApplicationHandle, Bounds, QuitMode, Result, point, px, size};
-use gpui_platform::{AttachedHost, WaylandHost, WaylandKeyboardOwner};
+use anyhow::Result;
+use kr_abi_types::{
+    KrLinuxWindow, KrLinuxWindowKind_KR_LINUX_WINDOW_WAYLAND, KrRect,
+    KrWindowFlags_KR_WINDOW_ACTIVE, KrWindowState,
+};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
@@ -26,6 +31,7 @@ use wayland_client::{
         wl_buffer::WlBuffer,
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
+        wl_pointer::{self, WlPointer},
         wl_registry,
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
@@ -41,14 +47,14 @@ use wayland_protocols::xdg::shell::client::{
     xdg_wm_base::{self, XdgWmBase},
 };
 
-use crate::{
-    chrome::{self, INITIAL_HEIGHT, INITIAL_WIDTH, SIDEBAR_WIDTH, TOOLBAR_HEIGHT},
-    glib::*,
-};
+use crate::{abi_host::Module, glib::*};
+
+const INITIAL_WIDTH: i32 = 832;
+const INITIAL_HEIGHT: i32 = 560;
 
 pub fn run() -> Result<()> {
     let connection = Connection::connect_to_env()?;
-    let (globals, mut queue) = registry_queue_init::<Host>(&connection)?;
+    let (globals, queue) = registry_queue_init::<Host>(&connection)?;
     let qh = queue.handle();
     let compositor: WlCompositor = globals.bind(&qh, 1..=6, ())?;
     let subcompositor: WlSubcompositor = globals.bind(&qh, 1..=1, ())?;
@@ -57,90 +63,91 @@ pub fn run() -> Result<()> {
     let seat: WlSeat = globals.bind(&qh, 1..=7, ())?;
 
     let surface = compositor.create_surface(&qh, ());
-    let xdg = wm.get_xdg_surface(&surface, &qh, ());
-    let toplevel = xdg.get_toplevel(&qh, ());
-    toplevel.set_title(kr_i18n::t!("probe-linux-window").to_string());
-    toplevel.set_app_id("org.kryptonrs.linux-probe".into());
     let page = compositor.create_surface(&qh, ());
+    let marker = compositor.create_surface(&qh, ());
+    let marker_role = subcompositor.get_subsurface(&marker, &surface, &qh, ());
     let page_role = subcompositor.get_subsurface(&page, &surface, &qh, ());
-    page_role.set_position(SIDEBAR_WIDTH, TOOLBAR_HEIGHT);
+    page_role.place_below(&marker);
     page_role.set_desync();
-    surface.commit();
-
+    let display = NonNull::new(connection.backend().display_ptr().cast())
+        .ok_or_else(|| io::Error::other("Wayland returned a null display"))?;
+    let (reader, ready) = Reader::start(connection.clone())?;
+    let units = std::env::var("KR_PROBE_UNITS_PER_DIP")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1.0);
+    let module = Module::open(&KrLinuxWindow {
+        struct_size: size_of::<KrLinuxWindow>(),
+        kind: KrLinuxWindowKind_KR_LINUX_WINDOW_WAYLAND as u32,
+        flags: 0,
+        generation: 0,
+        x11_window: 0,
+        wayland_display: display.as_ptr(),
+        wayland_surface: ptr::null_mut(),
+        wayland_xdg_surface: ptr::null_mut(),
+        wayland_xdg_toplevel: ptr::null_mut(),
+        wayland_window_geometry: KrRect {
+            x: 0.,
+            y: 0.,
+            width: 0.,
+            height: 0.,
+        },
+        wayland_units_per_dip: units,
+        wayland_topmost_sibling: ptr::null_mut(),
+    })?;
+    log::info!("created shell at generation zero");
     let mut host = Host {
         main_loop: ptr::null_mut(),
         shm,
         surface,
         page,
+        page_role,
+        overlay: None,
+        bubble: None,
+        compositor,
+        subcompositor,
+        marker,
+        marker_role,
+        wm,
+        roles: None,
+        display,
+        module: Some(module),
+        generation: 0,
+        units,
         size: (INITIAL_WIDTH, INITIAL_HEIGHT),
         buffers: Vec::new(),
         error: None,
         keyboard: None,
+        pointer: None,
+        page_pointer: false,
+        page_keys: HashSet::new(),
         native_focus: false,
         hidden: false,
         configured: false,
-        attachment: None,
     };
-    queue.roundtrip(&mut host)?;
-    while host.buffers.is_empty() {
-        if let Some(error) = host.error.take() {
-            return Err(error);
-        }
-        queue.blocking_dispatch(&mut host)?;
-    }
-
-    // The system backend opened this display and remains its owner.
-    let display = NonNull::new(connection.backend().display_ptr().cast())
-        .ok_or_else(|| io::Error::other("Wayland returned a null display"))?;
-    let attached = unsafe { WaylandHost::new(display) };
-    let parent = {
-        let surface = host.surface.clone();
-        let commit = surface.clone();
-        unsafe {
-            attached.register_toplevel(
-                proxy_pointer(&surface)?,
-                proxy_pointer(&xdg)?,
-                proxy_pointer(&toplevel)?,
-                move || {
-                    commit.commit();
-                },
-            )?
-        }
-    };
-    let (reader, ready) = Reader::start(connection.clone())?;
-    let mut windows = None;
-    let size = host.size;
-    update_geometry(&attached, parent, size)?;
-    host.attachment = Some((attached.clone(), parent));
-    let result = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let app = gpui_platform::application_attached(AttachedHost::Wayland(attached.clone()))?
-        .with_quit_mode(QuitMode::Explicit)
-        .run_embedded({
-            let result = result.clone();
-            let attached = attached.clone();
-            move |cx| {
-                kr_ui::init(kr_ui::Appearance::Dark, cx);
-                *result.borrow_mut() = Some(chrome::mount(cx, parent, size, Some(attached)));
-            }
-        });
-    if let Some(result) = result.borrow_mut().take() {
-        windows = Some(result?);
-    }
+    host.create_roles(&qh);
+    connection.flush()?;
     let main_loop = unsafe { g_main_loop_new(ptr::null_mut(), 0) };
     host.main_loop = main_loop;
+    let (module_send, module_notify) = UnixStream::pair()?;
+    module_send.set_nonblocking(true)?;
+    module_notify.set_nonblocking(true)?;
+    *host.module().state.wake.borrow_mut() = Some(module_send);
     let mut turn = Box::new(Turn {
         connection,
         queue,
         host,
         reader,
         ready,
-        app,
-        windows,
+        module_notify,
     });
     let data = ptr::from_mut(&mut *turn).cast();
     let tag = unsafe { g_unix_fd_add(turn.ready.as_raw_fd(), 1, dispatch, data) };
+    let module_tag =
+        unsafe { g_unix_fd_add(turn.module_notify.as_raw_fd(), 1, dispatch_module, data) };
     let resize = unsafe { g_unix_signal_add(libc::SIGUSR1, resize, data) };
     let visibility = unsafe { g_unix_signal_add(libc::SIGUSR2, visibility, data) };
+    let quit_signal = unsafe { g_unix_signal_add(libc::SIGTERM, quit, data) };
     let seconds = std::env::var("KR_PROBE_SECONDS")
         .ok()
         .and_then(|value| value.parse().ok());
@@ -150,8 +157,10 @@ pub fn run() -> Result<()> {
         unsafe { g_source_remove(timer) };
     }
     unsafe { g_source_remove(tag) };
+    unsafe { g_source_remove(module_tag) };
     unsafe { g_source_remove(resize) };
     unsafe { g_source_remove(visibility) };
+    unsafe { g_source_remove(quit_signal) };
     unsafe { g_main_loop_unref(main_loop) };
     let Turn {
         connection,
@@ -159,29 +168,44 @@ pub fn run() -> Result<()> {
         mut host,
         reader,
         ready: _,
-        app,
-        windows,
+        module_notify: _,
     } = *turn;
-    if let Some(windows) = windows {
-        app.try_update(|cx| windows.close(cx))
-            .ok_or_else(|| io::Error::other("GPUI app is borrowed during shutdown"))?;
+    host.clear_roles()?;
+    if let Some(mut module) = host.module.take()
+        && let Err(error) = module.shutdown()
+    {
+        // The worker can still access the module's own surfaces, queue and the live display.
+        // Let this short-lived probe's process exit reclaim them.
+        std::mem::forget((module, connection, queue, reader, host, seat));
+        if std::env::var_os("KR_PROBE_EXPECT_STALLED_SHUTDOWN").is_some() {
+            return Ok(());
+        }
+        return Err(error);
     }
-    drop(app);
-    attached.unregister_toplevel(parent)?;
     drop(reader);
     if let Some(keyboard) = host.keyboard.take() {
         keyboard.release();
     }
+    if let Some(pointer) = host.pointer.take() {
+        pointer.release();
+    }
     seat.release();
-    page_role.destroy();
+    host.page_role.destroy();
     host.page.destroy();
+    for (child, role) in [host.overlay.take(), host.bubble.take()]
+        .into_iter()
+        .flatten()
+    {
+        role.destroy();
+        child.destroy();
+    }
+    host.marker_role.destroy();
+    host.marker.destroy();
     for buffer in host.buffers.drain(..) {
         buffer.destroy();
     }
-    toplevel.destroy();
-    xdg.destroy();
     host.surface.destroy();
-    wm.destroy();
+    host.wm.destroy();
     connection.flush()?;
     drop(queue);
     host.error.map_or(Ok(()), Err)
@@ -201,40 +225,154 @@ struct Host {
     buffers: Vec<WlBuffer>,
     error: Option<anyhow::Error>,
     keyboard: Option<WlKeyboard>,
+    pointer: Option<WlPointer>,
+    page_pointer: bool,
+    page_keys: HashSet<u32>,
     native_focus: bool,
     hidden: bool,
     configured: bool,
-    attachment: Option<(WaylandHost, std::num::NonZeroIsize)>,
-}
-
-fn update_geometry(
-    host: &WaylandHost,
-    parent: std::num::NonZeroIsize,
-    (width, height): (i32, i32),
-) -> Result<()> {
-    host.set_toplevel_geometry(
-        parent,
-        Bounds::new(
-            point(px(0.), px(0.)),
-            size(px(width as f32), px(height as f32)),
-        ),
-    )
+    page_role: WlSubsurface,
+    overlay: Option<(WlSurface, WlSubsurface)>,
+    bubble: Option<(WlSurface, WlSubsurface)>,
+    compositor: WlCompositor,
+    subcompositor: WlSubcompositor,
+    marker: WlSurface,
+    marker_role: WlSubsurface,
+    wm: XdgWmBase,
+    roles: Option<(XdgSurface, XdgToplevel)>,
+    display: NonNull<c_void>,
+    module: Option<Module>,
+    generation: u64,
+    units: f32,
 }
 
 impl Host {
+    fn show_overlay_and_bubble(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
+        if let Some((surface, role)) = self.overlay.take() {
+            role.destroy();
+            surface.destroy();
+        }
+        let overlay = self.compositor.create_surface(qh, ());
+        let overlay_role = self
+            .subcompositor
+            .get_subsurface(&overlay, &self.surface, qh, ());
+        overlay_role.place_below(&self.marker);
+        overlay_role.set_position(0, 42);
+        overlay_role.set_desync();
+        self.overlay = Some((overlay, overlay_role));
+        if self.bubble.is_none() {
+            let bubble = self.compositor.create_surface(qh, ());
+            let bubble_role = self
+                .subcompositor
+                .get_subsurface(&bubble, &self.surface, qh, ());
+            bubble_role.set_position(60, 10);
+            bubble_role.set_desync();
+            self.bubble = Some((bubble, bubble_role));
+        }
+        if let Some((overlay, _)) = &self.overlay {
+            let buffer = solid_buffer(&self.shm, qh, 280, 76, 0x9e572d)?;
+            overlay.attach(Some(&buffer), 0, 0);
+            overlay.damage_buffer(0, 0, 280, 76);
+            overlay.commit();
+            self.buffers.push(buffer);
+        }
+        if let Some((bubble, _)) = &self.bubble {
+            let buffer = solid_buffer(&self.shm, qh, 86, 34, 0x6347b1)?;
+            bubble.attach(Some(&buffer), 0, 0);
+            bubble.damage_buffer(0, 0, 86, 34);
+            bubble.commit();
+            self.buffers.push(buffer);
+        }
+        Ok(())
+    }
+
+    fn module(&self) -> &Module {
+        self.module.as_ref().expect("live ABI module")
+    }
+
+    fn create_roles(&mut self, qh: &QueueHandle<Self>) {
+        let xdg = self.wm.get_xdg_surface(&self.surface, qh, ());
+        let toplevel = xdg.get_toplevel(qh, ());
+        toplevel.set_title(kr_i18n::t!("probe-linux-window").to_string());
+        toplevel.set_app_id("org.kryptonrs.linux-probe".into());
+        self.roles = Some((xdg, toplevel));
+        self.generation += 1;
+        self.surface.commit();
+    }
+
+    fn clear_roles(&mut self) -> Result<()> {
+        if let Some((xdg, toplevel)) = self.roles.take() {
+            self.module().parent(None)?;
+            toplevel.destroy();
+            xdg.destroy();
+            self.surface.attach(None, 0, 0);
+            self.surface.commit();
+            self.configured = false;
+            log::info!("detached Wayland generation {}", self.generation);
+        }
+        Ok(())
+    }
+
+    fn publish_layout(&self) -> Result<()> {
+        let (width, height) = self.size;
+        let (xdg, toplevel) = self.roles.as_ref().expect("configured native roles");
+        xdg.set_window_geometry(0, 0, width, height);
+        self.module().parent(Some(&KrLinuxWindow {
+            struct_size: size_of::<KrLinuxWindow>(),
+            kind: KrLinuxWindowKind_KR_LINUX_WINDOW_WAYLAND as u32,
+            flags: 0,
+            generation: self.generation,
+            x11_window: 0,
+            wayland_display: self.display.as_ptr(),
+            wayland_surface: proxy_pointer(&self.surface)?.as_ptr(),
+            wayland_xdg_surface: proxy_pointer(xdg)?.as_ptr(),
+            wayland_xdg_toplevel: proxy_pointer(toplevel)?.as_ptr(),
+            wayland_window_geometry: KrRect {
+                x: 0.,
+                y: 0.,
+                width: width as f32,
+                height: height as f32,
+            },
+            wayland_units_per_dip: self.units,
+            wayland_topmost_sibling: proxy_pointer(&self.marker)?.as_ptr(),
+        }))?;
+        self.publish_window_state(width, height);
+        Ok(())
+    }
+
+    fn publish_window_state(&self, width: i32, height: i32) {
+        self.module().layout(&KrWindowState {
+            struct_size: size_of::<KrWindowState>(),
+            flags: KrWindowFlags_KR_WINDOW_ACTIVE as u32,
+            scale_factor: self.units,
+            client: KrRect {
+                x: 0.,
+                y: 0.,
+                width: width as f32 / self.units,
+                height: height as f32 / self.units,
+            },
+        });
+    }
+
     fn paint(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
         let (width, height) = self.size;
         let frame = solid_buffer(&self.shm, qh, width, height, 0x192237)?;
-        let page = solid_buffer(
-            &self.shm,
-            qh,
-            width - SIDEBAR_WIDTH,
-            height - TOOLBAR_HEIGHT,
-            0x296568,
-        )?;
+        let content = self.module().state.content.get().unwrap_or(KrRect {
+            x: 0.,
+            y: 0.,
+            width: width as f32 / self.units,
+            height: height as f32 / self.units,
+        });
+        let quantize = |value: f32| (value * self.units).round() as i32;
+        let left = quantize(content.x);
+        let top = quantize(content.y);
+        let page_width = (quantize(content.x + content.width) - left).max(1);
+        let page_height = (quantize(content.y + content.height) - top).max(1);
+        let page = solid_buffer(&self.shm, qh, page_width, page_height, 0x296568)?;
+        self.page_role.set_position(left, top);
         self.page.attach(Some(&page), 0, 0);
-        self.page
-            .damage_buffer(0, 0, width - SIDEBAR_WIDTH, height - TOOLBAR_HEIGHT);
+        self.page.damage_buffer(0, 0, page_width, page_height);
+        self.module().state.pending_commit.set(false);
         self.page.commit();
         self.surface.attach(Some(&frame), 0, 0);
         self.surface.damage_buffer(0, 0, width, height);
@@ -332,7 +470,7 @@ impl Dispatch<XdgSurface, ()> for Host {
             if host.hidden {
                 return;
             }
-            if let Err(error) = host.paint(qh) {
+            if let Err(error) = host.publish_layout().and_then(|_| host.paint(qh)) {
                 host.error = Some(error);
                 if !host.main_loop.is_null() {
                     unsafe { g_main_loop_quit(host.main_loop) };
@@ -353,7 +491,7 @@ impl Dispatch<XdgToplevel, ()> for Host {
     ) {
         match event {
             xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => {
-                host.size = (width.max(SIDEBAR_WIDTH + 1), height.max(TOOLBAR_HEIGHT + 1));
+                host.size = (width.max(210), height.max(80));
             }
             xdg_toplevel::Event::Close if !host.main_loop.is_null() => {
                 unsafe { g_main_loop_quit(host.main_loop) };
@@ -375,10 +513,13 @@ impl Dispatch<WlSeat, ()> for Host {
         if let wl_seat::Event::Capabilities {
             capabilities: wayland_client::WEnum::Value(capabilities),
         } = event
-            && capabilities.contains(wl_seat::Capability::Keyboard)
-            && host.keyboard.is_none()
         {
-            host.keyboard = Some(seat.get_keyboard(queue, ()));
+            if capabilities.contains(wl_seat::Capability::Pointer) && host.pointer.is_none() {
+                host.pointer = Some(seat.get_pointer(queue, ()));
+            }
+            if capabilities.contains(wl_seat::Capability::Keyboard) && host.keyboard.is_none() {
+                host.keyboard = Some(seat.get_keyboard(queue, ()));
+            }
         }
     }
 }
@@ -397,21 +538,50 @@ impl Dispatch<WlKeyboard, ()> for Host {
                 host.native_focus = surface == host.surface
             }
             wl_keyboard::Event::Leave { surface, .. } if surface == host.surface => {
-                host.native_focus = false
+                host.native_focus = false;
+                host.page_keys.clear();
             }
             wl_keyboard::Event::Key {
                 key,
                 state: wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed),
                 ..
             } if host.native_focus => {
-                let ownership = host
-                    .attachment
-                    .as_ref()
-                    .and_then(|(attached, parent)| attached.keyboard_owner(*parent).ok())
-                    .unwrap_or_default();
-                if ownership == WaylandKeyboardOwner::Page {
+                if host.module().state.keyboard.get() == 0 {
+                    host.page_keys.insert(key);
                     log::info!("probe page received key {key}");
                 }
+            }
+            wl_keyboard::Event::Key {
+                key,
+                state: wayland_client::WEnum::Value(wl_keyboard::KeyState::Released),
+                ..
+            } if host.page_keys.remove(&key) => {
+                log::info!("probe page received release {key}");
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for Host {
+    fn event(
+        host: &mut Self,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter { surface, .. } => {
+                host.page_pointer = surface == host.page || surface == host.surface
+            }
+            wl_pointer::Event::Leave { .. } => host.page_pointer = false,
+            wl_pointer::Event::Button {
+                state: wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ..
+            } if host.page_pointer && host.module().state.keyboard.get() & 2 != 0 => {
+                host.module().take_keyboard();
             }
             _ => {}
         }
@@ -424,32 +594,10 @@ struct Turn {
     host: Host,
     reader: Reader,
     ready: UnixStream,
-    app: ApplicationHandle,
-    windows: Option<chrome::Windows>,
+    module_notify: UnixStream,
 }
 
 impl Turn {
-    fn sync_layout(&mut self) -> Result<()> {
-        let Some((attachment, parent)) = self.host.attachment.as_ref() else {
-            return Ok(());
-        };
-        let size = self.host.size;
-        update_geometry(attachment, *parent, size)?;
-        if let Some(windows) = &self.windows {
-            self.app
-                .try_update(|cx| windows.resize(size, cx))
-                .ok_or_else(|| io::Error::other("GPUI is borrowed during resize"))??;
-        } else if self.host.configured {
-            let windows = self
-                .app
-                .try_update(|cx| chrome::mount(cx, *parent, size, Some(attachment.clone())))
-                .ok_or_else(|| io::Error::other("GPUI is borrowed during remount"))??;
-            self.windows = Some(windows);
-            unsafe { attachment.restack_children(*parent, proxy_pointer(&self.host.page)?)? };
-        }
-        Ok(())
-    }
-
     fn flush(&self) {
         drop(self.connection.flush());
         drop((&self.reader.wake).write(&[1]));
@@ -470,13 +618,30 @@ unsafe extern "C" fn dispatch(_: c_int, _: c_uint, data: *mut c_void) -> c_int {
         unsafe { g_main_loop_quit(turn.host.main_loop) };
         return 1;
     }
-    let previous_size = turn.host.size;
     if let Err(error) = turn.queue.dispatch_pending(&mut turn.host) {
         turn.host.error = Some(error.into());
         unsafe { g_main_loop_quit(turn.host.main_loop) };
     }
-    if (turn.host.size != previous_size || (turn.host.configured && turn.windows.is_none()))
-        && let Err(error) = turn.sync_layout()
+    turn.flush();
+    1
+}
+
+unsafe extern "C" fn dispatch_module(_: c_int, _: c_uint, data: *mut c_void) -> c_int {
+    // SAFETY: The source is removed before the host frees Turn.
+    let turn = unsafe { &mut *data.cast::<Turn>() };
+    let _signal = turn.module_notify.read(&mut [0; 256]);
+    if let Some(menu) = turn.host.module().state.menu.take() {
+        turn.host.module().publish_menu(menu);
+    }
+    if turn.host.module().state.close_requested.replace(false) {
+        if let Err(error) = turn.host.clear_roles() {
+            turn.fail(error);
+        }
+        turn.host.hidden = true;
+    }
+    if turn.host.configured
+        && turn.host.module().state.pending_commit.replace(false)
+        && let Err(error) = turn.host.paint(&turn.queue.handle())
     {
         turn.fail(error);
     }
@@ -490,8 +655,9 @@ unsafe extern "C" fn resize(data: *mut c_void) -> c_int {
         turn.host.size = (INITIAL_WIDTH, INITIAL_HEIGHT);
         if let Err(error) = turn
             .host
-            .paint(&turn.queue.handle())
-            .and_then(|_| turn.sync_layout())
+            .publish_layout()
+            .and_then(|_| turn.host.show_overlay_and_bubble(&turn.queue.handle()))
+            .and_then(|_| turn.host.paint(&turn.queue.handle()))
         {
             turn.fail(error);
         }
@@ -502,18 +668,14 @@ unsafe extern "C" fn resize(data: *mut c_void) -> c_int {
 
 unsafe extern "C" fn visibility(data: *mut c_void) -> c_int {
     let turn = unsafe { &mut *data.cast::<Turn>() };
-    turn.host.hidden = !turn.host.hidden;
-    turn.host.configured = false;
     if turn.host.hidden {
-        if let Some(windows) = turn.windows.take()
-            && turn.app.try_update(|cx| windows.close(cx)).is_none()
-        {
-            turn.fail(io::Error::other("GPUI is borrowed during unmount").into());
-        }
-        turn.host.surface.attach(None, 0, 0);
+        turn.host.hidden = false;
+        turn.host.create_roles(&turn.queue.handle());
+    } else if turn.host.configured {
+        turn.host.module().state.detach_on_layout.set(true);
+        let (width, height) = turn.host.size;
+        turn.host.publish_window_state(width - 32, height - 32);
     }
-    // A bufferless commit prompts an initial configure when shown again.
-    turn.host.surface.commit();
     turn.flush();
     1
 }

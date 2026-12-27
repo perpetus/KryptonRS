@@ -1,26 +1,19 @@
-//! A host with a separate X11 connection and a page behind the hosted chrome.
+//! Checks that X11 attachment is rejected through the Linux ABI.
 
-#![expect(
-    unsafe_code,
-    reason = "the probe registers callbacks on its own GLib loop"
-)]
+use std::{mem::size_of, ptr};
 
-use std::{cell::RefCell, ffi::c_void, io, num::NonZeroIsize, ptr, rc::Rc};
-
-use gpui::{QuitMode, Result};
-use gpui_platform::AttachedHost;
+use kr_abi_types::{
+    KrLinuxWindow, KrLinuxWindowKind_KR_LINUX_WINDOW_X11, KrRect, KrResult_KR_ERR_UNSUPPORTED,
+};
 use x11rb::{
-    COPY_DEPTH_FROM_PARENT, CURRENT_TIME,
+    COPY_DEPTH_FROM_PARENT,
     connection::Connection as _,
-    protocol::xproto::{ConnectionExt as _, CreateWindowAux, EventMask, InputFocus, WindowClass},
+    protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass},
 };
 
-use crate::{
-    chrome::{self, INITIAL_HEIGHT, INITIAL_WIDTH},
-    glib::*,
-};
+use crate::abi_host::{AbiError, Module};
 
-pub fn run() -> Result<()> {
+pub fn run() -> anyhow::Result<()> {
     let (connection, screen) = x11rb::connect(None)?;
     let screen = &connection.setup().roots[screen];
     let parent = connection.generate_id()?;
@@ -31,62 +24,45 @@ pub fn run() -> Result<()> {
             screen.root,
             40,
             40,
-            INITIAL_WIDTH as u16,
-            INITIAL_HEIGHT as u16,
+            832,
+            560,
             0,
             WindowClass::INPUT_OUTPUT,
             0,
-            &CreateWindowAux::new()
-                .background_pixel(0x286267)
-                .event_mask(EventMask::KEY_PRESS),
+            &CreateWindowAux::new().background_pixel(0x286267),
         )?
         .check()?;
     connection.map_window(parent)?.check()?;
-    connection
-        .set_input_focus(InputFocus::PARENT, parent, CURRENT_TIME)?
-        .check()?;
-
-    let result = Rc::new(RefCell::new(None));
-    let app = gpui_platform::application_attached(AttachedHost::X11)?
-        .with_quit_mode(QuitMode::Explicit)
-        .run_embedded({
-            let result = result.clone();
-            move |cx| {
-                kr_ui::init(kr_ui::Appearance::Dark, cx);
-                *result.borrow_mut() = Some(chrome::mount(
-                    cx,
-                    NonZeroIsize::new(parent as isize).expect("generated a nonzero XID"),
-                    (INITIAL_WIDTH, INITIAL_HEIGHT),
-                    None,
-                ));
-            }
-        });
-    let windows = result
-        .borrow_mut()
-        .take()
-        .ok_or_else(|| io::Error::other("GPUI did not mount X11 windows"))??;
-    let main_loop = unsafe { g_main_loop_new(ptr::null_mut(), 0) };
-    let seconds = std::env::var("KR_PROBE_SECONDS")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(10);
-    let timer = unsafe { g_timeout_add_seconds(seconds, quit, main_loop) };
-    unsafe {
-        g_main_loop_run(main_loop);
-        g_source_remove(timer);
-        g_main_loop_unref(main_loop);
+    let result = Module::open(&KrLinuxWindow {
+        struct_size: size_of::<KrLinuxWindow>(),
+        kind: KrLinuxWindowKind_KR_LINUX_WINDOW_X11 as u32,
+        flags: 0,
+        generation: 1,
+        x11_window: parent,
+        wayland_display: ptr::null_mut(),
+        wayland_surface: ptr::null_mut(),
+        wayland_xdg_surface: ptr::null_mut(),
+        wayland_xdg_toplevel: ptr::null_mut(),
+        wayland_window_geometry: KrRect {
+            x: 0.,
+            y: 0.,
+            width: 0.,
+            height: 0.,
+        },
+        wayland_units_per_dip: 0.,
+        wayland_topmost_sibling: ptr::null_mut(),
+    });
+    match result {
+        Err(error)
+            if error
+                .downcast_ref::<AbiError>()
+                .is_some_and(|error| error.0 == KrResult_KR_ERR_UNSUPPORTED) =>
+        {
+            log::info!("X11 parent {parent:#x} returned KR_ERR_UNSUPPORTED");
+        }
+        Err(error) => return Err(error),
+        Ok(_) => anyhow::bail!("X11 unexpectedly created a shell"),
     }
-    let children = connection.query_tree(parent)?.reply()?.children;
-    let focus = connection.get_input_focus()?.reply()?.focus;
-    log::info!("X11 parent {parent:#x}, children {children:x?}, focus {focus:#x}");
-    app.try_update(|cx| windows.close(cx))
-        .ok_or_else(|| io::Error::other("GPUI app is borrowed during shutdown"))?;
-    drop(app);
     connection.destroy_window(parent)?.check()?;
     Ok(())
-}
-
-unsafe extern "C" fn quit(main_loop: *mut c_void) -> i32 {
-    unsafe { g_main_loop_quit(main_loop) };
-    1
 }

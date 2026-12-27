@@ -277,6 +277,8 @@ impl WindowAppearance {
             flags,
             reserved_window_material: 0,
             window_material_tint: if native { self.material_tint.0 } else { 0 },
+            reserved_window_corner: 0,
+            window_corner_radius: 0.0,
         };
         host.set_window_backdrop(cx, &backdrop);
     }

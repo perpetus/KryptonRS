@@ -109,6 +109,7 @@ unsafe fn create(params: *const KrCreateParams, out: *mut KrShellUI) -> KrResult
     if runtime::is_terminated() {
         return KrResult_KR_ERR_UNSUPPORTED;
     }
+    #[cfg(not(target_os = "linux"))]
     let parent = match platform::parent_window(parent) {
         Ok(parent) => parent,
         Err(error) => return error,
@@ -130,6 +131,37 @@ unsafe fn create(params: *const KrCreateParams, out: *mut KrShellUI) -> KrResult
         return KrResult_KR_ERR_PLATFORM;
     };
     let _reservation = Reservation(id);
+    #[cfg(target_os = "linux")]
+    let parent = {
+        use kr_abi_types::KR_CREATE_LINUX_WINDOW;
+
+        if field!(params, KrCreateParams, flags).unwrap_or_default() & KR_CREATE_LINUX_WINDOW == 0
+            || out_size
+                < offset_of!(KrShellUI, linux_keyboard_taken)
+                    + size_of::<Option<unsafe extern "C" fn(*mut c_void, u64)>>()
+        {
+            return KrResult_KR_ERR_UNSUPPORTED;
+        }
+        // SAFETY: Opt-in supplies the sized Linux parent descriptor for this call.
+        let parent = match unsafe { platform::linux_abi::read(parent.cast()) } {
+            Ok(parent) => parent,
+            Err(error) => return error,
+        };
+        // SAFETY: Browser table and context belong to this shell.
+        let Some(host) = (unsafe { platform::linux_abi::Host::read(browser) }) else {
+            return KrResult_KR_ERR_UNSUPPORTED;
+        };
+        match runtime::make_frame(id, parent, host) {
+            Ok(frame) => frame,
+            Err(error) => {
+                logging::write(
+                    Level::Error,
+                    &format!("embed: attaching the Wayland host failed: {error:#}"),
+                );
+                return KrResult_KR_ERR_PLATFORM;
+            }
+        }
+    };
     // SAFETY: A supplied browser table and its callback context follow the create contract.
     let registration = unsafe { LogRegistration::install(browser) };
     // SAFETY: The same browser table and context remain live for the shell lifetime.
@@ -165,6 +197,11 @@ unsafe fn create(params: *const KrCreateParams, out: *mut KrShellUI) -> KrResult
             table.self_ = id.as_opaque();
             table.destroy = Some(destroy);
             table.set_presented = Some(set_presented);
+            #[cfg(target_os = "linux")]
+            {
+                table.set_linux_window = Some(set_linux_window);
+                table.linux_keyboard_taken = Some(linux_keyboard_taken);
+            }
             tab_abi::install(&mut table);
             crate::folder_abi::install(&mut table);
             window_abi::install(&mut table);
@@ -208,9 +245,54 @@ unsafe fn create(params: *const KrCreateParams, out: *mut KrShellUI) -> KrResult
                 Level::Error,
                 &format!("embed: creating the shell failed: {error:#}"),
             );
+            #[cfg(target_os = "linux")]
+            runtime::free_frame(id);
             KrResult_KR_ERR_PLATFORM
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn set_linux_window(
+    handle: *mut c_void,
+    window: *const kr_abi_types::KrLinuxWindow,
+) -> KrResult {
+    if window.is_null() {
+        return with_shell(handle, KrResult_KR_OK, |shell| {
+            if runtime::detach(shell.id) {
+                shell.finish_linux_detach();
+            }
+            KrResult_KR_OK
+        });
+    }
+    with_shell(handle, KrResult_KR_ERR_INVALID_ARGUMENT, |shell| {
+        if reentrancy::in_host_or_app_update() {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
+        }
+        // SAFETY: A non-null argument is a borrowed, sized Linux window record.
+        let parent = match unsafe { platform::linux_abi::read(window) } {
+            Ok(parent) => parent,
+            Err(error) => return error,
+        };
+        shell.drain_linux_detach();
+        if runtime::bind(shell.id, parent).is_err() {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
+        }
+        shell.finish_linux_bind();
+        KrResult_KR_OK
+    })
+}
+
+#[cfg(target_os = "linux")]
+extern "C" fn linux_keyboard_taken(handle: *mut c_void, generation: u64) {
+    with_shell(handle, (), |shell| {
+        if runtime::keyboard_taken(shell.id, generation) {
+            shell.input.state().clear_text_input();
+            shell.input.state().reset_focus();
+            shell.input.state().queue_hover_refresh();
+            address_abi::dismiss_address(handle);
+        }
+    });
 }
 
 extern "C" fn set_presented(handle: *mut c_void, presented: bool) {

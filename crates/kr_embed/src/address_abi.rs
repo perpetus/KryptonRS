@@ -159,7 +159,7 @@ extern "C" fn set_address_text(handle: *mut c_void, value: KrStr, select_all: bo
     })
 }
 
-extern "C" fn dismiss_address(handle: *mut c_void) {
+pub(super) extern "C" fn dismiss_address(handle: *mut c_void) {
     with_shell(handle, (), |shell| {
         shell.snapshot_mut().record_command_bar_open(false);
         shell.mutate_session(

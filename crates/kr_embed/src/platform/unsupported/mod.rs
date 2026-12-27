@@ -7,11 +7,12 @@ use kr_core::core::geometry::Point;
 
 use super::NativeWindow;
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) mod input;
 pub(crate) mod windowing;
-pub(crate) use windowing::{
-    hosted_window, native_titlebar, popup_backdrop, settings_window, tool_window, window_move,
-};
+#[cfg(not(target_os = "linux"))]
+pub(crate) use windowing::{hosted_window, native_titlebar};
+pub(crate) use windowing::{popup_backdrop, settings_window, tool_window, window_move};
 
 /// Keeps the ABI probe and creation disabled while native hosting is incomplete.
 pub(crate) const AVAILABLE: bool = false;
