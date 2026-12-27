@@ -2,7 +2,7 @@
 
 use std::io;
 
-use gpui::{Bounds, Pixels, WindowOptions};
+use gpui::{Bounds, Pixels, WindowBackgroundAppearance, WindowOptions};
 
 use super::{BASE_DPI, NativeWindow, runtime};
 
@@ -19,7 +19,13 @@ pub(crate) mod hosted_window {
         Ok(WindowOptions {
             native_child_parent: Some(parent.key()),
             window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            // The browser paints the backdrop below, and the page shows
+            // through a reveal's shadow margin and the window's round corners.
+            window_background: WindowBackgroundAppearance::Transparent,
             focus: false,
+            // Only the browser's own window is ever active, so the default
+            // limit for the others would hold every surface at 30 fps.
+            inactive_frame_interval: None,
             titlebar: None,
             ..WindowOptions::default()
         })

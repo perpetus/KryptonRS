@@ -27,5 +27,6 @@ pub(crate) mod reveal_slide;
 pub(crate) mod roving_focus;
 pub(crate) mod text_menu;
 pub(crate) mod tooltip;
+pub(crate) mod window_corners;
 pub(crate) mod window_frame;
 pub(crate) mod workspace_backdrop_swipe;

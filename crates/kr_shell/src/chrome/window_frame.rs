@@ -13,6 +13,7 @@ use gpui::{
 use kr_core::{metrics::look::ChromeMetrics, model::window::WindowCommand};
 use kr_ui::{ActiveTheme as _, Theme, color::with_opacity, look::CaptionShape};
 
+use super::window_corners::window_radius;
 use crate::{
     appearance_sync::look_metrics,
     header::{
@@ -27,8 +28,6 @@ const SHADOW_ROOM: Pixels = px(20.0);
 const GRIP: Pixels = px(10.0);
 /// How far a corner's grip reaches along both of its edges.
 const CORNER_GRIP: Pixels = px(18.0);
-/// The corners of a window in Krypton's own look.
-const KRYPTON_RADIUS: Pixels = px(8.0);
 
 /// The decorations to ask for when such a window opens. Linux leaves the
 /// frame to the interface, so that it follows the look on every desktop.
@@ -342,7 +341,7 @@ pub(crate) fn framed(
         return content;
     };
     window.set_client_inset(SHADOW_ROOM);
-    let radius = theme.corner(|corners| corners.dialog, KRYPTON_RADIUS);
+    let radius = window_radius(theme);
     let square_if = |tiled: bool| if tiled { px(0.0) } else { radius };
     let corners = Corners {
         top_left: square_if(tiling.top || tiling.left),

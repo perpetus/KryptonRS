@@ -27,7 +27,7 @@ use kr_core::{
         theme_gradient::{GradientKind, GradientLayer, make_workspace_gradient},
     },
 };
-use kr_shell::{ShellSession, theme_look};
+use kr_shell::{ShellSession, browser_window_radius, theme_look};
 use kr_ui::{Appearance, assets::grain_pixels_bgra, color::rgba_to_u8};
 
 use crate::browser_abi::BrowserCallbacks;
@@ -52,6 +52,7 @@ pub(super) struct WindowBackdropCache {
     glance: Option<[Color; 5]>,
     transparent_chrome: Option<bool>,
     material: Option<(WindowMaterialKind, Color)>,
+    corner_radius: Option<f32>,
 }
 
 /// The host calls one publication needs.
@@ -89,6 +90,7 @@ impl WindowBackdropCache {
             &mut self.material,
             (appearance.material, appearance.material_tint),
         );
+        sends.backdrop |= replace(&mut self.corner_radius, appearance.corner_radius);
         sends
     }
 }
@@ -117,10 +119,12 @@ struct WindowAppearance {
     transparent_chrome: bool,
     material: WindowMaterialKind,
     material_tint: Color,
+    /// Of the window's own corners. Zero where the system rounds them.
+    corner_radius: f32,
 }
 
 impl WindowAppearance {
-    fn read(session: &ShellSession) -> Self {
+    fn read(session: &ShellSession, cx: &App) -> Self {
         let store = session.store();
         let prefs = store.settings().appearance();
         // Glass is always off (`SettingsState` forces it), so the customized
@@ -164,6 +168,7 @@ impl WindowAppearance {
             transparent_chrome: glass_transparent_chrome(prefs.glass_mode) && !theme.high_contrast,
             material: theme.material.kind,
             material_tint: theme.material.tint,
+            corner_radius: browser_window_radius(session.resolved_theme(cx)).into(),
         }
     }
 
@@ -278,7 +283,7 @@ impl WindowAppearance {
             reserved_window_material: 0,
             window_material_tint: if native { self.material_tint.0 } else { 0 },
             reserved_window_corner: 0,
-            window_corner_radius: 0.0,
+            window_corner_radius: self.corner_radius,
         };
         host.set_window_backdrop(cx, &backdrop);
     }
@@ -314,7 +319,7 @@ pub(super) fn publish(
     session: &Entity<ShellSession>,
     cx: &mut App,
 ) {
-    let appearance = WindowAppearance::read(session.read(cx));
+    let appearance = WindowAppearance::read(session.read(cx), cx);
     let sends = cache.borrow_mut().update(&appearance);
     if sends.background {
         host.set_window_background(cx, appearance.gradient_start.0, appearance.gradient_end.0);

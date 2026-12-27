@@ -41,6 +41,7 @@ pub use chrome::popup_backdrop::{
     PopupBackdropHandle, PopupBackdropInstaller, PopupBackdropRectPx, PopupBackdropSpec,
     init_popup_backdrop,
 };
+pub use chrome::window_corners::browser_window_radius;
 pub use chrome_root::{ChromeRoot, ChromeRootEvent, mount_chrome};
 pub use host::{
     ChromeSurface, EdgeHoverState, FlyoutLightDismiss, NoopShellHost, PopupAnchorCallback,

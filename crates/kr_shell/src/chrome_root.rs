@@ -40,6 +40,7 @@ use crate::{
         keyboard::{self, SurfaceEdges},
         reveal::{ChromeRevealState, RevealMotion, RevealSample},
         reveal_slide::{RevealSlide, SlidingReveal},
+        window_corners::{browser_window_radius, surface_corners},
     },
     header::{
         ToolbarColors, drawn_captions, quick_bar::QuickBar, seamless_motion::SeamlessBandMotion,
@@ -798,6 +799,45 @@ impl ChromeRoot {
 
 impl Render for ChromeRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let surface = self.render_surface(window, cx);
+        self.inside_window_corners(surface, cx)
+    }
+}
+
+impl ChromeRoot {
+    /// Keeps a surface with a window of its own inside the browser window's
+    /// corners, where Krypton draws those.
+    fn inside_window_corners(&self, surface: AnyElement, cx: &App) -> AnyElement {
+        if !self.slide.owns_window {
+            return surface;
+        }
+        let session = self.session.read(cx);
+        let layout = session.layout();
+        let region = match self.surface {
+            ChromeSurface::SidebarReveal => layout.sidebar_island,
+            // Kept while the bar slides out.
+            ChromeSurface::ToolbarReveal => self.last_toolbar_island,
+            ChromeSurface::Sidebar
+            | ChromeSurface::Toolbar
+            | ChromeSurface::Library
+            | ChromeSurface::Onboarding => session.region_for(self.surface),
+        };
+        let radius = browser_window_radius(session.resolved_theme(cx));
+        let Some(corners) = surface_corners(&session.window_state(), region, radius) else {
+            return surface;
+        };
+        div()
+            .size_full()
+            .overflow_hidden()
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
+            .rounded_br(corners.bottom_right)
+            .rounded_bl(corners.bottom_left)
+            .child(surface)
+            .into_any_element()
+    }
+
+    fn render_surface(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let show_shadows = cx.theme().customization.show_shadows;
         let layout = self.session.read(cx).layout();
 

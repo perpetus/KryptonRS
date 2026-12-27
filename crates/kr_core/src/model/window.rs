@@ -24,6 +24,8 @@ pub enum WindowFlag {
     TabFullscreen = 1 << 3,
     Quick = 1 << 4,
     ContentRows = 1 << 5,
+    /// Placed against edges of the screen or of another window.
+    Tiled = 1 << 6,
 }
 
 impl Flag for WindowFlag {
@@ -47,6 +49,18 @@ impl Default for WindowState {
             scale_factor: 1.0,
             client: Rect::default(),
         }
+    }
+}
+
+impl WindowState {
+    /// Whether the window lies free on the desktop, so that its corners show.
+    #[must_use]
+    pub fn shows_corners(&self) -> bool {
+        let filling = Flags::from(WindowFlag::Maximized)
+            | WindowFlag::Fullscreen.into()
+            | WindowFlag::TabFullscreen.into()
+            | WindowFlag::Tiled.into();
+        !self.flags.has_any(filling)
     }
 }
 
