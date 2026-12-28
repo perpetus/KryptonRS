@@ -28,6 +28,7 @@ mod menu_dismiss;
 mod press;
 mod surface;
 mod wake;
+mod window_keys;
 
 pub(crate) use flyout_press::set_target as set_flyout_light_dismiss;
 pub(super) use keys::keystroke;
@@ -35,6 +36,7 @@ pub(super) use press::{Press, pointer_changed};
 pub(super) use surface::forget_closed_surfaces;
 pub(crate) use surface::{SurfaceRegistration, trace_boost_popup};
 pub(crate) use wake::{FrameWake, arm_drain_timer, clear_drain_wake, post_drain_wake};
+pub(super) use window_keys::window_key;
 
 pub(crate) type NativePoint = super::NativePoint;
 pub(crate) type NativeKeyEvent = ();

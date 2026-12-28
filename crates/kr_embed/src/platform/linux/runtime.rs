@@ -102,6 +102,9 @@ pub(crate) fn make_frame(id: ShellId, parent: Parent, browser: Host) -> gpui::Re
         }
         // SAFETY: The host owns this system libwayland display through explicit shutdown.
         let host = unsafe { WaylandHost::new(parent.display) };
+        if super::services::has_browser() {
+            host.keep_data_devices();
+        }
         let application = gpui_platform::application_attached(AttachedHost::Wayland(host.clone()));
         STARTING.set(false);
         let executor = Rc::new(RefCell::new(None));
@@ -112,6 +115,7 @@ pub(crate) fn make_frame(id: ShellId, parent: Parent, browser: Host) -> gpui::Re
                 .with_quit_mode(QuitMode::Explicit)
                 .run_embedded(move |cx| {
                     kr_ui::init(kr_ui::Appearance::Dark, cx);
+                    super::services::start(cx);
                     cx.intercept_keystrokes(super::input::keystroke).detach();
                     // The surface goes in a task that is queued already.
                     cx.on_window_closed(|_, _| {

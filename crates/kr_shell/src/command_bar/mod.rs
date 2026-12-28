@@ -162,12 +162,40 @@ impl CommandBarHost {
         }));
     }
 
+    /// Offers a copied link that was found after the bar opened, unless the bar is
+    /// in use or gone by now.
+    fn offer_link(&mut self, serial: u32, link: &str, cx: &mut Context<Self>) {
+        let Some(session) = self.session.upgrade() else {
+            return;
+        };
+        let guard = session.read(cx);
+        let bar = guard.store().command_bar();
+        if !bar.open
+            || bar.open_serial != serial
+            || !bar.text.is_empty()
+            || self.clipboard_serial != Some(serial)
+        {
+            return;
+        }
+        let first_row = bar.selected().is_none_or(|row| row == 0);
+        let link: Rc<str> = Rc::from(link);
+        self.clipboard_link = Some(Rc::clone(&link));
+        if let Some(popup) = self.popup
+            && self.visible
+            && self.active_serial == serial
+        {
+            drop(popup.update(cx, |view, _, _| view.offer_link(link, first_row)));
+        }
+        self.sync(cx);
+    }
+
     pub(crate) fn sync(&mut self, cx: &mut Context<Self>) {
         let Some(session_entity) = self.session.upgrade() else {
             self.destroy(cx);
             return;
         };
 
+        let mut link_search = None;
         let snapshot = {
             let guard = session_entity.read(cx);
             if guard.presented() {
@@ -194,6 +222,10 @@ impl CommandBarHost {
                     self.clipboard_serial = Some(bar.open_serial);
                     if !bar.address_only && !bar.tab_search && bar.text.is_empty() {
                         self.clipboard_link = self.host.new_clipboard_link().map(Rc::from);
+                        link_search = self
+                            .host
+                            .find_clipboard_link()
+                            .map(|link| (bar.open_serial, link));
                     }
                 }
                 let geometry = CommandBarGeometry::compute(
@@ -216,6 +248,15 @@ impl CommandBarHost {
                 None
             }
         };
+
+        if let Some((serial, link)) = link_search {
+            cx.spawn(async move |popup, cx| {
+                if let Some(link) = link.await {
+                    drop(popup.update(cx, |popup, cx| popup.offer_link(serial, &link, cx)));
+                }
+            })
+            .detach();
+        }
 
         let Some((open, open_serial, automatic_focus, stale_auto, waiting_for_anchor, geometry)) =
             snapshot

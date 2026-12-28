@@ -26,4 +26,6 @@ pub(crate) use backend::{parent_window, place_surface};
 #[cfg(target_os = "linux")]
 pub(crate) use backend::abi as linux_abi;
 #[cfg(target_os = "linux")]
-pub(crate) use backend::{place_surface_dips, stack_surfaces, tool_window_parent};
+pub(crate) use backend::{
+    find_clipboard_link, place_surface_dips, stack_surfaces, tool_window_parent,
+};

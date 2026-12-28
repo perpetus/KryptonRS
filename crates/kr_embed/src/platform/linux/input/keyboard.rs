@@ -52,6 +52,11 @@ impl InputState {
             frame.popups.retain(|popup| *popup != window);
             frame.popups.push(window);
         });
+        if self.switcher_keys.get() {
+            // The page keeps the keyboard, so that the browser offers every key of
+            // the switcher, the release that ends it included, in one order.
+            return;
+        }
         if current.is_none() {
             self.page_target.set(Some(self.frame));
         }

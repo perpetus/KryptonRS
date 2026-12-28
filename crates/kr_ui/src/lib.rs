@@ -6,6 +6,7 @@
 //! OS-specific listeners push updates into [`Theme`] from edge crates.
 
 pub mod assets;
+pub mod clipboard;
 pub mod color;
 mod color_picker;
 pub mod combo_box;

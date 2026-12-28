@@ -83,3 +83,4 @@
 0081-wayland-Leave-closing-popups-to-a-host-that-follows-.patch
 0082-wayland-Let-a-key-reach-either-the-attached-host-or-.patch
 0083-wayland-Size-windows-by-their-viewport-instead-of-a-.patch
+0084-wayland-Leave-the-clipboard-and-drags-to-an-attached.patch

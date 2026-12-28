@@ -296,6 +296,11 @@ impl ShellHost for EmbedHost {
         platform::new_clipboard_link()
     }
 
+    #[cfg(target_os = "linux")]
+    fn find_clipboard_link(&self) -> Option<kr_ui::clipboard::ClipboardText> {
+        self.alive.get().then(platform::find_clipboard_link)?
+    }
+
     fn can_share_page(&self) -> bool {
         self.alive.get() && platform::PageShare::is_supported()
     }

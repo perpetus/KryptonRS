@@ -21,6 +21,7 @@ pub(crate) mod native_titlebar;
 mod pointer;
 pub(crate) mod popup_backdrop;
 pub(crate) mod runtime;
+mod services;
 #[path = "../unsupported/mod.rs"]
 mod unsupported;
 mod window;
@@ -29,6 +30,7 @@ pub(crate) use pointer::{
     capture_window, cursor_position, foreground_window, primary_button_pressed, screen_to_client,
     shift_pressed, window_at, window_zoomed,
 };
+pub(crate) use services::find_clipboard_link;
 pub(crate) use unsupported::{
     BASE_DPI, NativePoint, PageShare, SHARE_NAME, debug_output, drop_point, first_child,
     new_clipboard_link, next_sibling, previous_sibling, settings_window, stack_after,

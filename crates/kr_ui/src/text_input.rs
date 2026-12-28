@@ -29,16 +29,17 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, Font, FontWeight,
-    GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Rgba, Role, ShapedLine,
-    SharedString, Style, Subscription, Task, TextAlign, TextInputAction, TextInputConfiguration,
+    App, Bounds, Context, CursorStyle, DispatchPhase, ElementId, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, Font, FontWeight, GlobalElementId,
+    InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Rgba, Role, ShapedLine, SharedString,
+    Style, Subscription, Task, TextAlign, TextInputAction, TextInputConfiguration,
     TextInputPurpose, TextRun, UTF16Selection, UnderlineStyle, Window, WindowId, accesskit, canvas,
     div, fill, point, px, relative, size,
 };
 
 use crate::ActiveTheme as _;
+use crate::clipboard;
 use crate::spell_check::{
     SPELL_SQUIGGLE_COLOR, SPELL_SUGGESTION_MAX_COUNT, SpellError, SpellErrorKind, spell_checker,
 };
@@ -854,11 +855,11 @@ impl TextInput {
         window.notify_text_selection_changed(&self.focus_handle);
     }
 
-    fn copy(&self, cx: &Context<Self>) {
+    fn copy(&self, cx: &mut Context<Self>) {
         if let Some(selected) = self.value.get(self.selection.clone())
             && !selected.is_empty()
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+            clipboard::write_text(selected.to_owned(), cx);
         }
     }
 
@@ -869,7 +870,7 @@ impl TextInput {
         if let Some(selected) = self.value.get(self.selection.clone())
             && !selected.is_empty()
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+            clipboard::write_text(selected.to_owned(), cx);
             self.replace_text_in_range(None, "", window, cx);
         }
     }
@@ -878,7 +879,23 @@ impl TextInput {
         if self.read_only {
             return;
         }
-        if let Some(item) = cx.read_from_clipboard()
+        if let Some(host) = clipboard::host(cx) {
+            let text = host.read_text();
+            let had_focus = self.focus_handle.is_focused(window);
+            cx.spawn_in(window, async move |field, cx| {
+                let Some(text) = text.await else {
+                    return;
+                };
+                drop(field.update_in(cx, |field, window, cx| {
+                    // The person may have gone on to another field by now.
+                    let left = had_focus && !field.focus_handle.is_focused(window);
+                    if !field.read_only && !left {
+                        field.replace_text_in_range(None, &text, window, cx);
+                    }
+                }));
+            })
+            .detach();
+        } else if let Some(item) = cx.read_from_clipboard()
             && let Some(text) = item.text()
         {
             self.replace_text_in_range(None, &text, window, cx);
@@ -1187,10 +1204,7 @@ impl TextInput {
         self.context_menu_serial = self.context_menu_serial.wrapping_add(1);
         let has_selection = !self.selection.is_empty();
         let has_text = !self.value.is_empty();
-        let has_clipboard = cx
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .is_some_and(|t| !t.is_empty());
+        let has_clipboard = clipboard::has_text(cx);
         let editable = !self.read_only;
         let can_undo = editable && !self.undo_stack.is_empty();
         let can_redo = editable && !self.redo_stack.is_empty();

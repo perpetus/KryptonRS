@@ -116,7 +116,6 @@ pub(crate) fn dismiss_menu_from_input(id: ShellId, menu_id: NonZeroU32) {
     });
 }
 
-#[cfg(not(target_os = "linux"))]
 pub(crate) fn try_glance_prompt_key(id: ShellId, dismiss: bool) -> bool {
     read_live(id, |shell| {
         reentrancy::with_app_update(&shell.app, |cx| glance_prompt_key(shell, dismiss, cx))

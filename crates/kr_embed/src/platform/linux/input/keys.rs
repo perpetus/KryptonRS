@@ -5,11 +5,11 @@ use kr_core::model::focus_ownership::FocusOwner;
 
 use crate::{
     input::{InputState, SurfaceKind},
-    platform::backend::{NativeWindow, native_handle},
+    platform::backend::{NativeWindow, native_handle, runtime},
     shell::input_actions,
 };
 
-use super::{ROUTER, Route, route};
+use super::{ROUTER, Route, route, window_keys::step_switcher};
 
 /// Runs before GPUI resolves the key, inside an application update.
 pub(in super::super) fn keystroke(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
@@ -39,6 +39,20 @@ pub(in super::super) fn keystroke(event: &KeystrokeEvent, window: &mut Window, c
         && owner.inline_rename_id().is_some()
     {
         input_actions::cancel_inline_rename_from_input(owner.id);
+        cx.stop_propagation();
+        return;
+    }
+    if modifiers.control
+        && !modifiers.alt
+        && key == "tab"
+        && !owner.has_grabbing_popup()
+        && owner.can_open_switcher()
+    {
+        // The switcher works on the keys that the browser offers for the page.
+        runtime::keyboard(owner.frame, None, false);
+        owner.note_keyboard_left_chrome();
+        owner.reset_focus();
+        let _opened = step_switcher(&owner, modifiers.shift);
         cx.stop_propagation();
         return;
     }
@@ -81,7 +95,7 @@ fn glance_prompt_key(
 }
 
 /// The card registers while it is on screen.
-fn shows_glance_prompt(owner: &InputState) -> bool {
+pub(super) fn shows_glance_prompt(owner: &InputState) -> bool {
     ROUTER.with_borrow(|router| {
         router.surfaces.iter().any(|(_, surface)| {
             surface.kind == SurfaceKind::GlancePrompt

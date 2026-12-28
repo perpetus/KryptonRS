@@ -79,6 +79,12 @@ pub trait ShellHost: 'static {
         None
     }
 
+    /// Looks for a newly copied web URL where reading the clipboard can take a
+    /// moment. `None` when there is nothing new to look at.
+    fn find_clipboard_link(&self) -> Option<kr_ui::clipboard::ClipboardText> {
+        None
+    }
+
     /// Whether page links can be sent to the system Share surface.
     fn can_share_page(&self) -> bool {
         false

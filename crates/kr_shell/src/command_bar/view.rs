@@ -369,6 +369,12 @@ impl CommandBarView {
         }
     }
 
+    /// Adds the row for a copied link to a bar that is already on screen.
+    pub(super) fn offer_link(&mut self, link: Rc<str>, selected: bool) {
+        self.clipboard_link = Some(link);
+        self.clipboard_selected = selected;
+    }
+
     fn start_entry(&mut self, window: &Window, cx: &App) {
         self.launcher_motion.stop(self.backdrop.as_deref());
         self.motion.stop(window);
