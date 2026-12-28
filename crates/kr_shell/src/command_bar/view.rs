@@ -869,6 +869,10 @@ impl CommandBarView {
             return false;
         };
         self.clipboard_selected = false;
+        let disposition = self.session.upgrade().map_or(disposition, |session| {
+            let session = session.read(cx);
+            session.store().command_bar().disposition(disposition)
+        });
         self.request_dismiss(cx);
         let browser = Rc::clone(&self.browser);
         cx.defer(move |cx| browser.navigate(&link, disposition, cx));

@@ -15,8 +15,8 @@ use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub(crate) mod abi;
-pub(crate) mod input;
 mod date_text;
+pub(crate) mod input;
 mod library_calendar;
 pub(crate) mod native_titlebar;
 mod pointer;

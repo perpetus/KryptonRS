@@ -361,7 +361,7 @@ impl Store {
     pub fn submit_command(
         &mut self,
         suggestion: Option<usize>,
-        mut disposition: Disposition,
+        disposition: Disposition,
         supports_snapshots: bool,
     ) -> AddressEffects {
         if !self.command_bar.open {
@@ -370,9 +370,7 @@ impl Store {
         if self.command_bar.tab_search {
             return self.submit_tab_search(suggestion);
         }
-        if self.command_bar.launcher && disposition == Disposition::CurrentTab {
-            disposition = Disposition::NewTab;
-        }
+        let disposition = self.command_bar.disposition(disposition);
         let request = self.command_bar.request_id();
         let rendered = self.command_bar.rendered();
         let valid_snapshot = |index: usize| -> Option<(NonZeroU32, u64)> {

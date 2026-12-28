@@ -2,6 +2,7 @@ use std::num::NonZeroU32;
 
 use crate::model::{
     address::{AddressSelection, address_text_length},
+    navigation::Disposition,
     suggestions::{Suggestion, SuggestionKey},
 };
 
@@ -74,6 +75,16 @@ impl Default for CommandBarState {
 }
 
 impl CommandBarState {
+    /// Where a choice opens. A bar opened for a new tab leaves the current tab alone.
+    #[must_use]
+    pub const fn disposition(&self, asked: Disposition) -> Disposition {
+        if self.launcher && matches!(asked, Disposition::CurrentTab) {
+            Disposition::NewTab
+        } else {
+            asked
+        }
+    }
+
     /// Opens a new interaction and computes the initial UTF-16 selection.
     pub fn open(&mut self, text: String, select_all: bool, automatic_focus: Option<u64>) {
         self.open = true;
