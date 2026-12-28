@@ -365,19 +365,16 @@ impl QuickBar {
         let collector = Rc::clone(&self.collector);
         // The gutters are empty bar space the system drags the window by. Only
         // what the field shows takes input.
-        let content_element = FieldContent::new(
-            QUICK_WINDOW.address_inset,
-            text,
-            move |placement, _| {
+        let content_element =
+            FieldContent::new(QUICK_WINDOW.address_inset, text, move |placement, _| {
                 let mut collector = collector.borrow_mut();
                 collector.set_toolbar_address_field(placement.field);
                 collector.push_toolbar_control(placement.leading);
                 collector.push_toolbar_control(placement.actions);
                 collector.push_toolbar_control(placement.text);
-            },
-        )
-        .leading(leading)
-        .actions(actions);
+            })
+            .leading(leading)
+            .actions(actions);
 
         let browser = Rc::clone(&host.browser);
         let edit_browser = Rc::clone(&host.browser);
