@@ -81,3 +81,4 @@
 0079-wayland-Move-open-the-menu-of-and-stack-an-attached-.patch
 0080-wayland-Give-an-attached-host-s-floating-windows-the.patch
 0081-wayland-Leave-closing-popups-to-a-host-that-follows-.patch
+0082-wayland-Let-a-key-reach-either-the-attached-host-or-.patch

@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 10:43:22 +0530
+Subject: [PATCH 82/82] wayland: Let a key reach either the attached host or
+ GPUI
+
+An attached host and GPUI both get every key of the host's window. The key that
+moves the keyboard from one to the other could reach both, depending on which of
+them dispatched its queue first. GPUI now leaves out the presses that were sent
+before it got the keyboard, and lets the host wait for the ones that were sent
+before it gave the keyboard back.
+---
+ .../gpui_platform_linux/src/linux/wayland.rs  |  2 +
+ .../src/linux/wayland/client.rs               | 42 +++++++++++
+ .../src/linux/wayland/hosted.rs               |  2 +
+ .../src/linux/wayland/key_handover.rs         | 75 +++++++++++++++++++
+ 4 files changed, 121 insertions(+)
+ create mode 100644 crates/gpui_platform_linux/src/linux/wayland/key_handover.rs
+
+diff --git a/crates/gpui_platform_linux/src/linux/wayland.rs b/crates/gpui_platform_linux/src/linux/wayland.rs
+index a08449e33..8de8f8423 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland.rs
+@@ -10,6 +10,8 @@ pub(crate) mod host_pointer;
+ mod host_toplevel;
+ #[cfg(target_os = "linux")]
+ pub(crate) mod hosted;
++#[cfg(target_os = "linux")]
++mod key_handover;
+ mod popup;
+ mod serial;
+ pub(crate) mod window;
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index 913b5266c..ce2cac163 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -376,6 +376,10 @@ pub(crate) struct WaylandClientState {
+     native_keyboard_surface: Option<ObjectId>,
+     #[cfg(target_os = "linux")]
+     hosted_keys_down: gpui_util::collections::FxHashSet<u32>,
++    /// How often GPUI got the keyboard from the page with some of the page's keys
++    /// perhaps still on their way.
++    #[cfg(target_os = "linux")]
++    hosted_keys_settling: u32,
+     #[cfg(target_os = "linux")]
+     hosted_touch: Option<wayland_client::protocol::wl_touch::WlTouch>,
+     #[cfg(target_os = "linux")]
+@@ -890,7 +894,14 @@ impl WaylandClientStatePtr {
+         state.pre_edit_text = None;
+         state.ime_pre_edit = None;
+         let previous = std::mem::replace(&mut state.keyboard_focused_window, target.clone());
++        let host = state
++            .host
++            .clone()
++            .filter(|_| previous.is_none() && target.is_some());
+         drop(state);
++        if let Some(host) = host {
++            self.settle_page_keys(&host);
++        }
+         self.disable_ime();
+         if let Some(window) = previous {
+             window.handle_ime(ImeInput::DeleteText);
+@@ -906,6 +917,25 @@ impl WaylandClientStatePtr {
+         }
+     }
+ 
++    /// Leaves the presses that were on their way when GPUI got the keyboard to
++    /// the page, which had it when the compositor sent them.
++    #[cfg(target_os = "linux")]
++    fn settle_page_keys(&self, host: &crate::linux::WaylandHost) {
++        let settled = {
++            let this = self.clone();
++            move || {
++                if let Some(client) = this.try_get_client() {
++                    let mut state = client.borrow_mut();
++                    state.hosted_keys_settling = state.hosted_keys_settling.saturating_sub(1);
++                }
++            }
++        };
++        match host.after_sent_events(settled) {
++            Ok(()) => self.get_client().borrow_mut().hosted_keys_settling += 1,
++            Err(error) => log::warn!("can't tell the page's keys apart: {error:#}"),
++        }
++    }
++
+     #[cfg(target_os = "linux")]
+     pub(super) fn text_input_allowed(&self) -> bool {
+         let client = self.get_client();
+@@ -1094,6 +1124,13 @@ impl WaylandClientStatePtr {
+ }
+ 
+ impl WaylandClientState {
++    #[cfg(target_os = "linux")]
++    pub(super) fn flush_attached(&self) {
++        if let Some(reader) = &self.foreign_reader {
++            reader.flush();
++        }
++    }
++
+     fn hide_cursor_until_mouse_moves(&mut self) {
+         if self.cursor_hidden_window.is_some() {
+             return;
+@@ -1391,6 +1428,8 @@ impl WaylandConnection {
+             #[cfg(target_os = "linux")]
+             hosted_keys_down: Default::default(),
+             #[cfg(target_os = "linux")]
++            hosted_keys_settling: 0,
++            #[cfg(target_os = "linux")]
+             hosted_touch: None,
+             #[cfg(target_os = "linux")]
+             text_input_surface: None,
+@@ -2584,6 +2623,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                 #[cfg(target_os = "linux")]
+                 if state.host.is_some() {
+                     match key_state {
++                        wl_keyboard::KeyState::Pressed if state.hosted_keys_settling > 0 => {
++                            return;
++                        }
+                         wl_keyboard::KeyState::Pressed => {
+                             state.hosted_keys_down.insert(key);
+                         }
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/hosted.rs b/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
+index 106501ccc..bdf7cfc60 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
+@@ -42,6 +42,7 @@ pub struct WaylandHost {
+     next_toplevel: Rc<Cell<isize>>,
+     renderer: Rc<RefCell<Option<super::wsi_worker::Worker>>>,
+     pub(super) pointer: Rc<super::host_pointer::PointerTracker>,
++    pub(super) waiting: Rc<super::key_handover::Waiting>,
+ }
+ 
+ /// The native key information for the currently dispatched hosted key press.
+@@ -92,6 +93,7 @@ impl WaylandHost {
+             next_toplevel: Rc::new(Cell::new(-1)),
+             renderer: Rc::default(),
+             pointer: Rc::default(),
++            waiting: Rc::default(),
+         }
+     }
+ 
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/key_handover.rs b/crates/gpui_platform_linux/src/linux/wayland/key_handover.rs
+new file mode 100644
+index 000000000..3cef1dc37
+--- /dev/null
++++ b/crates/gpui_platform_linux/src/linux/wayland/key_handover.rs
+@@ -0,0 +1,75 @@
++//! Keeps a key that moves the keyboard between an attached host and GPUI from
++//! reaching both.
++//!
++//! The host and GPUI each have a `wl_keyboard` for the same window, so each of
++//! them gets every key, and ignores the ones that are the other's. Which of them
++//! dispatches a key first isn't defined. A key that closes GPUI's editor would
++//! reach the page too if GPUI came first, and a key that opens it would be typed
++//! into it if the host came first. A `wl_display.sync` settles it: everything sent
++//! before its answer has been read, and dispatched, when that answer arrives.
++
++use std::{cell::RefCell, collections::VecDeque};
++
++use anyhow::{Context as _, Result};
++use wayland_client::{
++    Connection, Dispatch, Proxy as _, QueueHandle,
++    protocol::wl_callback::{self, WlCallback},
++};
++
++use super::{client::WaylandClientStatePtr, hosted::WaylandHost};
++
++/// Marks the callbacks of [`WaylandHost::after_sent_events`].
++pub(super) struct SentEvents;
++
++/// What waits for an answer. The compositor answers in order.
++#[derive(Default)]
++pub(super) struct Waiting(RefCell<VecDeque<Box<dyn FnOnce()>>>);
++
++impl WaylandHost {
++    /// Runs `action` once GPUI and the host have dispatched every event the
++    /// compositor has sent so far. Doesn't run it if the display closes first.
++    pub fn after_sent_events(&self, action: impl FnOnce() + 'static) -> Result<()> {
++        self.client()
++            .context("the Wayland client is gone")?
++            .request_sent_events()?;
++        self.waiting.0.borrow_mut().push_back(Box::new(action));
++        Ok(())
++    }
++}
++
++impl WaylandClientStatePtr {
++    fn request_sent_events(&self) -> Result<()> {
++        let client = self
++            .try_get_client()
++            .context("the Wayland client is gone")?;
++        let state = client.borrow();
++        let backend = state.globals.compositor.backend().upgrade();
++        Connection::from_backend(backend.context("the Wayland connection is closed")?)
++            .display()
++            .sync(&state.globals.qh, SentEvents);
++        state.flush_attached();
++        Ok(())
++    }
++}
++
++impl Dispatch<WlCallback, SentEvents> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        _: &WlCallback,
++        event: wl_callback::Event,
++        _: &SentEvents,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        if !matches!(event, wl_callback::Event::Done { .. }) {
++            return;
++        }
++        let host = this
++            .try_get_client()
++            .and_then(|client| client.borrow().host.clone());
++        let action = host.and_then(|host| host.waiting.0.borrow_mut().pop_front());
++        if let Some(action) = action {
++            action();
++        }
++    }
++}

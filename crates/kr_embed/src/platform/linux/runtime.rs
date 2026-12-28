@@ -50,6 +50,17 @@ struct Frame {
     /// The module's window that has the keyboard, or `None` while the page has it.
     /// A closed one stays here until the hand-back that follows it.
     keyboard_window: Option<NonNull<c_void>>,
+    /// Counts the changes of the two above, so that an announcement still on its
+    /// way knows whether it's still true.
+    keyboard_changes: u32,
+}
+
+impl Frame {
+    const fn set_keyboard(&mut self, flags: u32, window: Option<NonNull<c_void>>) {
+        self.keyboard_flags = flags;
+        self.keyboard_window = window;
+        self.keyboard_changes = self.keyboard_changes.wrapping_add(1);
+    }
 }
 
 thread_local! {
@@ -136,6 +147,7 @@ pub(crate) fn make_frame(id: ShellId, parent: Parent, browser: Host) -> gpui::Re
                 last_generation: 0,
                 keyboard_flags: 0,
                 keyboard_window: None,
+                keyboard_changes: 0,
             },
         );
     });
@@ -243,8 +255,7 @@ fn browser_for(surface: NonNull<c_void>, generation: u64) -> Option<Host> {
 pub(crate) fn detach(id: ShellId) -> bool {
     let entry = FRAMES.with_borrow_mut(|frames| {
         let frame = frames.get_mut(&id)?;
-        frame.keyboard_flags = 0;
-        frame.keyboard_window = None;
+        frame.set_keyboard(0, None);
         frame.parent.roles.take()
     });
     if let Some(roles) = entry {
@@ -275,8 +286,7 @@ pub(crate) fn keyboard_taken(id: ShellId, generation: u64) -> bool {
             .parent
             .roles
             .filter(|roles| roles.generation == generation)?;
-        frame.keyboard_flags = 0;
-        frame.keyboard_window = None;
+        frame.set_keyboard(0, None);
         Some(roles)
     });
     if let (Some(host), Some(roles)) = (native_host(), roles) {
@@ -333,8 +343,7 @@ pub(super) fn keyboard(frame: NativeWindow, window: Option<NonNull<c_void>>, tex
     let publish = flags != entry.keyboard_flags;
     FRAMES.with_borrow_mut(|frames| {
         if let Some(frame) = frames.get_mut(&id) {
-            frame.keyboard_flags = flags;
-            frame.keyboard_window = window;
+            frame.set_keyboard(flags, window);
         }
     });
     if flags != 0 && publish {
@@ -343,10 +352,30 @@ pub(super) fn keyboard(frame: NativeWindow, window: Option<NonNull<c_void>>, tex
     let applied = host.set_keyboard_owner(roles.key(), owner);
     if flags == 0 && publish {
         if applied.is_ok() {
-            entry.browser.keyboard(roles.generation, 0);
+            announce_page_keyboard(&host, id, roles.generation);
         }
     } else if let Err(error) = applied {
         log::warn!("focus: the window can't take the keyboard: {error:#}");
+    }
+}
+
+/// Tells the browser that the page has the keyboard again. The browser sees every
+/// key of the window as well and leaves those to the module until then, so this
+/// waits for it to have seen the key that closed an editor or a popup.
+fn announce_page_keyboard(host: &WaylandHost, id: ShellId, generation: u64) {
+    let current = move || FRAMES.with_borrow(|frames| frames.get(&id).copied());
+    let Some(change) = current().map(|frame| frame.keyboard_changes) else {
+        return;
+    };
+    let announce = move || {
+        if let Some(frame) = current()
+            && frame.keyboard_changes == change
+        {
+            frame.browser.keyboard(generation, 0);
+        }
+    };
+    if host.after_sent_events(announce).is_err() {
+        announce();
     }
 }
 
@@ -400,13 +429,24 @@ pub(crate) fn shutdown() -> io::Result<()> {
     if FRAMES.with_borrow(|frames| !frames.is_empty()) {
         return Err(io::Error::other("Wayland shells are still attached"));
     }
+    if let Some(app) = attached_app() {
+        // GPUI drops its connection before the windows that are still open, such
+        // as a popup kept for reuse, and closing one needs the connection.
+        app.update(|cx| {
+            for window in cx.windows() {
+                drop(window.update(cx, |_, window, _| window.remove_window()));
+            }
+        });
+    }
     if let Some(host) = native_host() {
         // Leave room within the ABI's two-second budget to return the result.
         host.stop_renderer_worker(Duration::from_millis(1990))
             .map_err(io::Error::other)?;
     }
     crate::reentrancy::clear_pending();
-    SESSION.with_borrow_mut(|session| drop(session.take()));
+    // Dropping the app can reach back into this module.
+    let session = SESSION.with_borrow_mut(|session| session.take());
+    drop(session);
     TERMINATED.store(true, Ordering::Release);
     Ok(())
 }
