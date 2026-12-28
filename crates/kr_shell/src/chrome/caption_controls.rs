@@ -142,9 +142,13 @@ impl Default for CaptionControlsCollector {
 }
 
 impl CaptionControlsCollector {
-    /// Starts one sidebar prepaint pass, storing its root origin and clearing
-    /// previous sidebar header bounds while keeping vector capacity.
-    pub(crate) fn begin_sidebar_pass(&mut self, origin: GpuiPoint<Pixels>) {
+    /// Starts one sidebar prepaint pass, storing its window and root origin and
+    /// clearing previous sidebar header bounds while keeping vector capacity.
+    ///
+    /// Popups are placed against this window even when the sidebar has no
+    /// header controls, as in the joined looks.
+    pub(crate) fn begin_sidebar_pass(&mut self, window: WindowId, origin: GpuiPoint<Pixels>) {
+        self.sidebar_window_id = Some(window);
         self.sidebar_origin = Some(origin);
         self.sidebar_measured = true;
         self.sidebar_post_settle_prepaint = true;
@@ -237,14 +241,17 @@ impl CaptionControlsCollector {
         }
     }
 
-    /// Starts one top-chrome prepaint pass, storing its root origin and clearing
-    /// previous toolbar header bounds (plus strip/new-tab when inactive).
+    /// Starts one top-chrome prepaint pass, storing its window and root origin
+    /// and clearing previous toolbar header bounds (plus strip/new-tab when
+    /// inactive).
     pub(crate) fn begin_toolbar_pass(
         &mut self,
+        window: WindowId,
         origin: GpuiPoint<Pixels>,
         clear_strip: bool,
         clear_new_tab: bool,
     ) {
+        self.toolbar_window_id = Some(window);
         self.toolbar_origin = Some(origin);
         self.toolbar_measured = true;
         self.toolbar_post_settle_prepaint = true;
@@ -335,18 +342,6 @@ impl CaptionControlsCollector {
         rect.x += pt.x;
         rect.y += pt.y;
         rect
-    }
-
-    pub(crate) const fn set_surface_window_id(
-        &mut self,
-        single_sidebar: bool,
-        window_id: WindowId,
-    ) {
-        if single_sidebar {
-            self.sidebar_window_id = Some(window_id);
-        } else {
-            self.toolbar_window_id = Some(window_id);
-        }
     }
 
     /// Translates frame-client popup coordinates into the anchor window's
@@ -755,9 +750,8 @@ pub(crate) fn sidebar_control_probe(
     collector: Rc<RefCell<CaptionControlsCollector>>,
 ) -> AnyElement {
     canvas(
-        move |bounds, window, _| {
+        move |bounds, _, _| {
             let mut guard = collector.borrow_mut();
-            guard.set_surface_window_id(true, window.window_handle().window_id());
             guard.push_sidebar_control(bounds);
         },
         |_, (), _, _| {},
@@ -774,9 +768,8 @@ pub(crate) fn address_anchor_probe(
     single_sidebar: bool,
 ) -> AnyElement {
     canvas(
-        move |bounds, window, _| {
+        move |bounds, _, _| {
             let mut guard = collector.borrow_mut();
-            guard.set_surface_window_id(single_sidebar, window.window_handle().window_id());
             if single_sidebar {
                 guard.set_sidebar_address_anchor(bounds);
             } else {
@@ -795,9 +788,8 @@ pub(crate) fn toolbar_control_probe(
     collector: Rc<RefCell<CaptionControlsCollector>>,
 ) -> AnyElement {
     canvas(
-        move |bounds, window, _| {
+        move |bounds, _, _| {
             let mut guard = collector.borrow_mut();
-            guard.set_surface_window_id(false, window.window_handle().window_id());
             guard.push_toolbar_control(bounds);
         },
         |_, (), _, _| {},
@@ -844,9 +836,8 @@ pub(crate) fn app_menu_anchor_probe(
     single_sidebar: bool,
 ) -> AnyElement {
     canvas(
-        move |bounds, window, _| {
+        move |bounds, _, _| {
             let mut guard = collector.borrow_mut();
-            guard.set_surface_window_id(single_sidebar, window.window_handle().window_id());
             guard.set_app_menu_anchor(single_sidebar, bounds);
         },
         |_, (), _, _| {},

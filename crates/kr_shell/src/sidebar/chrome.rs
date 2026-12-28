@@ -2886,7 +2886,7 @@ impl SidebarChrome {
                 surface_recorder.borrow_mut().surface_bounds = Some(bounds);
                 {
                     let mut guard = sidebar_caption.borrow_mut();
-                    guard.begin_sidebar_pass(bounds.origin);
+                    guard.begin_sidebar_pass(window.window_handle().window_id(), bounds.origin);
                     guard.queue_reveal_root_if_needed(window, cx);
                 }
                 schedule_caption_publish(&sidebar_caption, &sidebar_session, window);

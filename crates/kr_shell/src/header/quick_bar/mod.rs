@@ -254,7 +254,12 @@ impl QuickBar {
             move |bounds, window, cx| {
                 {
                     let mut collector = collector.borrow_mut();
-                    collector.begin_toolbar_pass(bounds.origin, true, true);
+                    collector.begin_toolbar_pass(
+                        window.window_handle().window_id(),
+                        bounds.origin,
+                        true,
+                        true,
+                    );
                     collector.queue_reveal_root_if_needed(window, cx);
                 }
                 schedule_caption_publish(&collector, &session, window);
@@ -363,9 +368,8 @@ impl QuickBar {
         let content_element = FieldContent::new(
             QUICK_WINDOW.address_inset,
             text,
-            move |placement, window| {
+            move |placement, _| {
                 let mut collector = collector.borrow_mut();
-                collector.set_surface_window_id(false, window.window_handle().window_id());
                 collector.set_toolbar_address_field(placement.field);
                 collector.push_toolbar_control(placement.leading);
                 collector.push_toolbar_control(placement.actions);

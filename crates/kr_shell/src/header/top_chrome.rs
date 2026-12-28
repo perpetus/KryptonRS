@@ -134,7 +134,12 @@ pub(crate) fn render_top_chrome(
         move |bounds, window, cx| {
             {
                 let mut guard = probe_collector.borrow_mut();
-                guard.begin_toolbar_pass(bounds.origin, strip_inactive, strip_inactive);
+                guard.begin_toolbar_pass(
+                    window.window_handle().window_id(),
+                    bounds.origin,
+                    strip_inactive,
+                    strip_inactive,
+                );
                 guard.queue_reveal_root_if_needed(window, cx);
             }
             schedule_caption_publish(&probe_collector, &probe_session, window);
