@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 13:39:31 +0530
+Subject: [PATCH 85/86] wayland: Keep a popup size asked for before the first
+ configure
+
+A popup that grows while the compositor is still placing it lost the request and stayed cut off. Remember the size and apply it after the first configure, or with the queued remap.
+---
+ .../src/linux/wayland/window.rs               | 10 ++---
+ .../src/linux/wayland/window/anchored.rs      | 42 +++++++++++++++++++
+ 2 files changed, 46 insertions(+), 6 deletions(-)
+
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window.rs b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+index 65d8944ff..2b6c1b530 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+@@ -1579,6 +1579,7 @@ impl WaylandWindowStatePtr {
+             update_window(state);
+             if initial_configure {
+                 self.frame(None, FrameRequestSource::NativeCallback);
++                self.apply_pending_popup_size();
+             } else {
+                 self.request_redraw();
+             }
+@@ -2217,12 +2218,9 @@ impl PlatformWindow for WaylandWindow {
+ 
+         let state_ptr = self.0.clone();
+ 
+-        if let WaylandSurfaceState::Popup(popup) = &state.surface_state {
+-            if self.0.is_configured() {
+-                let options = popup.options.clone();
+-                drop(state);
+-                self.0.show_popup(&options, size, false).log_err();
+-            }
++        if matches!(&state.surface_state, WaylandSurfaceState::Popup(_)) {
++            drop(state);
++            self.0.resize_popup(size);
+             return;
+         }
+ 
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs b/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
+index 6e82c9a26..5ee1857df 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
+@@ -10,6 +10,8 @@ pub(super) struct PopupRole {
+ pub(in super::super) struct WaylandPopupSurfaceState {
+     pub(super) role: Option<PopupRole>,
+     pub(super) options: PopupOptions,
++    /// A size asked for before the compositor first configured the popup.
++    pub(super) pending_size: Option<Size<Pixels>>,
+     pub(super) next_reposition_token: Cell<u32>,
+     pub(super) hit_bounds: Option<Bounds<Pixels>>,
+     pub(super) anchor_bounds: Option<Bounds<Pixels>>,
+@@ -27,6 +29,7 @@ impl WaylandPopupSurfaceState {
+         Self {
+             role: None,
+             options,
++            pending_size: None,
+             next_reposition_token: Cell::new(0),
+             hit_bounds: None,
+             anchor_bounds: None,
+@@ -79,6 +82,7 @@ impl WaylandPopupSurfaceState {
+                 self.host_grab = Some((host, handle));
+             }
+         }
++        self.pending_size = None;
+         self.role = Some(PopupRole { xdg_surface, popup });
+         self.apply_hit_bounds(globals, surface);
+         Ok(())
+@@ -90,6 +94,7 @@ impl WaylandPopupSurfaceState {
+             role.xdg_surface.destroy();
+         }
+         self.anchor_bounds = None;
++        self.pending_size = None;
+         #[cfg(target_os = "linux")]
+         if let Some((host, handle)) = self.host_grab.take() {
+             host.release_window(handle);
+@@ -370,6 +375,43 @@ impl WaylandWindowStatePtr {
+         client.wake();
+     }
+ 
++    /// Resizes a popup now, or once the compositor lets it change.
++    pub(super) fn resize_popup(&self, size: Size<Pixels>) {
++        let options = {
++            let mut state = self.state.borrow_mut();
++            let state = &mut *state;
++            #[cfg(target_os = "linux")]
++            if let Some((_, pending, _)) = &mut state.pending_worker_popup {
++                *pending = size;
++                return;
++            }
++            let WaylandSurfaceState::Popup(popup) = &mut state.surface_state else {
++                return;
++            };
++            if !self.is_configured() {
++                popup.pending_size = popup.role.is_some().then_some(size);
++                return;
++            }
++            popup.options.clone()
++        };
++        self.show_popup(&options, size, false).log_err();
++    }
++
++    /// Applies a size that was asked for before the first configure.
++    pub(super) fn apply_pending_popup_size(&self) {
++        let pending = {
++            let mut state = self.state.borrow_mut();
++            let current = state.bounds.size;
++            let WaylandSurfaceState::Popup(popup) = &mut state.surface_state else {
++                return;
++            };
++            popup.pending_size.take().filter(|size| *size != current)
++        };
++        if let Some(size) = pending {
++            self.resize_popup(size);
++        }
++    }
++
+     pub(super) fn show_popup(
+         &self,
+         options: &PopupOptions,
