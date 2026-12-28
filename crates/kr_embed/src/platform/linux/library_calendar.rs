@@ -9,11 +9,13 @@ use std::{
 
 use kr_core::presentation::library::dates::{CivilDate, LibraryCalendar};
 
+use super::date_text;
+
 pub(super) struct LinuxLibraryCalendar;
 
 /// `struct tm` as glibc and musl lay it out on 64-bit Linux.
 #[repr(C)]
-struct Tm {
+pub(super) struct Tm {
     sec: c_int,
     min: c_int,
     hour: c_int,
@@ -44,6 +46,22 @@ impl Tm {
             zone: ptr::null(),
         }
     }
+
+    fn day(date: CivilDate) -> Option<Self> {
+        Some(Self::midnight(
+            date.year().checked_sub(1900)?,
+            c_int::from(date.month()) - 1,
+            c_int::from(date.day()),
+        ))
+    }
+
+    /// The local time of a moment.
+    fn local(unix_seconds: i64) -> Option<Self> {
+        let mut local = Self::midnight(0, 0, 1);
+        // SAFETY: Both records are live, and the result is written in place.
+        let written = unsafe { localtime_r(&raw const unix_seconds, &raw mut local) };
+        (!written.is_null()).then_some(local)
+    }
 }
 
 unsafe extern "C" {
@@ -53,12 +71,7 @@ unsafe extern "C" {
 
 impl LibraryCalendar for LinuxLibraryCalendar {
     fn local_date(&self, unix_seconds: i64) -> Option<CivilDate> {
-        let mut local = Tm::midnight(0, 0, 1);
-        // SAFETY: Both records are live, and the result is written in place.
-        let written = unsafe { localtime_r(&raw const unix_seconds, &raw mut local) };
-        if written.is_null() {
-            return None;
-        }
+        let local = Tm::local(unix_seconds)?;
         CivilDate::new(
             local.year.checked_add(1900)?,
             u8::try_from(local.mon.checked_add(1)?).ok()?,
@@ -67,13 +80,17 @@ impl LibraryCalendar for LinuxLibraryCalendar {
     }
 
     fn local_midnight(&self, date: CivilDate) -> Option<i64> {
-        let mut local = Tm::midnight(
-            date.year().checked_sub(1900)?,
-            c_int::from(date.month()) - 1,
-            c_int::from(date.day()),
-        );
+        let mut local = Tm::day(date)?;
         // SAFETY: The record is live, initialized and writable.
         let seconds = unsafe { mktime(&raw mut local) };
         (seconds >= 0).then_some(seconds)
+    }
+
+    fn date_text(&self, date: CivilDate) -> Option<String> {
+        date_text::date(&Tm::day(date)?)
+    }
+
+    fn moment_text(&self, unix_seconds: i64) -> Option<String> {
+        date_text::moment(&Tm::local(unix_seconds)?)
     }
 }
