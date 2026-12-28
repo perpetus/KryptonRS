@@ -85,3 +85,4 @@
 0083-wayland-Size-windows-by-their-viewport-instead-of-a-.patch
 0084-wayland-Leave-the-clipboard-and-drags-to-an-attached.patch
 0085-wayland-Keep-a-popup-size-asked-for-before-the-first.patch
+0086-wayland-Keep-WSL-s-graphics-driver-loaded-until-the-.patch
