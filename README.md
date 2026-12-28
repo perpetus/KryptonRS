@@ -37,6 +37,13 @@ The release module is `target/release/ui.dll`:
 cargo build -p kr_embed --release --features embed-shell
 ```
 
+On Linux, `tools/build_linux_module.py` builds `libkrypton_ui.so` and collects the
+files that belong beside the browser, for any system the browser runs on:
+
+```sh
+python3 tools/build_linux_module.py out/linux-module
+```
+
 `cargo xtask gpui check` shows whether the GPUI patches are applied.
 
 ## License
