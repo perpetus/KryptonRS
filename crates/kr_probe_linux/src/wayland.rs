@@ -97,7 +97,7 @@ pub fn run() -> Result<()> {
             width: 0.,
             height: 0.,
         },
-        wayland_units_per_dip: units,
+        wayland_units_per_dip: 0.,
         wayland_topmost_sibling: ptr::null_mut(),
     })?;
     log::info!("created shell at generation zero");

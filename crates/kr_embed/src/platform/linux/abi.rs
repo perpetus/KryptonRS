@@ -59,12 +59,13 @@ pub(crate) unsafe fn read(value: *const KrLinuxWindow) -> Result<Parent, KrResul
         .ok_or(invalid)?;
     let generation = field!(record, KrLinuxWindow, generation).ok_or(invalid)?;
     let units = field!(record, KrLinuxWindow, wayland_units_per_dip).ok_or(invalid)?;
-    if !units.is_finite() || units <= 0.0 {
-        return Err(invalid);
-    }
     let roles = if generation == 0 {
+        // Before its first configure the parent has a display and nothing else.
         None
     } else {
+        if !units.is_finite() || units <= 0.0 {
+            return Err(invalid);
+        }
         let geometry = field!(record, KrLinuxWindow, wayland_window_geometry).ok_or(invalid)?;
         if ![geometry.x, geometry.y, geometry.width, geometry.height]
             .into_iter()
