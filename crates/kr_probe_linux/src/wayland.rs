@@ -32,6 +32,7 @@ use wayland_client::{
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
         wl_pointer::{self, WlPointer},
+        wl_region::WlRegion,
         wl_registry,
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
@@ -64,6 +65,10 @@ pub fn run() -> Result<()> {
 
     let surface = compositor.create_surface(&qh, ());
     let page = compositor.create_surface(&qh, ());
+    // The browser's page layers leave their input to the window as well.
+    let no_input = compositor.create_region(&qh, ());
+    page.set_input_region(Some(&no_input));
+    no_input.destroy();
     let marker = compositor.create_surface(&qh, ());
     let marker_role = subcompositor.get_subsurface(&marker, &surface, &qh, ());
     let page_role = subcompositor.get_subsurface(&page, &surface, &qh, ());
@@ -419,6 +424,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Host {
     }
 }
 delegate_noop!(Host: ignore WlCompositor);
+delegate_noop!(Host: ignore WlRegion);
 delegate_noop!(Host: ignore WlSubcompositor);
 delegate_noop!(Host: ignore WlSubsurface);
 delegate_noop!(Host: ignore WlSurface);
