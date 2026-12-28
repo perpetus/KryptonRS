@@ -15,7 +15,10 @@ use kr_abi_types::{
     KrWorkspaceThemeFlags_KR_THEME_CUSTOMIZED,
 };
 use kr_core::{
-    core::{color::Color, ids::SpaceId},
+    core::{
+        color::{Color, mix},
+        ids::SpaceId,
+    },
     model::{
         appearance::WindowMaterialKind,
         glass::glass_transparent_chrome,
@@ -141,6 +144,25 @@ impl WindowAppearance {
             Appearance::Light
         };
         let palette = theme_look(store.settings().look()).palette(appearance);
+        // Beside the page the host paints what `ShellSession::space_gradient`
+        // paints behind the chrome, which starts from the look's own base.
+        let (gradient_start, gradient_end) =
+            if theme.workspace_gradient.is_some() || theme.high_contrast {
+                (theme.gradient_start, theme.gradient_end)
+            } else {
+                let base = token_color(palette.gradient_base);
+                let tinted = |weight| {
+                    if theme.dark && !theme.incognito && theme.accent.a() != 0 {
+                        mix(base, theme.accent, weight)
+                    } else {
+                        base
+                    }
+                };
+                (
+                    tinted(palette.gradient_mix_top),
+                    tinted(palette.gradient_mix_bottom),
+                )
+            };
         let glance = glance_button_colors(GlanceButtonTheme {
             accent: theme.accent,
             text: token_color(palette.text),
@@ -153,8 +175,8 @@ impl WindowAppearance {
         Self {
             space: store.workspaces().active(),
             workspace: theme.workspace.cloned(),
-            gradient_start: theme.gradient_start,
-            gradient_end: theme.gradient_end,
+            gradient_start,
+            gradient_end,
             dark: theme.dark,
             high_contrast: theme.high_contrast,
             pane_outline: split_outline_color(theme.accent, theme.dark),
