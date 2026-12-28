@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 11:07:10 +0530
+Subject: [PATCH 83/83] wayland: Size windows by their viewport instead of a
+ buffer scale
+
+When the preferred scale arrives, a frame drawn for the previous scale can
+still be committed. If the new scale doesn't divide its size, the compositor
+raises invalid_size and ends the connection. Windows with a viewport now only
+set its destination, as popups and composition layers already do.
+---
+ .../src/linux/wayland/window.rs               | 21 ++++++++++++++++---
+ 1 file changed, 18 insertions(+), 3 deletions(-)
+
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window.rs b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+index c120feaa6..65d8944ff 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+@@ -766,6 +766,21 @@ impl WaylandWindowState {
+         self.bounds.size
+     }
+ 
++    /// Shows the surface's buffers at its size on an output of this scale.
++    ///
++    /// A buffer scale has to divide the size of every buffer attached after it,
++    /// and a frame drawn for the previous scale can still be on its way. One
++    /// that it doesn't divide ends the connection, so the viewport's
++    /// destination, which fits any buffer, is used wherever there is one.
++    fn scale_buffers(&self, scale: i32) {
++        match &self.viewport {
++            Some(viewport) => {
++                crate::fast::wayland_viewport::set_destination(viewport, self.viewport_size());
++            }
++            None => self.surface.set_buffer_scale(scale),
++        }
++    }
++
+     /// Applies requests made on the surface since its last frame.
+     fn commit_surface(&self) {
+         #[cfg(target_os = "linux")]
+@@ -1833,7 +1848,7 @@ impl WaylandWindowStatePtr {
+ 
+                 // We use `PreferredBufferScale` instead to set the scale if it's available
+                 if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
+-                    state.surface.set_buffer_scale(scale);
++                    state.scale_buffers(scale);
+                     drop(state);
+                     self.rescale(scale as f32);
+                 } else {
+@@ -1855,7 +1870,7 @@ impl WaylandWindowStatePtr {
+ 
+                 // We use `PreferredBufferScale` instead to set the scale if it's available
+                 if state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE {
+-                    state.surface.set_buffer_scale(scale);
++                    state.scale_buffers(scale);
+                     drop(state);
+                     self.rescale(scale as f32);
+                 } else {
+@@ -1869,7 +1884,7 @@ impl WaylandWindowStatePtr {
+             wl_surface::Event::PreferredBufferScale { factor } => {
+                 // We use `WpFractionalScale` instead to set the scale if it's available
+                 if state.globals.fractional_scale_manager.is_none() {
+-                    state.surface.set_buffer_scale(factor);
++                    state.scale_buffers(factor);
+                     drop(state);
+                     self.rescale(factor as f32);
+                     self.request_redraw();
