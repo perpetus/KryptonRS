@@ -105,11 +105,16 @@ impl Typography {
     }
 
     /// Returns a copy with a custom interface font family applied to chrome and
-    /// settings text, preserving icon, shortcut, and emoji families.
+    /// settings text, preserving icon and emoji families and, except on Linux, the
+    /// shortcut family.
     #[must_use]
     pub fn with_interface_family(mut self, family: impl Into<SharedString>) -> Self {
         let family = family.into();
         self.family = family.clone();
+        // Windows and macOS have a font of their own for shortcut symbols.
+        if cfg!(target_os = "linux") {
+            self.shortcut_family = family.clone();
+        }
         self.settings_family = family;
         self
     }
