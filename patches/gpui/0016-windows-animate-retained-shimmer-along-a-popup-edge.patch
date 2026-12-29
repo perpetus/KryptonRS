@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 23:38:21 +0530
-Subject: [PATCH 16/71] windows: animate retained shimmer along a popup edge
+Subject: [PATCH 16/99] windows: animate retained shimmer along a popup edge
 
 Keep the three glow waves and their clip on the compositor so the sweep and fade need no application frames.
 ---
@@ -236,10 +236,10 @@ index cb8b43631..ad6b59cc9 100644
      let renderer = window.state.renderer.try_borrow().ok()?;
      Some(gpui_renderer_d3d11::fast::composition::swap_chain_presents(
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 8043f3b70..895f15b52 100644
+index 6700378b6..c07179e6a 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
-@@ -1408,6 +1408,14 @@ impl PlatformWindow for WindowsWindow {
+@@ -1411,6 +1411,14 @@ impl PlatformWindow for WindowsWindow {
          crate::fast::composition::apply_text_shine(self, surface, command)
      }
  
@@ -664,10 +664,10 @@ index 000000000..45c6e7943
 +    }
 +}
 diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-index 0ada54b45..67aff6352 100644
+index 2b1f4ebba..4c011d74a 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-@@ -11,6 +11,7 @@ pub(crate) mod composition_scene;
+@@ -12,6 +12,7 @@ pub(crate) mod composition_scene;
  pub mod device_recovery;
  pub(crate) mod draw_state;
  pub(crate) mod dynamic_textures;

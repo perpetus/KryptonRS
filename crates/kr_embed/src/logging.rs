@@ -5,8 +5,9 @@ use std::{
     io::{self, Write as _},
     panic,
     sync::{
-        Once,
-        atomic::{AtomicBool, Ordering},
+        Once, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread,
 };
@@ -20,6 +21,53 @@ const INFO_SUBSYSTEMS: &[&str] = &[
     "gpui::fast::rounded_clip",
     "krypton_ui::popup_lifecycle",
 ];
+
+/// How many lines may wait for the writer before new ones are left out.
+const WAITING_LINES: usize = 1024;
+
+/// A finished line for the debugger, ending in a newline and a zero.
+struct Line {
+    text: Vec<u8>,
+    /// Whether it also goes to the console, which has no browser log then.
+    console: bool,
+}
+
+impl Line {
+    fn put(&self) {
+        if self.console {
+            let text = self.text.strip_suffix(&[0]).unwrap_or(&self.text);
+            let _written = io::stderr().lock().write_all(text);
+        }
+        platform::debug_output(&self.text);
+    }
+}
+
+/// Hands lines to a thread of their own. Windows holds the caller until a
+/// debugger or a log viewer has read a line, and a frame can't wait for that.
+/// `None` once the thread could not start.
+static WRITER: OnceLock<Option<SyncSender<Line>>> = OnceLock::new();
+static LEFT_OUT: AtomicUsize = AtomicUsize::new(0);
+
+fn start_writer() -> Option<SyncSender<Line>> {
+    let (lines, waiting) = mpsc::sync_channel(WAITING_LINES);
+    thread::Builder::new()
+        .name("ui-log".to_owned())
+        .spawn(move || put_lines(&waiting))
+        .ok()
+        .map(|_| lines)
+}
+
+fn put_lines(waiting: &Receiver<Line>) {
+    for line in waiting {
+        line.put();
+        let left_out = LEFT_OUT.swap(0, Ordering::Relaxed);
+        if left_out > 0 {
+            platform::debug_output(
+                format!("[krypton-ui 2] {left_out} lines left out\n\0").as_bytes(),
+            );
+        }
+    }
+}
 
 struct EmbedLogger;
 
@@ -106,12 +154,18 @@ pub(super) fn write(level: Level, message: &str) {
         Level::Warn => 2,
         Level::Error => 3,
     };
-    let mut line = format!("[krypton-ui {level}] {message}\n").into_bytes();
-    if !host_channel::has_log() {
-        let _written = io::stderr().lock().write_all(&line);
+    let line = Line {
+        text: format!("[krypton-ui {level}] {message}\n\0").into_bytes(),
+        console: !host_channel::has_log(),
+    };
+    match WRITER.get_or_init(start_writer) {
+        Some(writer) => {
+            if let Err(TrySendError::Full(_)) = writer.try_send(line) {
+                LEFT_OUT.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        None => line.put(),
     }
-    line.push(0);
-    platform::debug_output(&line);
 
     if level >= 2 {
         problems::remember_warning(message);

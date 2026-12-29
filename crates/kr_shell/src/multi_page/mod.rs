@@ -482,7 +482,7 @@ impl PageView {
         }
     }
 
-    fn frame(&self, next: Placement, window: &mut Window, cx: &mut App) -> Option<Rect> {
+    fn frame(&self, next: Placement, window: &mut Window, cx: &mut Context<Self>) -> Option<Rect> {
         use gpui::IntoElement as _;
         let frame = next.frame;
         match self {
@@ -492,10 +492,8 @@ impl PageView {
                     AvailableSpace::Definite(px(frame.width)),
                     AvailableSpace::MinContent,
                 );
-                let measured = view
-                    .options(px(frame.height), cx)
-                    .into_any_element()
-                    .layout_as_root(available, window, cx);
+                let mut options = view.options(px(frame.height), cx).into_any_element();
+                let measured = window.measure_element(cx.entity_id(), &mut options, available, cx);
                 let desired = PopupExtent {
                     width: frame.width,
                     height: f32::from(measured.height).min(frame.height),
@@ -513,11 +511,8 @@ impl PageView {
                     AvailableSpace::Definite(px(frame.width)),
                     AvailableSpace::MinContent,
                 );
-                let measured = view
-                    .card(None, cx)
-                    .w(px(frame.width))
-                    .into_any_element()
-                    .layout_as_root(available, window, cx);
+                let mut card = view.card(None, cx).w(px(frame.width)).into_any_element();
+                let measured = window.measure_element(cx.entity_id(), &mut card, available, cx);
                 place_glance_prompt(frame, f32::from(measured.height))
             }
         }

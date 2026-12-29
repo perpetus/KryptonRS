@@ -1,0 +1,599 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 23:24:57 +0530
+Subject: [PATCH 77/99] wayland: Report the pointer over an attached host's
+ windows
+
+A host that embeds GPUI needs one pointer position for its own surface, the
+GPUI children on it and their popups, for example to reveal hidden chrome or
+to end a popup on a press beside it. Wayland has no query for it.
+---
+ crates/gpui_platform/src/gpui_platform.rs     |   4 +-
+ .../src/gpui_platform_linux.rs                |   4 +-
+ crates/gpui_platform_linux/src/linux.rs       |   5 +-
+ .../gpui_platform_linux/src/linux/wayland.rs  |   2 +
+ .../src/linux/wayland/client.rs               |  23 +-
+ .../src/linux/wayland/host_pointer.rs         | 269 ++++++++++++++++++
+ .../src/linux/wayland/hosted.rs               |  15 +-
+ .../src/linux/wayland/window/anchored.rs      |  61 ++++
+ 8 files changed, 370 insertions(+), 13 deletions(-)
+ create mode 100644 crates/gpui_platform_linux/src/linux/wayland/host_pointer.rs
+
+diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
+index bdcb9505c..5da626f29 100644
+--- a/crates/gpui_platform/src/gpui_platform.rs
++++ b/crates/gpui_platform/src/gpui_platform.rs
+@@ -30,7 +30,9 @@ pub fn application_attached() -> gpui::Result<gpui::Application> {
+ #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+ pub use gpui_platform_linux::AttachedHost;
+ #[cfg(all(target_os = "linux", not(target_env = "ohos"), feature = "wayland"))]
+-pub use gpui_platform_linux::{WaylandHost, WaylandKeyPress, WaylandKeyboardOwner};
++pub use gpui_platform_linux::{
++    WaylandHost, WaylandKeyPress, WaylandKeyboardOwner, WaylandPointer, WaylandPointerChange,
++};
+ 
+ /// Creates an application on the host's default GLib main context.
+ /// Start it with [`gpui::Application::run_embedded`].
+diff --git a/crates/gpui_platform_linux/src/gpui_platform_linux.rs b/crates/gpui_platform_linux/src/gpui_platform_linux.rs
+index 0511e7d50..83e8224c0 100644
+--- a/crates/gpui_platform_linux/src/gpui_platform_linux.rs
++++ b/crates/gpui_platform_linux/src/gpui_platform_linux.rs
+@@ -5,5 +5,7 @@ mod linux;
+ #[cfg(target_os = "linux")]
+ pub use linux::{AttachedHost, attached_platform};
+ #[cfg(all(target_os = "linux", feature = "wayland"))]
+-pub use linux::{WaylandHost, WaylandKeyPress, WaylandKeyboardOwner};
++pub use linux::{
++    WaylandHost, WaylandKeyPress, WaylandKeyboardOwner, WaylandPointer, WaylandPointerChange,
++};
+ pub use linux::{current_platform, linux_platform};
+diff --git a/crates/gpui_platform_linux/src/linux.rs b/crates/gpui_platform_linux/src/linux.rs
+index 20e0fef75..6f4bf2000 100644
+--- a/crates/gpui_platform_linux/src/linux.rs
++++ b/crates/gpui_platform_linux/src/linux.rs
+@@ -47,7 +47,10 @@ pub enum AttachedHost {
+ }
+ 
+ #[cfg(all(target_os = "linux", feature = "wayland"))]
+-pub use wayland::hosted::{WaylandHost, WaylandKeyPress, WaylandKeyboardOwner};
++pub use wayland::{
++    host_pointer::{WaylandPointer, WaylandPointerChange},
++    hosted::{WaylandHost, WaylandKeyPress, WaylandKeyboardOwner},
++};
+ 
+ /// Creates an application on the host's default GLib main context.
+ #[cfg(target_os = "linux")]
+diff --git a/crates/gpui_platform_linux/src/linux/wayland.rs b/crates/gpui_platform_linux/src/linux/wayland.rs
+index 69bd56fcb..e32413b3a 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland.rs
+@@ -5,6 +5,8 @@ mod display;
+ #[cfg(target_os = "linux")]
+ mod foreign_reader;
+ #[cfg(target_os = "linux")]
++pub(crate) mod host_pointer;
++#[cfg(target_os = "linux")]
+ pub(crate) mod hosted;
+ mod popup;
+ mod serial;
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index 51184bf5c..b4883956f 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -371,7 +371,7 @@ pub(crate) struct WaylandClientState {
+     #[cfg(target_os = "linux")]
+     foreign_reader: Option<super::foreign_reader::ForeignReader>,
+     #[cfg(target_os = "linux")]
+-    host: Option<crate::linux::WaylandHost>,
++    pub(super) host: Option<crate::linux::WaylandHost>,
+     #[cfg(target_os = "linux")]
+     native_keyboard_surface: Option<ObjectId>,
+     #[cfg(target_os = "linux")]
+@@ -386,11 +386,11 @@ pub(crate) struct WaylandClientState {
+     hosted_ime: HostedIme,
+     #[cfg(target_os = "linux")]
+     native_pointer_surface: Option<ObjectId>,
+-    serial_tracker: SerialTracker,
+-    globals: Globals,
++    pub(super) serial_tracker: SerialTracker,
++    pub(super) globals: Globals,
+     pub(super) gpu_context: GpuContext,
+     pub(super) compositor_gpu: Option<CompositorGpuHint>,
+-    wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
++    pub(super) wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
+     wl_pointer: Option<wl_pointer::WlPointer>,
+     pinch_gesture: Option<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1>,
+     pinch_scale: f32,
+@@ -399,13 +399,13 @@ pub(crate) struct WaylandClientState {
+     data_device: Option<wl_data_device::WlDataDevice>,
+     primary_selection: Option<zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1>,
+     text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
+-    pre_edit_text: Option<String>,
++    pub(super) pre_edit_text: Option<String>,
+     ime_pre_edit: Option<String>,
+     ime_pre_edit_range: Option<Range<usize>>,
+-    composing: bool,
++    pub(super) composing: bool,
+     last_ime_cursor_rectangle: Option<ImeCursorRectangle>,
+     // Surface to Window mapping
+-    windows: FxHashMap<ObjectId, WaylandWindowStatePtr>,
++    pub(super) windows: FxHashMap<ObjectId, WaylandWindowStatePtr>,
+     pub(crate) fast_composition_input_surfaces: crate::fast::composition::wayland::InputSurfaces,
+     // Output to scale mapping
+     outputs: FxHashMap<ObjectId, Output>,
+@@ -2990,7 +2990,7 @@ fn utf8_byte_range_to_utf16_range(
+     Some(start_utf16..end_utf16)
+ }
+ 
+-fn linux_button_to_gpui(button: u32) -> Option<MouseButton> {
++pub(super) fn linux_button_to_gpui(button: u32) -> Option<MouseButton> {
+     // These values are coming from <linux/input-event-codes.h>.
+     const BTN_LEFT: u32 = 0x110;
+     const BTN_RIGHT: u32 = 0x111;
+@@ -3019,6 +3019,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+         _: &Connection,
+         _: &QueueHandle<Self>,
+     ) {
++        #[cfg(target_os = "linux")]
++        let kept = this.track_host_pointer(&event);
++
+         let client = this.get_client();
+         let mut state = client.borrow_mut();
+ 
+@@ -3212,6 +3215,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                         focused_surface,
+                     );
+                 }
++                #[cfg(target_os = "linux")]
++                if kept {
++                    return;
++                }
+                 let button = linux_button_to_gpui(button);
+                 let Some(button) = button else { return };
+                 if state.mouse_focused_window.is_none() {
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/host_pointer.rs b/crates/gpui_platform_linux/src/linux/wayland/host_pointer.rs
+new file mode 100644
+index 000000000..bb9420c07
+--- /dev/null
++++ b/crates/gpui_platform_linux/src/linux/wayland/host_pointer.rs
+@@ -0,0 +1,269 @@
++//! The pointer over an attached host's top levels.
++//!
++//! The compositor reports the pointer to every client object on the connection,
++//! so GPUI sees it over the host's own surface as well as over its children and
++//! popups. This keeps one position per top level across all of them.
++
++use std::{
++    cell::RefCell,
++    ffi::c_void,
++    num::NonZeroIsize,
++    ptr::NonNull,
++    rc::{Rc, Weak},
++};
++
++use anyhow::Result;
++use gpui::{Modifiers, MouseButton, Pixels, Point, point, px};
++use wayland_backend::client::ObjectId;
++use wayland_client::{Proxy as _, WEnum, protocol::wl_pointer};
++
++use super::{
++    client::{WaylandClientState, WaylandClientStatePtr, linux_button_to_gpui},
++    hosted::{HostToplevel, WaylandHost},
++};
++use crate::fast::composition::wayland::{get_pointer_window, pointer_position};
++
++/// What the pointer last did over an attached top level.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub struct WaylandPointer {
++    /// From the corner of the window geometry, in application DIPs. It stays
++    /// where the pointer was last seen after it left the top level.
++    pub position: Point<Pixels>,
++    /// The GPUI window under the pointer, or `None` over the host's own surface.
++    pub surface: Option<NonNull<c_void>>,
++    /// The same point from the corner of that window, in its own DIPs.
++    pub local: Point<Pixels>,
++    /// Whether the pointer is over the top level or one of its popups, or holds
++    /// a button that went down there.
++    pub inside: bool,
++    /// Whether the left button is down.
++    pub primary: bool,
++    /// How many buttons are down.
++    pub buttons: u32,
++}
++
++/// A pointer event, reported before GPUI handles it.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum WaylandPointerChange {
++    /// The pointer moved or came over another surface of the top level.
++    Moved,
++    /// A button went down.
++    Pressed(MouseButton),
++    /// A button went up.
++    Released(MouseButton),
++    /// A wheel or touchpad scrolled.
++    Scrolled,
++    /// The pointer left, or the compositor took it for a move, resize or drag.
++    Left,
++}
++
++type Changed = Rc<dyn Fn(NonZeroIsize, WaylandPointerChange) -> bool>;
++
++#[derive(Default)]
++pub(super) struct PointerTracker {
++    entered: RefCell<Option<(ObjectId, Weak<HostToplevel>)>>,
++    changed: RefCell<Option<Changed>>,
++}
++
++impl PointerTracker {
++    pub(super) fn clear(&self) {
++        self.entered.borrow_mut().take();
++        self.changed.borrow_mut().take();
++    }
++}
++
++impl WaylandHost {
++    /// Calls back for pointer events on every registered top level, its children
++    /// and its popups. GPUI's own dispatch follows, so the callback may close or
++    /// restack windows, but it may not assume that an application is unborrowed.
++    /// Returning `true` for a press keeps it from GPUI's windows.
++    pub fn on_pointer_change(
++        &self,
++        callback: impl Fn(NonZeroIsize, WaylandPointerChange) -> bool + 'static,
++    ) {
++        *self.pointer.changed.borrow_mut() = Some(Rc::new(callback));
++    }
++
++    /// Where the pointer was last seen over a top level.
++    pub fn pointer(&self, key: NonZeroIsize) -> Result<WaylandPointer> {
++        Ok(self.toplevel(key)?.pointer.get())
++    }
++
++    /// The modifiers the compositor last reported to this client.
++    pub fn modifiers(&self) -> Modifiers {
++        self.client()
++            .and_then(|client| client.try_get_client())
++            .map(|client| client.borrow().modifiers)
++            .unwrap_or_default()
++    }
++
++    /// The window that a popup was opened from, while the popup is mapped.
++    pub fn popup_parent(&self, surface: NonNull<c_void>) -> Option<NonNull<c_void>> {
++        let client = self.client()?.try_get_client()?;
++        let state = client.borrow();
++        let window = state
++            .windows
++            .iter()
++            .find(|(id, _)| id.as_ptr().cast() == surface.as_ptr())?
++            .1;
++        NonNull::new(window.popup_parent_surface()?.id().as_ptr().cast())
++    }
++
++    /// Whether an input method is composing text in one of GPUI's windows.
++    pub fn composing(&self) -> bool {
++        self.client()
++            .and_then(|client| client.try_get_client())
++            .is_some_and(|client| {
++                let state = client.borrow();
++                state.composing || state.pre_edit_text.is_some()
++            })
++    }
++}
++
++impl HostToplevel {
++    fn dips_from_surface(&self, position: Point<Pixels>) -> Point<Pixels> {
++        (position - self.origin()).map(|value| value / self.units_per_dip.get())
++    }
++}
++
++/// Finds a point of an attached surface in its top level's coordinates.
++fn locate(
++    state: &mut std::cell::RefMut<'_, WaylandClientState>,
++    id: &ObjectId,
++    root: &HostToplevel,
++    position: Point<Pixels>,
++    entering: bool,
++    pointer: WaylandPointer,
++) -> WaylandPointer {
++    let Some(window) = get_pointer_window(state, id) else {
++        let position = root.dips_from_surface(position);
++        return WaylandPointer {
++            position,
++            local: position,
++            surface: None,
++            ..pointer
++        };
++    };
++    let position = pointer_position(state, entering.then_some(id), position);
++    let local = window.surface_position_to_dips(position);
++    WaylandPointer {
++        position: local + window.host_surface_origin(),
++        local,
++        surface: NonNull::new(window.surface().id().as_ptr().cast()),
++        ..pointer
++    }
++}
++
++impl WaylandClientStatePtr {
++    /// Records a pointer event over an attached top level and tells the host.
++    /// Returns whether the host keeps it.
++    pub(super) fn track_host_pointer(&self, event: &wl_pointer::Event) -> bool {
++        let Some(client) = self.try_get_client() else {
++            return false;
++        };
++        let mut state = client.borrow_mut();
++        let Some(host) = state.host.clone() else {
++            return false;
++        };
++        let tracker = &host.pointer;
++        let (root, change) = match event {
++            wl_pointer::Event::Enter {
++                surface,
++                surface_x,
++                surface_y,
++                ..
++            } => {
++                let id = surface.id();
++                let root = match get_pointer_window(&mut state, &id) {
++                    Some(window) => window.hosted_toplevel(),
++                    None => host.toplevel_for_surface(&id),
++                };
++                let Some(root) = root else {
++                    tracker.entered.borrow_mut().take();
++                    return false;
++                };
++                let at = point(px(*surface_x as f32), px(*surface_y as f32));
++                let entered = WaylandPointer {
++                    inside: true,
++                    ..WaylandPointer::default()
++                };
++                root.pointer
++                    .set(locate(&mut state, &id, &root, at, true, entered));
++                *tracker.entered.borrow_mut() = Some((id, Rc::downgrade(&root)));
++                (root, WaylandPointerChange::Moved)
++            }
++            wl_pointer::Event::Leave { surface, .. } => {
++                let mut entered = tracker.entered.borrow_mut();
++                if entered.as_ref().is_none_or(|(id, _)| *id != surface.id()) {
++                    return false;
++                }
++                let Some(root) = entered.take().and_then(|(_, root)| root.upgrade()) else {
++                    return false;
++                };
++                root.pointer.set(WaylandPointer {
++                    position: root.pointer.get().position,
++                    ..WaylandPointer::default()
++                });
++                (root, WaylandPointerChange::Left)
++            }
++            wl_pointer::Event::Motion { .. }
++            | wl_pointer::Event::Button { .. }
++            | wl_pointer::Event::Axis { .. } => {
++                let entered = tracker
++                    .entered
++                    .borrow()
++                    .as_ref()
++                    .and_then(|(id, root)| Some((id.clone(), root.upgrade()?)));
++                let Some((id, root)) = entered else {
++                    return false;
++                };
++                let mut pointer = root.pointer.get();
++                let change = match event {
++                    wl_pointer::Event::Motion {
++                        surface_x,
++                        surface_y,
++                        ..
++                    } => {
++                        let at = point(px(*surface_x as f32), px(*surface_y as f32));
++                        pointer = locate(&mut state, &id, &root, at, false, pointer);
++                        WaylandPointerChange::Moved
++                    }
++                    wl_pointer::Event::Button {
++                        button,
++                        state: WEnum::Value(button_state),
++                        ..
++                    } => {
++                        let down = *button_state == wl_pointer::ButtonState::Pressed;
++                        pointer.buttons = if down {
++                            pointer.buttons + 1
++                        } else {
++                            pointer.buttons.saturating_sub(1)
++                        };
++                        let Some(button) = linux_button_to_gpui(*button) else {
++                            root.pointer.set(pointer);
++                            return false;
++                        };
++                        if button == MouseButton::Left {
++                            pointer.primary = down;
++                        }
++                        if down {
++                            WaylandPointerChange::Pressed(button)
++                        } else {
++                            WaylandPointerChange::Released(button)
++                        }
++                    }
++                    wl_pointer::Event::Axis { .. } => WaylandPointerChange::Scrolled,
++                    _ => return false,
++                };
++                root.pointer.set(pointer);
++                (root, change)
++            }
++            _ => return false,
++        };
++        drop(state);
++        let changed = tracker.changed.borrow().clone();
++        root.registered.get()
++            && changed.is_some_and(|changed| changed(root.key, change))
++            && matches!(change, WaylandPointerChange::Pressed(_))
++    }
++}
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/hosted.rs b/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
+index d0ce9c94f..73b464ec1 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
+@@ -38,6 +38,7 @@ pub struct WaylandHost {
+     key_press: Rc<Cell<Option<WaylandKeyPress>>>,
+     next_toplevel: Rc<Cell<isize>>,
+     renderer: Rc<RefCell<Option<super::wsi_worker::Worker>>>,
++    pub(super) pointer: Rc<super::host_pointer::PointerTracker>,
+ }
+ 
+ /// The native key information for the currently dispatched hosted key press.
+@@ -87,9 +88,14 @@ impl WaylandHost {
+             key_press: Rc::default(),
+             next_toplevel: Rc::new(Cell::new(-1)),
+             renderer: Rc::default(),
++            pointer: Rc::default(),
+         }
+     }
+ 
++    pub(super) fn client(&self) -> Option<WaylandClientStatePtr> {
++        self.client.borrow().clone()
++    }
++
+     pub(super) fn start_renderer_worker(&self) -> Result<()> {
+         let mut renderer = self.renderer.borrow_mut();
+         if renderer.is_none() {
+@@ -182,6 +188,7 @@ impl WaylandHost {
+         toplevels.insert(
+             key,
+             Rc::new(HostToplevel {
++                key,
+                 surface,
+                 xdg_surface,
+                 xdg_toplevel,
+@@ -194,6 +201,7 @@ impl WaylandHost {
+                 keyboard: Cell::new(WaylandKeyboardOwner::Page),
+                 grabs: RefCell::new(Vec::new()),
+                 children: RefCell::new(Vec::new()),
++                pointer: Cell::default(),
+             }),
+         );
+         Ok(key)
+@@ -419,6 +427,7 @@ impl WaylandHost {
+ 
+     pub(super) fn clear_focus_change(&self) {
+         self.focus_changed.borrow_mut().take();
++        self.pointer.clear();
+         self.client.borrow_mut().take();
+     }
+ 
+@@ -436,6 +445,7 @@ impl WaylandHost {
+ }
+ 
+ pub(super) struct HostToplevel {
++    pub(super) key: NonZeroIsize,
+     surface: ObjectId,
+     pub(super) xdg_surface: ObjectId,
+     pub(super) xdg_toplevel: ObjectId,
+@@ -447,7 +457,8 @@ pub(super) struct HostToplevel {
+     marker: RefCell<Option<ObjectId>>,
+     keyboard: Cell<WaylandKeyboardOwner>,
+     grabs: RefCell<Vec<AnyWindowHandle>>,
+-    children: RefCell<Vec<(WlSubsurface, WlSurface)>>,
++    pub(super) children: RefCell<Vec<(WlSubsurface, WlSurface)>>,
++    pub(super) pointer: Cell<super::host_pointer::WaylandPointer>,
+ }
+ 
+ impl HostToplevel {
+@@ -491,7 +502,7 @@ impl HostToplevel {
+         }
+     }
+ 
+-    fn queue_commit(self: &Rc<Self>, executor: &ForegroundExecutor) {
++    pub(super) fn queue_commit(self: &Rc<Self>, executor: &ForegroundExecutor) {
+         if self.commit_pending.replace(true) {
+             return;
+         }
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs b/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
+index df1e3c151..6e82c9a26 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
+@@ -13,6 +13,9 @@ pub(in super::super) struct WaylandPopupSurfaceState {
+     pub(super) next_reposition_token: Cell<u32>,
+     pub(super) hit_bounds: Option<Bounds<Pixels>>,
+     pub(super) anchor_bounds: Option<Bounds<Pixels>>,
++    /// Where the compositor put it in its parent's geometry, in surface-local units.
++    #[cfg(target_os = "linux")]
++    position: Point<Pixels>,
+     anchor_in_parent: Bounds<Pixels>,
+     units_per_dip: f32,
+     #[cfg(target_os = "linux")]
+@@ -27,6 +30,8 @@ impl WaylandPopupSurfaceState {
+             next_reposition_token: Cell::new(0),
+             hit_bounds: None,
+             anchor_bounds: None,
++            #[cfg(target_os = "linux")]
++            position: Point::default(),
+             anchor_in_parent: Bounds::default(),
+             units_per_dip: 1.0,
+             #[cfg(target_os = "linux")]
+@@ -155,6 +160,10 @@ impl WaylandPopupSurfaceState {
+     }
+ 
+     pub(super) fn configured(&mut self, x: i32, y: i32) {
++        #[cfg(target_os = "linux")]
++        {
++            self.position = point(px(x as f32), px(y as f32));
++        }
+         self.anchor_bounds = Some(
+             Bounds::new(
+                 self.anchor_in_parent.origin - point(px(x as f32), px(y as f32)),
+@@ -196,6 +205,58 @@ impl WaylandWindowStatePtr {
+         }
+     }
+ 
++    #[cfg(target_os = "linux")]
++    /// Where this window's surface starts in its host's window, in DIPs.
++    pub(in super::super) fn host_surface_origin(&self) -> Point<Pixels> {
++        let origin = self.host_geometry_origin();
++        if matches!(
++            self.state.borrow().surface_state,
++            WaylandSurfaceState::Popup(_)
++        ) {
++            origin - self.window_geometry().origin
++        } else {
++            origin
++        }
++    }
++
++    #[cfg(target_os = "linux")]
++    fn host_geometry_origin(&self) -> Point<Pixels> {
++        let state = self.state.borrow();
++        match &state.surface_state {
++            WaylandSurfaceState::Hosted(_) => state.bounds.origin,
++            WaylandSurfaceState::Popup(popup) => {
++                let position = popup.position.map(|value| value / popup.units_per_dip);
++                match &state.parent {
++                    // A child's popups are placed in the host's own geometry.
++                    Some(parent) if parent.is_hosted_child() => position,
++                    Some(parent) => parent.host_geometry_origin() + position,
++                    None => position,
++                }
++            }
++            _ => Point::default(),
++        }
++    }
++
++    #[cfg(target_os = "linux")]
++    /// The surface that a mapped popup was opened from.
++    pub(in super::super) fn popup_parent_surface(&self) -> Option<wl_surface::WlSurface> {
++        let state = self.state.borrow();
++        match &state.surface_state {
++            WaylandSurfaceState::Popup(popup) if popup.role.is_some() => {
++                Some(state.parent.as_ref()?.surface())
++            }
++            _ => None,
++        }
++    }
++
++    #[cfg(target_os = "linux")]
++    fn is_hosted_child(&self) -> bool {
++        matches!(
++            self.state.borrow().surface_state,
++            WaylandSurfaceState::Hosted(_)
++        )
++    }
++
+     #[cfg(target_os = "linux")]
+     pub(in super::super) fn hosted_toplevel(
+         &self,

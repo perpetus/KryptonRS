@@ -18,7 +18,10 @@ use gpui::{
 };
 use kr_core::presentation::library::{downloads::present_download_stack, palette::LibraryPalette};
 use kr_ui::popup_card::{DropdownFrame, open_dropdown, render_dropdown};
-use kr_ui::{ActiveTheme as _, SpriteIcon, tokens::library::DOWNLOAD_STACK};
+use kr_ui::{
+    ActiveTheme as _, SpriteIcon,
+    tokens::library::{DOWNLOAD_STACK, LIBRARY},
+};
 
 use self::{
     badge::DownloadBadge,
@@ -345,10 +348,7 @@ impl DownloadShelf {
         }
         let count = f32::from(u8::try_from(count).unwrap_or_default());
         let t = DOWNLOAD_STACK;
-        let media_spacer = session
-            .media_deck()
-            .read(cx)
-            .sidebar_reserved_height(&session.sidebar_layout());
+        let media_spacer = crate::media::reserved_height(session);
         (t.padding_top + t.entry_height * count + t.entry_gap * (count - 1.0)
             - media_spacer
             - t.mask_overshoot)
@@ -576,7 +576,7 @@ pub(crate) fn library_button_chrome(
         .flex()
         .items_center()
         .justify_center()
-        .child(sprite)
+        .child(SpriteIcon::placed(sprite, LIBRARY.button_sprite_tile))
         .child(
             canvas(move |bounds, _, _| anchor.set(bounds), |_, (), _, _| {})
                 .absolute()

@@ -1,0 +1,209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 12:17:32 +0530
+Subject: [PATCH 92/99] windows: Count the frames in flight of all a device's
+ windows together
+
+The driver blocks a present by the frames queued on the device, whichever window they are from, so a window with none of its own could still wait for the others'. Keep the marks per device, and leave a frame for later once the device has as many as a driver queues by default.
+---
+ .../src/fast/frames_in_flight.rs              | 157 ++++++++++++++----
+ 1 file changed, 121 insertions(+), 36 deletions(-)
+
+diff --git a/crates/gpui_renderer_d3d11/src/fast/frames_in_flight.rs b/crates/gpui_renderer_d3d11/src/fast/frames_in_flight.rs
+index 1abd555b5..c0776a3fa 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/frames_in_flight.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/frames_in_flight.rs
+@@ -1,36 +1,130 @@
+-//! Counts the frames a window has presented and the GPU has yet to finish.
++//! Counts the frames a device's windows presented and the GPU has yet to
++//! finish.
+ //!
+-//! A driver blocks the presenting thread once the GPU falls some frames
+-//! behind, and that thread handles the window's input. The platform asks here
+-//! first, and leaves a frame for a later refresh instead.
++//! The driver blocks the presenting thread once the GPU falls some frames
++//! behind, and that thread handles the windows' input. The platform asks here
++//! first, and leaves the frame for later instead. The driver counts the frames
++//! of every window on the device, so they are counted together here too.
+ 
+-use std::collections::VecDeque;
++use std::{
++    collections::VecDeque,
++    sync::{
++        Arc, Weak,
++        atomic::{AtomicU64, Ordering},
++    },
++};
+ 
+ use gpui_util::ResultExt;
++use parking_lot::Mutex;
+ use windows::Win32::Graphics::Direct3D11::{
+-    D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, ID3D11Query,
++    D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, ID3D11Device,
++    ID3D11DeviceContext, ID3D11Query,
+ };
+ 
+ use crate::D3D11Renderer as DirectXRenderer;
+ 
+-/// One frame may still be on its way at the next refresh of a busy but
+-/// healthy GPU. Two mean that it can't keep up.
++/// One frame of a window may still be on its way when its next refresh comes
++/// from a busy but healthy GPU. Two mean it can't keep up.
+ const BEHIND: usize = 2;
+ 
++/// So many frames of all the windows are what a driver queues by default
++/// before it blocks.
++const DEVICE_BEHIND: usize = 3;
++
++/// The frames of the device that windows were last created on. It lives as
++/// long as one of them draws.
++static CURRENT: Mutex<Weak<DeviceFrames>> = Mutex::new(Weak::new());
++
++struct DeviceFrames {
++    device: ID3D11Device,
++    marks: Mutex<Marks>,
++}
++
+ #[derive(Default)]
+-pub(crate) struct FramesInFlight {
+-    /// Events that the GPU reaches when it has finished a frame, oldest first.
+-    pending: VecDeque<ID3D11Query>,
++struct Marks {
++    /// The events the GPU reaches as it finishes a frame, oldest first, each
++    /// with the window that drew it.
++    pending: VecDeque<(u64, ID3D11Query)>,
+     free: Vec<ID3D11Query>,
+ }
+ 
++impl DeviceFrames {
++    /// The frames of the windows on `device`.
++    fn on(device: &ID3D11Device) -> Arc<Self> {
++        let mut current = CURRENT.lock();
++        if let Some(frames) = current.upgrade()
++            && frames.device == *device
++        {
++            return frames;
++        }
++        let frames = Arc::new(Self {
++            device: device.clone(),
++            marks: Mutex::default(),
++        });
++        *current = Arc::downgrade(&frames);
++        frames
++    }
++}
++
++impl Marks {
++    /// Drops the frames the GPU has finished. It finishes them in order.
++    fn settle(&mut self, context: &ID3D11DeviceContext) {
++        while let Some((_, mark)) = self.pending.front() {
++            let mut finished = 0i32;
++            let asked = unsafe {
++                context.GetData(
++                    mark,
++                    Some((&raw mut finished).cast()),
++                    size_of_val(&finished) as u32,
++                    D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
++                )
++            };
++            if asked.is_err() {
++                // The device is gone, and its events with it.
++                *self = Self::default();
++                return;
++            }
++            if finished == 0 {
++                return;
++            }
++            self.free
++                .extend(self.pending.pop_front().map(|(_, mark)| mark));
++        }
++    }
++}
++
++/// A window's part of its device's frames.
++pub(crate) struct FramesInFlight {
++    window: u64,
++    device: Option<Arc<DeviceFrames>>,
++}
++
++impl Default for FramesInFlight {
++    fn default() -> Self {
++        static WINDOWS: AtomicU64 = AtomicU64::new(0);
++        Self {
++            window: WINDOWS.fetch_add(1, Ordering::Relaxed),
++            device: None,
++        }
++    }
++}
++
+ /// Marks the end of a frame's drawing. Presenting it afterwards submits the mark.
+ pub(crate) fn mark_frame(renderer: &mut DirectXRenderer) {
+     let Some(devices) = &renderer.devices else {
+         return;
+     };
+     let frames = &mut renderer.fast_frames_in_flight;
+-    let mark = frames.free.pop().or_else(|| {
++    let window = frames.window;
++    let device = frames
++        .device
++        .get_or_insert_with(|| DeviceFrames::on(&devices.device));
++    let mut marks = device.marks.lock();
++    // A window that is never asked about still gives its marks back.
++    if marks.pending.len() >= DEVICE_BEHIND {
++        marks.settle(&devices.device_context);
++    }
++    let mark = marks.free.pop().or_else(|| {
+         let event = D3D11_QUERY_DESC {
+             Query: D3D11_QUERY_EVENT,
+             MiscFlags: 0,
+@@ -41,35 +135,26 @@ pub(crate) fn mark_frame(renderer: &mut DirectXRenderer) {
+     });
+     if let Some(mark) = mark {
+         unsafe { devices.device_context.End(&mark) };
+-        frames.pending.push_back(mark);
++        marks.pending.push_back((window, mark));
+     }
+ }
+ 
+-/// Whether the GPU has yet to finish the window's last frames.
++/// Whether the GPU has yet to finish the window's last frames, or enough of
++/// the device's that one more would wait for them.
+ pub(crate) fn is_behind(renderer: &mut DirectXRenderer) -> bool {
+     let Some(devices) = &renderer.devices else {
+         return false;
+     };
+-    let frames = &mut renderer.fast_frames_in_flight;
+-    while let Some(mark) = frames.pending.front() {
+-        let mut finished = 0i32;
+-        let asked = unsafe {
+-            devices.device_context.GetData(
+-                mark,
+-                Some((&raw mut finished).cast()),
+-                size_of_val(&finished) as u32,
+-                D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+-            )
+-        };
+-        if asked.is_err() {
+-            // The device is gone, and its events with it.
+-            *frames = FramesInFlight::default();
+-            return false;
+-        }
+-        if finished == 0 {
+-            break;
+-        }
+-        frames.free.extend(frames.pending.pop_front());
+-    }
+-    frames.pending.len() >= BEHIND
++    let frames = &renderer.fast_frames_in_flight;
++    let Some(device) = &frames.device else {
++        return false;
++    };
++    let mut marks = device.marks.lock();
++    marks.settle(&devices.device_context);
++    let own = marks
++        .pending
++        .iter()
++        .filter(|(window, _)| *window == frames.window)
++        .count();
++    own >= BEHIND || marks.pending.len() >= DEVICE_BEHIND
+ }

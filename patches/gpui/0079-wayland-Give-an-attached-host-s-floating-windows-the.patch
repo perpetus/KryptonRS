@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 23:37:23 +0530
+Subject: [PATCH 79/99] wayland: Give an attached host's floating windows their
+ parent
+
+A floating window or dialog that names the host's top level as its native
+parent was created without one, because only GPUI's own windows were
+considered. Set the host's xdg_toplevel, so the compositor keeps the window
+above it and off its own taskbar entry.
+---
+ .../src/linux/wayland/host_toplevel.rs        | 28 +++++++++++++------
+ .../src/linux/wayland/window.rs               |  5 ++++
+ 2 files changed, 25 insertions(+), 8 deletions(-)
+
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/host_toplevel.rs b/crates/gpui_platform_linux/src/linux/wayland/host_toplevel.rs
+index b4b52b2f0..d5ee04ab0 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/host_toplevel.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/host_toplevel.rs
+@@ -5,12 +5,29 @@ use std::{ffi::c_void, num::NonZeroIsize, ptr::NonNull};
+ use anyhow::{Context as _, Result};
+ use gpui::{Pixels, Point};
+ use wayland_client::{
+-    Connection, Proxy as _,
++    Connection, Proxy,
+     protocol::{wl_seat::WlSeat, wl_surface::WlSurface},
+ };
+ use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
+ 
+-use super::{hosted::WaylandHost, serial::SerialKind};
++use super::{
++    hosted::{HostToplevel, WaylandHost},
++    serial::SerialKind,
++};
++
++impl HostToplevel {
++    /// The host's own top level, through any live object of its connection.
++    pub(super) fn toplevel_proxy(&self, peer: &impl Proxy) -> Result<XdgToplevel> {
++        let backend = peer
++            .backend()
++            .upgrade()
++            .context("Wayland connection closed")?;
++        Ok(XdgToplevel::from_id(
++            &Connection::from_backend(backend),
++            self.xdg_toplevel.clone(),
++        )?)
++    }
++}
+ 
+ impl WaylandHost {
+     /// Lets the compositor move the window with the button that is down on one
+@@ -41,12 +58,7 @@ impl WaylandHost {
+             .context("the attached application has stopped")?;
+         let state = client.borrow();
+         let seat = state.wl_seat.clone();
+-        let connection = Connection::from_backend(
+-            seat.backend()
+-                .upgrade()
+-                .context("Wayland connection closed")?,
+-        );
+-        let toplevel = XdgToplevel::from_id(&connection, root.xdg_toplevel.clone())?;
++        let toplevel = root.toplevel_proxy(&seat)?;
+         let serial = state.serial_tracker.get(SerialKind::MousePress).as_raw();
+         Ok((toplevel, seat, serial))
+     }
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window.rs b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+index 890f8205d..c120feaa6 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+@@ -269,6 +269,11 @@ impl WaylandSurfaceState {
+ 
+         let toplevel = xdg_surface.get_toplevel(&globals.qh, surface.id());
+         let xdg_parent = parent.as_ref().and_then(|w| w.toplevel());
++        #[cfg(target_os = "linux")]
++        let xdg_parent = match &hosted_parent {
++            Some(host) => Some(host.toplevel_proxy(surface)?),
++            None => xdg_parent,
++        };
+ 
+         if params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog {
+             toplevel.set_parent(xdg_parent.as_ref());

@@ -1,0 +1,1735 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 22:53:47 +0530
+Subject: [PATCH 73/99] wayland: Render attached windows on a presentation
+ worker
+
+---
+ .../gpui_platform_linux/src/linux/wayland.rs  |   2 +
+ .../src/linux/wayland/client.rs               |  15 +-
+ .../src/linux/wayland/hosted.rs               |  67 ++-
+ .../src/linux/wayland/window.rs               | 208 ++++++++-
+ .../src/linux/wayland/window/anchored.rs      |  23 +
+ .../src/linux/wayland/wsi_worker.rs           | 422 ++++++++++++++++++
+ crates/gpui_renderer_wgpu/src/wgpu_atlas.rs   | 388 ++++++++++++----
+ .../gpui_renderer_wgpu/src/wgpu_renderer.rs   |  67 ++-
+ 8 files changed, 1067 insertions(+), 125 deletions(-)
+ create mode 100644 crates/gpui_platform_linux/src/linux/wayland/wsi_worker.rs
+
+diff --git a/crates/gpui_platform_linux/src/linux/wayland.rs b/crates/gpui_platform_linux/src/linux/wayland.rs
+index e7ee1a87c..69bd56fcb 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland.rs
+@@ -9,6 +9,8 @@ pub(crate) mod hosted;
+ mod popup;
+ mod serial;
+ pub(crate) mod window;
++#[cfg(target_os = "linux")]
++mod wsi_worker;
+ 
+ /// Contains Types for configuring layer_shell surfaces.
+ mod layer_shell;
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index 66d1e5dee..51184bf5c 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -749,6 +749,8 @@ impl WaylandClientStatePtr {
+ 
+     #[cfg(target_os = "linux")]
+     pub(super) fn retire_hosted_windows(&self, root: &Rc<super::hosted::HostToplevel>) {
++        // Leave room for the synchronous ABI work around this wait.
++        let deadline = Instant::now() + Duration::from_millis(95);
+         let windows = self.hosted_windows(root);
+         for window in &windows {
+             window.retire_hosted();
+@@ -785,6 +787,9 @@ impl WaylandClientStatePtr {
+                 self.disable_ime();
+             }
+         }
++        for window in &windows {
++            window.wait_for_surface_worker(deadline);
++        }
+         self.wake();
+     }
+ 
+@@ -1279,14 +1284,16 @@ impl WaylandConnection {
+         let backend = unsafe {
+             wayland_backend::client::Backend::from_foreign_display(host.display.as_ptr().cast())
+         };
+-        Self::from_connection(
++        let connection = Self::from_connection(
+             handle,
+             common,
+             environment,
+             Connection::from_backend(backend),
+             None,
+-            Some(host),
+-        )
++            Some(host.clone()),
++        )?;
++        host.start_renderer_worker()?;
++        Ok(connection)
+     }
+ 
+     fn from_connection(
+@@ -1728,6 +1735,8 @@ impl WaylandConnection {
+             target_output,
+             #[cfg(target_os = "linux")]
+             hosted_parent,
++            #[cfg(target_os = "linux")]
++            state.host.as_ref().and_then(|host| host.renderer_worker()),
+         )?;
+ 
+         if window.0.toplevel().is_some() {
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/hosted.rs b/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
+index 61b0b09a8..0b690099d 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
+@@ -37,6 +37,7 @@ pub struct WaylandHost {
+     client: Rc<RefCell<Option<WaylandClientStatePtr>>>,
+     key_press: Rc<Cell<Option<WaylandKeyPress>>>,
+     next_toplevel: Rc<Cell<isize>>,
++    renderer: Rc<RefCell<Option<super::wsi_worker::Worker>>>,
+ }
+ 
+ /// The native key information for the currently dispatched hosted key press.
+@@ -85,9 +86,33 @@ impl WaylandHost {
+             client: Rc::default(),
+             key_press: Rc::default(),
+             next_toplevel: Rc::new(Cell::new(-1)),
++            renderer: Rc::default(),
+         }
+     }
+ 
++    pub(super) fn start_renderer_worker(&self) -> Result<()> {
++        let mut renderer = self.renderer.borrow_mut();
++        if renderer.is_none() {
++            *renderer = Some(super::wsi_worker::Worker::start()?);
++        }
++        Ok(())
++    }
++
++    /// Stops presentation and waits only up to `timeout` for driver calls.
++    /// A timed-out worker still needs the borrowed host display.
++    pub fn stop_renderer_worker(&self, timeout: std::time::Duration) -> Result<()> {
++        let worker = self.renderer.borrow().clone();
++        if let Some(worker) = worker {
++            worker.shutdown(timeout)?;
++            self.renderer.borrow_mut().take();
++        }
++        Ok(())
++    }
++
++    pub(super) fn renderer_worker(&self) -> Option<super::wsi_worker::Worker> {
++        self.renderer.borrow().clone()
++    }
++
+     /// Registers a top level and returns the `native_child_parent` value to use.
+     ///
+     /// The callback schedules the host's next parent commit. The host may
+@@ -469,7 +494,7 @@ impl HostToplevel {
+ 
+ pub(super) struct HostedSurface {
+     pub(super) parent: Option<Rc<HostToplevel>>,
+-    subsurface: WlSubsurface,
++    subsurface: Option<WlSubsurface>,
+ }
+ 
+ impl HostedSurface {
+@@ -479,6 +504,24 @@ impl HostedSurface {
+         globals: &Globals,
+         origin: Point<Pixels>,
+     ) -> Result<Self> {
++        let mut hosted = Self {
++            parent: Some(parent),
++            subsurface: None,
++        };
++        hosted.map(surface, globals, origin)?;
++        Ok(hosted)
++    }
++
++    pub(super) fn map(
++        &mut self,
++        surface: &WlSurface,
++        globals: &Globals,
++        origin: Point<Pixels>,
++    ) -> Result<()> {
++        if self.subsurface.is_some() {
++            return Ok(());
++        }
++        let parent = self.parent.as_ref().context("missing Wayland parent")?;
+         let subcompositor = globals
+             .fast_subcompositor
+             .as_ref()
+@@ -506,21 +549,20 @@ impl HostedSurface {
+             .children
+             .borrow_mut()
+             .push((subsurface.clone(), surface.clone()));
+-        let this = Self {
+-            parent: Some(parent),
+-            subsurface,
+-        };
+-        this.place(origin, &globals.executor);
+-        Ok(this)
++        self.subsurface = Some(subsurface);
++        self.place(origin, &globals.executor);
++        Ok(())
+     }
+ 
+     pub(super) fn place(&self, origin: Point<Pixels>, executor: &ForegroundExecutor) {
+         let Some(parent) = &self.parent else {
+             return;
+         };
+-        if parent.registered.get() {
++        if parent.registered.get()
++            && let Some(subsurface) = &self.subsurface
++        {
+             let scale = parent.units_per_dip.get();
+-            self.subsurface.set_position(
++            subsurface.set_position(
+                 (f32::from(origin.x) * scale).round() as i32,
+                 (f32::from(origin.y) * scale).round() as i32,
+             );
+@@ -529,12 +571,13 @@ impl HostedSurface {
+     }
+ 
+     pub(super) fn destroy(&mut self) {
+-        if let Some(parent) = self.parent.take() {
++        if let Some(subsurface) = self.subsurface.take() {
++            let parent = self.parent.as_ref().expect("hosted surface has a parent");
+             parent
+                 .children
+                 .borrow_mut()
+-                .retain(|(role, _)| role != &self.subsurface);
+-            self.subsurface.destroy();
++                .retain(|(role, _)| role != &subsurface);
++            subsurface.destroy();
+         }
+     }
+ }
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window.rs b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+index 049033525..c5a3a88ee 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+@@ -125,6 +125,10 @@ pub(crate) struct WaylandWindowState {
+     /// Taken when the window is dropped. Its GPU objects use the Wayland connection, so they
+     /// mustn't outlive the window, which a display mode switch relies on.
+     pub(crate) renderer: Option<WgpuRenderer>,
++    #[cfg(target_os = "linux")]
++    worker_renderer: Option<super::wsi_worker::Renderer>,
++    #[cfg(target_os = "linux")]
++    pending_worker_popup: Option<(PopupOptions, Size<Pixels>, bool)>,
+     pub(crate) fast_composition: crate::fast::composition::wayland::Composition,
+     bounds: Bounds<Pixels>,
+     #[cfg(target_os = "linux")]
+@@ -532,6 +536,7 @@ impl WaylandWindowState {
+         compositor_gpu: Option<CompositorGpuHint>,
+         options: WindowParams,
+         parent: Option<WaylandWindowStatePtr>,
++        #[cfg(target_os = "linux")] worker: Option<super::wsi_worker::Worker>,
+     ) -> anyhow::Result<Self> {
+         let mut bounds = options.window_bounds.get_bounds();
+         #[cfg(target_os = "linux")]
+@@ -555,6 +560,8 @@ impl WaylandWindowState {
+                 .size
+                 .map(|dimension| px(f32::from(dimension).max(1.0)));
+         }
++        #[cfg(target_os = "linux")]
++        let mut worker_renderer = None;
+         let renderer = {
+             let raw_window = RawWindow {
+                 window: surface.id().as_ptr().cast::<c_void>(),
+@@ -576,7 +583,37 @@ impl WaylandWindowState {
+                 // Prefer Mailbox to avoid blocking. Falls back to FIFO if Mailbox is unsupported.
+                 preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
+             };
+-            match WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu) {
++            #[cfg(target_os = "linux")]
++            let threaded = worker
++                .map(|worker| {
++                    worker.open(
++                        raw_window,
++                        surface.clone(),
++                        WgpuSurfaceConfig {
++                            size: config.size,
++                            transparent: config.transparent,
++                            preferred_present_mode: config.preferred_present_mode,
++                        },
++                        compositor_gpu,
++                        globals.frame_ping.clone(),
++                    )
++                })
++                .transpose();
++            #[cfg(target_os = "linux")]
++            let creation = match threaded {
++                Ok(Some(renderer)) => {
++                    worker_renderer = Some(renderer);
++                    Ok(None)
++                }
++                Ok(None) => {
++                    WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu).map(Some)
++                }
++                Err(error) => Err(error.into()),
++            };
++            #[cfg(not(target_os = "linux"))]
++            let creation =
++                WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu).map(Some);
++            match creation {
+                 Ok(renderer) => renderer,
+                 Err(error) => {
+                     if let Some(parent) = &parent {
+@@ -606,10 +643,12 @@ impl WaylandWindowState {
+ 
+             // Set max window size based on the GPU's maximum texture dimension.
+             // This prevents the window from being resized larger than what the GPU can render.
+-            let max_texture_size = renderer.max_texture_size() as i32;
+-            xdg_state
+-                .toplevel
+-                .set_max_size(max_texture_size, max_texture_size);
++            if let Some(renderer) = &renderer {
++                let max_texture_size = renderer.max_texture_size() as i32;
++                xdg_state
++                    .toplevel
++                    .set_max_size(max_texture_size, max_texture_size);
++            }
+         }
+ 
+         Ok(Self {
+@@ -630,7 +669,11 @@ impl WaylandWindowState {
+             globals,
+             outputs: FxHashMap::default(),
+             display: None,
+-            renderer: Some(renderer),
++            renderer,
++            #[cfg(target_os = "linux")]
++            worker_renderer,
++            #[cfg(target_os = "linux")]
++            pending_worker_popup: None,
+             bounds,
+             #[cfg(target_os = "linux")]
+             host_units: popup_units,
+@@ -680,6 +723,10 @@ impl WaylandWindowState {
+         if let Some(renderer) = &mut self.renderer {
+             renderer.set_subpixel_layout(is_bgr);
+         }
++        #[cfg(target_os = "linux")]
++        if let Some(renderer) = &self.worker_renderer {
++            renderer.set_subpixel_layout(is_bgr);
++        }
+     }
+ 
+     pub(super) fn primary_output_scale(&mut self) -> i32 {
+@@ -811,6 +858,10 @@ impl Drop for WaylandWindow {
+ 
+         let mut state = self.0.state.borrow_mut();
+         #[cfg(target_os = "linux")]
++        if let Some(renderer) = &state.worker_renderer {
++            renderer.retire();
++        }
++        #[cfg(target_os = "linux")]
+         if let Some(host) = &host {
+             host.release_window(state.handle);
+         }
+@@ -851,7 +902,16 @@ impl Drop for WaylandWindow {
+             viewport.destroy();
+         }
+ 
+-        // The wl_surface itself should always be destroyed last.
++        // The worker releases its swapchain before destroying the surface.
++        #[cfg(target_os = "linux")]
++        let worker = state.worker_renderer.take();
++        #[cfg(target_os = "linux")]
++        if worker.is_none() {
++            state.surface.destroy();
++        }
++        #[cfg(target_os = "linux")]
++        drop(worker);
++        #[cfg(not(target_os = "linux"))]
+         state.surface.destroy();
+ 
+         client.drop_window(&surface_id);
+@@ -888,6 +948,7 @@ impl WaylandWindow {
+         popup_grab: Option<(u32, wl_seat::WlSeat)>,
+         target_output: Option<wl_output::WlOutput>,
+         #[cfg(target_os = "linux")] hosted_parent: Option<Rc<super::hosted::HostToplevel>>,
++        #[cfg(target_os = "linux")] worker: Option<super::wsi_worker::Worker>,
+     ) -> anyhow::Result<(Self, ObjectId)> {
+         #[cfg(target_os = "linux")]
+         if hosted_parent.is_some() && params.kind == WindowKind::Normal {
+@@ -942,6 +1003,8 @@ impl WaylandWindow {
+                 compositor_gpu,
+                 params,
+                 parent,
++                #[cfg(target_os = "linux")]
++                worker,
+             )?)),
+             callbacks: Rc::new(RefCell::new(Callbacks::default())),
+             frame_loop: Rc::new(Cell::new(FrameLoop::Unconfigured)),
+@@ -972,6 +1035,19 @@ impl WaylandWindowStatePtr {
+         state.pending_frame_callback = None;
+         state.visibility = WindowVisibility::Hidden;
+         state.active = false;
++        if let Some(renderer) = &state.worker_renderer {
++            renderer.retire();
++        }
++        if let WaylandSurfaceState::Hosted(child) = &mut state.surface_state {
++            child.destroy();
++        }
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(super) fn wait_for_surface_worker(&self, deadline: Instant) {
++        if let Some(renderer) = &self.state.borrow().worker_renderer {
++            renderer.wait_idle(deadline);
++        }
+     }
+ 
+     #[cfg(target_os = "linux")]
+@@ -990,7 +1066,28 @@ impl WaylandWindowStatePtr {
+         if state.visibility == visibility {
+             return;
+         }
++        let state_ref = &mut *state;
++        let WaylandSurfaceState::Hosted(child) = &mut state_ref.surface_state else {
++            return;
++        };
++        if state_ref.worker_renderer.is_some() {
++            if visible {
++                if let Err(error) = child.map(
++                    &state_ref.surface,
++                    &state_ref.globals,
++                    state_ref.bounds.origin,
++                ) {
++                    log::warn!("could not remap hosted Wayland surface: {error:#}");
++                    return;
++                }
++            } else {
++                child.destroy();
++            }
++        }
+         state.visibility = visibility;
++        if let Some(renderer) = &state.worker_renderer {
++            renderer.visible(visible);
++        }
+         if visible {
+             drop(state);
+             self.frame_loop.set(FrameLoop::Parked);
+@@ -1215,6 +1312,8 @@ impl WaylandWindowStatePtr {
+     }
+ 
+     pub(crate) fn scheduled_frame_fired(&self) {
++        #[cfg(target_os = "linux")]
++        self.poll_surface_worker();
+         if self.frame_loop.get() == FrameLoop::Scheduled {
+             // Stamped when the frame turn starts rather than when it was
+             // scheduled, as display-driven signals are on other platforms:
+@@ -1227,6 +1326,54 @@ impl WaylandWindowStatePtr {
+         }
+     }
+ 
++    #[cfg(target_os = "linux")]
++    fn poll_surface_worker(&self) {
++        use super::wsi_worker::Complete;
++        let mut state = self.state.borrow_mut();
++        if state
++            .worker_renderer
++            .as_ref()
++            .is_some_and(super::wsi_worker::Renderer::idle)
++            && let Some((options, size, focus)) = state.pending_worker_popup.take()
++        {
++            drop(state);
++            if let Err(error) = self.show_popup(&options, size, focus) {
++                log::warn!("could not remap Wayland popup: {error:#}");
++            }
++            return;
++        }
++        let Some(complete) = state
++            .worker_renderer
++            .as_ref()
++            .and_then(super::wsi_worker::Renderer::take_complete)
++        else {
++            return;
++        };
++        if state.visibility == WindowVisibility::Hidden
++            || self.frame_loop.get() == FrameLoop::Unconfigured
++        {
++            return;
++        }
++        match complete {
++            Complete::Ready => {
++                state.redraw_requested = true;
++                self.frame_loop.set(FrameLoop::Scheduled);
++            }
++            Complete::Failed => {
++                state.presentation = state.presentation.failed();
++                self.frame_loop.set(FrameLoop::RetryScheduled);
++                let surface = state.surface.id();
++                let client = state.client.clone();
++                drop(state);
++                client.schedule_frame_retry(&surface);
++            }
++            Complete::Presented { redraw } => {
++                state.presentation = PresentationState::Presented;
++                state.redraw_requested |= redraw;
++            }
++        }
++    }
++
+     pub(crate) fn retry_timer_fired(&self, signal_at: Instant) {
+         if self.frame_loop.get() == FrameLoop::RetryScheduled {
+             self.frame(
+@@ -1757,6 +1904,10 @@ impl WaylandWindowStatePtr {
+             if let Some(renderer) = &mut state.renderer {
+                 renderer.update_drawable_size(device_bounds.size);
+             }
++            #[cfg(target_os = "linux")]
++            if let Some(renderer) = &state.worker_renderer {
++                renderer.resize(device_bounds.size);
++            }
+             crate::fast::composition::wayland::Composition::resize(
+                 &state.fast_composition,
+                 device_bounds.size,
+@@ -2310,6 +2461,22 @@ impl PlatformWindow for WaylandWindow {
+             return;
+         }
+         let state = &mut *state;
++        #[cfg(target_os = "linux")]
++        if let Some(renderer) = &state.worker_renderer {
++            if self.0.frame_loop.get() == FrameLoop::Unconfigured
++                || state.visibility == WindowVisibility::Hidden
++            {
++                return;
++            }
++            state.redraw_requested = false;
++            if state.pending_frame_callback.is_none() {
++                let callback = state.surface.frame(&state.globals.qh, state.surface.id());
++                state.pending_frame_callback = Some(callback);
++            }
++            renderer.draw(scene);
++            self.0.frame_loop.set(FrameLoop::AwaitingCallback);
++            return;
++        }
+         let Some(renderer) = &mut state.renderer else {
+             return;
+         };
+@@ -2360,6 +2527,11 @@ impl PlatformWindow for WaylandWindow {
+     }
+ 
+     fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
++        #[cfg(target_os = "linux")]
++        if self.borrow().worker_renderer.is_some() {
++            self.draw(scene.scene());
++            return;
++        }
+         #[cfg(target_os = "linux")]
+         if self
+             .0
+@@ -2372,10 +2544,20 @@ impl PlatformWindow for WaylandWindow {
+     }
+ 
+     fn enable_window_composition(&self) -> anyhow::Result<()> {
++        #[cfg(target_os = "linux")]
++        anyhow::ensure!(
++            self.borrow().worker_renderer.is_none(),
++            "hosted composition uses one renderer surface"
++        );
+         crate::fast::composition::wayland::enable_window_composition(self)
+     }
+ 
+     fn create_native_surface(&self) -> anyhow::Result<Rc<dyn gpui::PlatformSurfaceAttachment>> {
++        #[cfg(target_os = "linux")]
++        anyhow::ensure!(
++            self.borrow().worker_renderer.is_none(),
++            "hosted composition uses one renderer surface"
++        );
+         crate::fast::composition::wayland::create_native_surface(self)
+     }
+ 
+@@ -2424,6 +2606,10 @@ impl PlatformWindow for WaylandWindow {
+     }
+ 
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
++        #[cfg(target_os = "linux")]
++        if let Some(renderer) = &self.borrow().worker_renderer {
++            return renderer.atlas();
++        }
+         self.borrow()
+             .renderer
+             .as_ref()
+@@ -2594,6 +2780,10 @@ impl PlatformWindow for WaylandWindow {
+     }
+ 
+     fn gpu_specs(&self) -> Option<GpuSpecs> {
++        #[cfg(target_os = "linux")]
++        if let Some(renderer) = &self.borrow().worker_renderer {
++            return renderer.gpu_specs();
++        }
+         self.borrow().renderer.as_ref()?.gpu_specs()
+     }
+ 
+@@ -2733,6 +2923,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+     if let Some(renderer) = &mut state.renderer {
+         renderer.update_transparency(!opaque);
+     }
++    #[cfg(target_os = "linux")]
++    if let Some(renderer) = &state.worker_renderer {
++        renderer.set_transparent(!opaque);
++    }
+ 
+     let area = inset_by_tiling(
+         state.bounds.map_origin(|_| px(0.0)),
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs b/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
+index 6845b322e..2850b093f 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
+@@ -278,12 +278,20 @@ impl WaylandWindowStatePtr {
+         }
+         let mut state = self.state.borrow_mut();
+         let state = &mut *state;
++        #[cfg(target_os = "linux")]
++        {
++            state.pending_worker_popup = None;
++        }
+         let WaylandSurfaceState::Popup(popup) = &mut state.surface_state else {
+             return;
+         };
+         if popup.role.is_none() {
+             return;
+         }
++        #[cfg(target_os = "linux")]
++        if let Some(renderer) = &state.worker_renderer {
++            renderer.visible(false);
++        }
+         self.frame_loop.set(FrameLoop::Unconfigured);
+         state.surface.attach(None, 0, 0);
+         state.surface.commit();
+@@ -320,6 +328,21 @@ impl WaylandWindowStatePtr {
+                 state.surface.commit();
+             }
+         } else {
++            #[cfg(target_os = "linux")]
++            if state
++                .worker_renderer
++                .as_ref()
++                .is_some_and(|renderer| !renderer.idle())
++            {
++                state.pending_worker_popup = Some((options.clone(), size, focus));
++                return Ok(());
++            }
++            #[cfg(target_os = "linux")]
++            if state.worker_renderer.is_some() {
++                // A retiring present may have committed after the old role was destroyed.
++                state.surface.attach(None, 0, 0);
++                state.surface.commit();
++            }
+             #[cfg(target_os = "linux")]
+             let allow_native_grab = parent.hosted_toplevel().is_none();
+             #[cfg(not(target_os = "linux"))]
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/wsi_worker.rs b/crates/gpui_platform_linux/src/linux/wayland/wsi_worker.rs
+new file mode 100644
+index 000000000..d61c957ba
+--- /dev/null
++++ b/crates/gpui_platform_linux/src/linux/wayland/wsi_worker.rs
+@@ -0,0 +1,422 @@
++//! Worker-owned rendering and presentation for attached Wayland windows.
++
++use std::{
++    cell::RefCell,
++    collections::HashMap,
++    io,
++    rc::Rc,
++    sync::{
++        Arc, Condvar, Mutex,
++        atomic::{AtomicBool, AtomicU64, Ordering},
++        mpsc::{self, Receiver, Sender},
++    },
++    thread,
++    time::{Duration, Instant},
++};
++
++use calloop::ping::Ping;
++use gpui::{DevicePixels, GpuSpecs, PlatformAtlas, RendererFrame, Size};
++use gpui_renderer_wgpu::{
++    CompositorGpuHint, GpuContext, WgpuAtlas, WgpuRenderer, WgpuSurfaceConfig,
++};
++use wayland_client::{Proxy as _, protocol::wl_surface::WlSurface};
++
++use super::window::RawWindow;
++
++#[derive(Clone)]
++pub(super) struct Worker {
++    control: Arc<WorkerControl>,
++    messages: Sender<Message>,
++}
++
++struct WorkerControl {
++    next_id: AtomicU64,
++    stopping: AtomicBool,
++    stopped: Mutex<Option<bool>>,
++    did_stop: Condvar,
++}
++
++enum Message {
++    Open(u64, OpenWindow),
++    Change(u64),
++    Close(u64),
++    Stop,
++}
++
++struct OpenWindow {
++    window: RawWindow,
++    surface: WlSurface,
++    config: WgpuSurfaceConfig,
++    compositor_gpu: Option<CompositorGpuHint>,
++    shared: Arc<WindowShared>,
++}
++
++pub(super) struct Renderer {
++    id: u64,
++    worker: Worker,
++    shared: Arc<WindowShared>,
++}
++
++struct WindowShared {
++    request: Mutex<Request>,
++    idle: Condvar,
++    atlas: Arc<WgpuAtlas>,
++    specs: Mutex<Option<GpuSpecs>>,
++    ping: Ping,
++}
++
++struct Request {
++    geometry: Geometry,
++    retired: bool,
++    running: bool,
++    queued: bool,
++    scene: Option<RendererFrame>,
++    complete: Option<Complete>,
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++struct Geometry {
++    size: Size<DevicePixels>,
++    transparent: bool,
++    is_bgr: bool,
++    visible: bool,
++    visibility_generation: u64,
++}
++
++#[derive(Clone, Copy)]
++pub(super) enum Complete {
++    Ready,
++    Presented { redraw: bool },
++    Failed,
++}
++
++impl Worker {
++    pub(super) fn start() -> io::Result<Self> {
++        let (messages, receive) = mpsc::channel();
++        let control = Arc::new(WorkerControl {
++            next_id: AtomicU64::new(1),
++            stopping: AtomicBool::new(false),
++            stopped: Mutex::new(None),
++            did_stop: Condvar::new(),
++        });
++        let driver = Arc::clone(&control);
++        thread::Builder::new()
++            .name("GPUI Wayland presentation".into())
++            .spawn(move || {
++                let completed = std::panic::catch_unwind(|| run(receive, &driver)).is_ok();
++                gpui_renderer_wgpu::release_gpu_context();
++                *driver.stopped.lock().unwrap() = Some(completed);
++                driver.did_stop.notify_all();
++            })?;
++        Ok(Self { control, messages })
++    }
++
++    pub(super) fn open(
++        &self,
++        window: RawWindow,
++        surface: WlSurface,
++        config: WgpuSurfaceConfig,
++        compositor_gpu: Option<CompositorGpuHint>,
++        ping: Ping,
++    ) -> io::Result<Renderer> {
++        if self.control.stopping.load(Ordering::Acquire) {
++            return Err(io::Error::other("Wayland presentation thread is stopping"));
++        }
++        let id = self.control.next_id.fetch_add(1, Ordering::Relaxed);
++        let shared = Arc::new(WindowShared {
++            request: Mutex::new(Request {
++                geometry: Geometry {
++                    size: config.size,
++                    transparent: config.transparent,
++                    is_bgr: false,
++                    visible: false,
++                    visibility_generation: 0,
++                },
++                retired: false,
++                running: false,
++                queued: true,
++                scene: None,
++                complete: None,
++            }),
++            idle: Condvar::new(),
++            atlas: Arc::new(WgpuAtlas::for_surface_worker()),
++            specs: Mutex::default(),
++            ping,
++        });
++        self.messages
++            .send(Message::Open(
++                id,
++                OpenWindow {
++                    window,
++                    surface,
++                    config,
++                    compositor_gpu,
++                    shared: Arc::clone(&shared),
++                },
++            ))
++            .map_err(|_| io::Error::other("Wayland presentation thread has stopped"))?;
++        Ok(Renderer {
++            id,
++            worker: self.clone(),
++            shared,
++        })
++    }
++
++    pub(super) fn shutdown(&self, timeout: Duration) -> io::Result<()> {
++        if !self.control.stopping.swap(true, Ordering::AcqRel) {
++            let _sent = self.messages.send(Message::Stop);
++        }
++        let stopped = self.control.stopped.lock().unwrap();
++        let (stopped, _) = self
++            .control
++            .did_stop
++            .wait_timeout_while(stopped, timeout, |done| done.is_none())
++            .unwrap();
++        match *stopped {
++            Some(true) => Ok(()),
++            Some(false) => Err(io::Error::other("Wayland presentation thread panicked")),
++            None => Err(io::Error::new(
++                io::ErrorKind::TimedOut,
++                "Wayland presentation thread is still retiring",
++            )),
++        }
++    }
++}
++
++impl Renderer {
++    fn update(&self, change: impl FnOnce(&mut Request)) {
++        let mut request = self.shared.request.lock().unwrap();
++        if request.retired {
++            return;
++        }
++        change(&mut request);
++        if !request.queued {
++            request.queued = true;
++            let _sent = self.worker.messages.send(Message::Change(self.id));
++        }
++    }
++
++    pub(super) fn atlas(&self) -> Arc<dyn PlatformAtlas> {
++        self.shared.atlas.clone()
++    }
++
++    pub(super) fn gpu_specs(&self) -> Option<GpuSpecs> {
++        self.shared.specs.lock().unwrap().clone()
++    }
++
++    pub(super) fn visible(&self, visible: bool) {
++        self.update(|request| {
++            if request.geometry.visible != visible {
++                request.geometry.visible = visible;
++                request.geometry.visibility_generation =
++                    request.geometry.visibility_generation.wrapping_add(1);
++                if !visible {
++                    request.scene = None;
++                    request.complete = None;
++                }
++            }
++        });
++    }
++
++    pub(super) fn resize(&self, size: Size<DevicePixels>) {
++        self.update(|request| request.geometry.size = size);
++    }
++
++    pub(super) fn set_transparent(&self, transparent: bool) {
++        self.update(|request| request.geometry.transparent = transparent);
++    }
++
++    pub(super) fn set_subpixel_layout(&self, is_bgr: bool) {
++        self.update(|request| request.geometry.is_bgr = is_bgr);
++    }
++
++    pub(super) fn draw(&self, scene: &gpui::Scene) {
++        let scene = RendererFrame::capture(scene);
++        self.update(|request| {
++            request.geometry.visible = true;
++            request.scene = Some(scene);
++        });
++    }
++
++    pub(super) fn take_complete(&self) -> Option<Complete> {
++        self.shared.request.lock().unwrap().complete.take()
++    }
++
++    pub(super) fn idle(&self) -> bool {
++        !self.shared.request.lock().unwrap().running
++    }
++
++    pub(super) fn retire(&self) {
++        let mut request = self.shared.request.lock().unwrap();
++        request.retired = true;
++        request.scene = None;
++        request.complete = None;
++    }
++
++    pub(super) fn wait_idle(&self, deadline: Instant) {
++        let request = self.shared.request.lock().unwrap();
++        let _idle = self.shared.idle.wait_timeout_while(
++            request,
++            deadline.saturating_duration_since(Instant::now()),
++            |request| request.running,
++        );
++    }
++}
++
++impl Drop for Renderer {
++    fn drop(&mut self) {
++        self.retire();
++        let _sent = self.worker.messages.send(Message::Close(self.id));
++    }
++}
++
++struct NativeRenderer {
++    // Destroy the swapchain before the dedicated Wayland surface.
++    renderer: Option<WgpuRenderer>,
++    open: OpenWindow,
++}
++
++impl Drop for NativeRenderer {
++    fn drop(&mut self) {
++        drop(self.renderer.take());
++        self.open.shared.atlas.detach_worker_gpu();
++        let backend = self.open.surface.backend().upgrade();
++        self.open.surface.destroy();
++        if let Some(backend) = backend {
++            let _flushed = backend.flush();
++        }
++    }
++}
++
++fn run(receive: Receiver<Message>, control: &WorkerControl) {
++    let context: GpuContext = Rc::new(RefCell::new(None));
++    let mut windows = HashMap::new();
++    while let Ok(message) = receive.recv() {
++        match message {
++            Message::Open(id, open) => {
++                windows.insert(
++                    id,
++                    NativeRenderer {
++                        renderer: None,
++                        open,
++                    },
++                );
++                if !control.stopping.load(Ordering::Acquire)
++                    && let Some(window) = windows.get_mut(&id)
++                {
++                    window.render(&context);
++                }
++            }
++            Message::Change(id) => {
++                if !control.stopping.load(Ordering::Acquire)
++                    && let Some(window) = windows.get_mut(&id)
++                {
++                    window.render(&context);
++                }
++            }
++            Message::Close(id) => {
++                drop(windows.remove(&id));
++            }
++            Message::Stop => break,
++        }
++    }
++    drop(windows);
++}
++
++impl NativeRenderer {
++    fn render(&mut self, context: &GpuContext) {
++        let shared = Arc::clone(&self.open.shared);
++        let (geometry, scene) = {
++            let mut pending = shared.request.lock().unwrap();
++            pending.queued = false;
++            if pending.retired {
++                return;
++            }
++            pending.running = true;
++            (pending.geometry, pending.scene.take())
++        };
++        let result = self.render_native(context, geometry, scene);
++        let mut pending = shared.request.lock().unwrap();
++        pending.running = false;
++        shared.idle.notify_all();
++        if !pending.retired {
++            if pending.geometry.visibility_generation == geometry.visibility_generation
++                && let Some(result) = result
++            {
++                pending.complete = Some(result);
++            }
++            shared.ping.ping();
++        }
++    }
++
++    fn render_native(
++        &mut self,
++        context: &GpuContext,
++        geometry: Geometry,
++        scene: Option<RendererFrame>,
++    ) -> Option<Complete> {
++        if !geometry.visible {
++            if let Some(renderer) = self.renderer.take() {
++                drop(renderer);
++                self.open.shared.atlas.detach_worker_gpu();
++                *self.open.shared.specs.lock().unwrap() = None;
++            }
++            return None;
++        }
++        if self.renderer.is_none() {
++            let config = WgpuSurfaceConfig {
++                size: geometry.size,
++                transparent: geometry.transparent,
++                preferred_present_mode: self.open.config.preferred_present_mode,
++            };
++            match WgpuRenderer::new_for_surface_worker(
++                Rc::clone(context),
++                &self.open.window,
++                config,
++                self.open.compositor_gpu,
++                Arc::clone(&self.open.shared.atlas),
++            ) {
++                Ok(renderer) => {
++                    *self.open.shared.specs.lock().unwrap() = renderer.gpu_specs();
++                    self.renderer = Some(renderer);
++                    return Some(Complete::Ready);
++                }
++                Err(error) => {
++                    log::warn!("Wayland presentation surface initialization failed: {error:#}");
++                    return Some(Complete::Failed);
++                }
++            }
++        }
++        let renderer = self.renderer.as_mut().expect("initialized renderer");
++        if renderer.device_lost() {
++            if let Err(error) = renderer.recover(&self.open.window) {
++                log::warn!("Wayland presentation device recovery failed: {error:#}");
++                return Some(Complete::Failed);
++            }
++            *self.open.shared.specs.lock().unwrap() = renderer.gpu_specs();
++            return Some(Complete::Ready);
++        }
++        let current = || {
++            let request = self.open.shared.request.lock().unwrap();
++            !request.retired && request.geometry == geometry
++        };
++        if !current() {
++            return None;
++        }
++        renderer.set_subpixel_layout(geometry.is_bgr);
++        renderer.update_drawable_size(geometry.size);
++        if !current() {
++            return scene.map(|_| Complete::Failed);
++        }
++        renderer.update_transparency(geometry.transparent);
++        let scene = scene?;
++        let presented = renderer.draw_surface_frame(&scene.into_scene(), current);
++        if presented {
++            Some(Complete::Presented {
++                redraw: renderer.needs_redraw(),
++            })
++        } else {
++            Some(Complete::Failed)
++        }
++    }
++}
+diff --git a/crates/gpui_renderer_wgpu/src/wgpu_atlas.rs b/crates/gpui_renderer_wgpu/src/wgpu_atlas.rs
+index 485c05c91..0a73e465b 100644
+--- a/crates/gpui_renderer_wgpu/src/wgpu_atlas.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_atlas.rs
+@@ -59,13 +59,13 @@ impl Drop for WgpuAtlas {
+ }
+ 
+ struct PendingUpload {
++    generation: u64,
+     bounds: Bounds<DevicePixels>,
+     data: Vec<u8>,
+ }
+ 
+ struct WgpuAtlasTextures {
+-    device: Arc<wgpu::Device>,
+-    queue: Arc<wgpu::Queue>,
++    gpu: Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)>,
+     max_texture_size: u32,
+     color_texture_format: wgpu::TextureFormat,
+     storage: WgpuAtlasStorage,
+@@ -73,6 +73,8 @@ struct WgpuAtlasTextures {
+     next_texture_generation: u64,
+     dropped_textures: bool,
+     dropped_texture_count: u64,
++    defer_gpu_work: bool,
++    retired: Vec<ResidentTexture>,
+     #[cfg(not(target_family = "wasm"))]
+     reclaim_poll: Arc<Mutex<ReclaimPollState>>,
+ }
+@@ -90,9 +92,21 @@ impl WgpuAtlas {
+         color_texture_format: wgpu::TextureFormat,
+     ) -> Self {
+         let max_texture_size = device.limits().max_texture_dimension_2d;
++        Self::new_with_gpu(
++            Some((device, queue)),
++            max_texture_size,
++            color_texture_format,
++        )
++    }
++
++    fn new_with_gpu(
++        gpu: Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)>,
++        max_texture_size: u32,
++        color_texture_format: wgpu::TextureFormat,
++    ) -> Self {
++        let defer_gpu_work = gpu.is_none();
+         let state = AtlasState::new(WgpuAtlasTextures {
+-            device,
+-            queue,
++            gpu,
+             max_texture_size,
+             color_texture_format,
+             storage: WgpuAtlasStorage::default(),
+@@ -100,6 +114,8 @@ impl WgpuAtlas {
+             next_texture_generation: 0,
+             dropped_textures: false,
+             dropped_texture_count: 0,
++            defer_gpu_work,
++            retired: Vec::new(),
+             #[cfg(not(target_family = "wasm"))]
+             reclaim_poll: Arc::new(Mutex::new(ReclaimPollState::default())),
+         });
+@@ -118,23 +134,115 @@ impl WgpuAtlas {
+         )
+     }
+ 
++    /// Creates a CPU atlas whose worker installs textures and uploads pixels.
++    #[cfg(target_os = "linux")]
++    pub fn for_surface_worker() -> Self {
++        Self::new_with_gpu(None, 2048, wgpu::TextureFormat::Rgba8Unorm)
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(crate) fn attach_worker_gpu(&self, context: &WgpuContext) {
++        let mut atlas = self.state.lock();
++        atlas.backend.gpu = Some((context.device.clone(), context.queue.clone()));
++        atlas.backend.color_texture_format = context.color_texture_format();
++        atlas.backend.max_texture_size = context.device.limits().max_texture_dimension_2d;
++    }
++
++    /// Releases resources on the worker even if the application still holds the CPU atlas.
++    #[cfg(target_os = "linux")]
++    pub fn detach_worker_gpu(&self) {
++        let mut atlas = self.state.lock();
++        let mut textures = WgpuAtlasStorage::default();
++        atlas.clear(|backend| {
++            std::mem::swap(&mut textures, &mut backend.storage);
++            backend.pending_uploads.clear();
++        });
++        let (textures, retired, gpu) = (
++            textures,
++            std::mem::take(&mut atlas.backend.retired),
++            atlas.backend.gpu.take(),
++        );
++        drop(atlas);
++        drop((textures, retired, gpu));
++    }
++
+     pub fn before_frame(&self) {
+-        self.state.lock().backend.flush_uploads();
++        let mut atlas = self.state.lock();
++        if !atlas.backend.defer_gpu_work {
++            atlas.backend.flush_uploads();
++            return;
++        }
++        let backend = &mut atlas.backend;
++        let Some((device, queue)) = backend.gpu.clone() else {
++            return;
++        };
++        let retired = std::mem::take(&mut backend.retired);
++        let uploads = std::mem::take(&mut backend.pending_uploads);
++        let needs_textures = uploads
++            .keys()
++            .filter_map(|(id, _)| {
++                let texture = backend.storage.get(*id)?;
++                texture.texture.0.is_none().then_some((
++                    *id,
++                    (texture.generation, texture.size, backend.format(id.kind)),
++                ))
++            })
++            .collect::<FxHashMap<_, _>>();
++        drop(atlas);
++        drop(retired);
++        for (id, (generation, size, format)) in needs_textures {
++            let resident = ResidentTexture::new(&device, size, format);
++            let mut atlas = self.state.lock();
++            if let Some(texture) = atlas.backend.storage.get_mut(id)
++                && texture.generation == generation
++            {
++                texture.texture.0 = Some(resident);
++                texture.format = format;
++            }
++        }
++        for ((id, _), upload) in uploads {
++            let resident = {
++                let atlas = self.state.lock();
++                atlas.backend.storage.get(id).and_then(|texture| {
++                    (texture.generation == upload.generation)
++                        .then(|| {
++                            Some((texture.texture.0.as_ref()?.texture.clone(), texture.format))
++                        })
++                        .flatten()
++                })
++            };
++            if let Some((texture, format)) = resident {
++                let bytes = swizzle_upload_data(&upload.data, format);
++                write_texture(
++                    &queue,
++                    &texture,
++                    bytes_per_pixel(format),
++                    upload.bounds,
++                    &bytes,
++                );
++            }
++        }
+     }
+ 
+     pub fn take_dropped_textures(&self) -> bool {
+         std::mem::take(&mut self.state.lock().backend.dropped_textures)
+     }
+ 
++    pub(crate) fn uses_surface_worker(&self) -> bool {
++        self.state.lock().backend.defer_gpu_work
++    }
++
+     #[cfg(not(target_family = "wasm"))]
+     pub fn schedule_reclaim_poll(&self) {
+         let (device, queue, reclaim_poll) = {
+             let lock = self.state.lock();
+-            (
+-                Arc::clone(&lock.backend.device),
+-                Arc::clone(&lock.backend.queue),
+-                Arc::clone(&lock.backend.reclaim_poll),
+-            )
++            if lock.backend.defer_gpu_work {
++                return;
++            }
++            let Some((device, queue)) = lock.backend.gpu.clone() else {
++                return;
++            };
++            (device, queue, Arc::clone(&lock.backend.reclaim_poll))
+         };
+         Self::schedule_reclaim_poll_with(device, queue, reclaim_poll);
+     }
+@@ -237,7 +345,7 @@ impl WgpuAtlas {
+         let lock = self.state.lock();
+         let texture = lock.backend.storage.get(id)?;
+         Some(WgpuTextureInfo {
+-            view: texture.view.clone(),
++            view: texture.texture.0.as_ref()?.view.clone(),
+             generation: texture.generation,
+         })
+     }
+@@ -245,9 +353,14 @@ impl WgpuAtlas {
+     /// Clears all cached textures and tiles, forcing them to be recreated.
+     /// Use this for incremental recovery when the device is still valid.
+     pub fn clear(&self) {
++        let mut old_storage = WgpuAtlasStorage::default();
+         self.state.lock().clear(|textures| {
+             textures.dropped_textures |= textures.storage.has_live_textures();
+-            textures.storage = WgpuAtlasStorage::default();
++            if textures.defer_gpu_work {
++                std::mem::swap(&mut old_storage, &mut textures.storage);
++            } else {
++                textures.storage = WgpuAtlasStorage::default();
++            }
+             textures.pending_uploads.clear();
+         });
+     }
+@@ -255,10 +368,18 @@ impl WgpuAtlas {
+     /// Handles device lost by clearing all textures and cached tiles.
+     /// The atlas will lazily recreate textures as needed on subsequent frames.
+     pub fn handle_device_lost(&self, context: &WgpuContext) {
++        let mut old_resources = None;
++        let max_texture_size = crate::fast::atlas::max_texture_size(&context.device);
+         self.state.lock().clear(|textures| {
+-            textures.device = context.device.clone();
+-            textures.queue = context.queue.clone();
+-            textures.max_texture_size = crate::fast::atlas::max_texture_size(&context.device);
++            if textures.defer_gpu_work {
++                old_resources = Some((
++                    textures.gpu.take(),
++                    std::mem::take(&mut textures.storage),
++                    std::mem::take(&mut textures.retired),
++                ));
++            }
++            textures.gpu = Some((context.device.clone(), context.queue.clone()));
++            textures.max_texture_size = max_texture_size;
+             textures.color_texture_format = context.color_texture_format();
+             textures.storage = WgpuAtlasStorage::default();
+             textures.pending_uploads.clear();
+@@ -287,13 +408,11 @@ impl PlatformAtlas for WgpuAtlas {
+             let mut lock = self.state.lock();
+             let dropped_before = lock.backend.dropped_texture_count;
+             lock.remove(key);
+-            (lock.backend.dropped_texture_count != dropped_before).then(|| {
+-                (
+-                    Arc::clone(&lock.backend.device),
+-                    Arc::clone(&lock.backend.queue),
+-                    Arc::clone(&lock.backend.reclaim_poll),
+-                )
+-            })
++            if lock.backend.dropped_texture_count != dropped_before {
++                lock.backend.reclaim_handles()
++            } else {
++                None
++            }
+         };
+         #[cfg(target_family = "wasm")]
+         self.state.lock().remove(key);
+@@ -313,13 +432,11 @@ impl PlatformAtlas for WgpuAtlas {
+             let mut lock = self.state.lock();
+             let dropped_before = lock.backend.dropped_texture_count;
+             lock.remove_where(predicate);
+-            (lock.backend.dropped_texture_count != dropped_before).then(|| {
+-                (
+-                    Arc::clone(&lock.backend.device),
+-                    Arc::clone(&lock.backend.queue),
+-                    Arc::clone(&lock.backend.reclaim_poll),
+-                )
+-            })
++            if lock.backend.dropped_texture_count != dropped_before {
++                lock.backend.reclaim_handles()
++            } else {
++                None
++            }
+         };
+         #[cfg(target_family = "wasm")]
+         self.state.lock().remove_where(predicate);
+@@ -368,6 +485,11 @@ impl AtlasBackend for WgpuAtlasTextures {
+             texture.allocator.deallocate(tile.tile_id.into());
+             texture.decrement_ref_count();
+             if texture.is_unreferenced() {
++                if self.defer_gpu_work
++                    && let Some(resident) = texture.texture.0.take()
++                {
++                    self.retired.push(resident);
++                }
+                 self.dropped_textures = true;
+                 self.dropped_texture_count = self.dropped_texture_count.wrapping_add(1);
+                 self.storage[id.kind]
+@@ -387,6 +509,28 @@ impl AtlasBackend for WgpuAtlasTextures {
+ }
+ 
+ impl WgpuAtlasTextures {
++    #[cfg(not(target_family = "wasm"))]
++    fn reclaim_handles(
++        &self,
++    ) -> Option<(
++        Arc<wgpu::Device>,
++        Arc<wgpu::Queue>,
++        Arc<Mutex<ReclaimPollState>>,
++    )> {
++        if self.defer_gpu_work {
++            return None;
++        }
++        let (device, queue) = self.gpu.clone()?;
++        Some((device, queue, Arc::clone(&self.reclaim_poll)))
++    }
++
++    fn format(&self, kind: AtlasTextureKind) -> wgpu::TextureFormat {
++        match kind {
++            AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,
++            AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,
++        }
++    }
++
+     fn allocate(
+         &mut self,
+         size: Size<DevicePixels>,
+@@ -440,35 +584,16 @@ impl WgpuAtlasTextures {
+         } else {
+             DEFAULT_ATLAS_SIZE.min(&max_atlas_size)
+         };
+-        let format = match kind {
+-            AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,
+-            AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,
+-        };
+-        let bytes_per_pixel = match format {
+-            wgpu::TextureFormat::R8Unorm => 1usize,
+-            _ => 4usize,
+-        };
++        let format = self.format(kind);
+         let byte_size = (size.width.0 as usize)
+             .saturating_mul(size.height.0 as usize)
+-            .saturating_mul(bytes_per_pixel);
++            .saturating_mul(bytes_per_pixel(format) as usize);
+ 
+-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+-            label: Some("atlas"),
+-            size: wgpu::Extent3d {
+-                width: size.width.0 as u32,
+-                height: size.height.0 as u32,
+-                depth_or_array_layers: 1,
+-            },
+-            mip_level_count: 1,
+-            sample_count: 1,
+-            dimension: wgpu::TextureDimension::D2,
+-            format,
+-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+-            view_formats: &[],
+-            texture_binding_view_dimension: None,
+-        });
+-
+-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
++        let resident = self
++            .gpu
++            .as_ref()
++            .filter(|_| !self.defer_gpu_work)
++            .map(|(device, _)| ResidentTexture::new(device, size, format));
+ 
+         let texture_list = &mut self.storage[kind];
+         let index = texture_list.free_list.pop();
+@@ -486,8 +611,8 @@ impl WgpuAtlasTextures {
+             byte_size,
+             allocator: AtlasAllocator::new(device_size_to_etagere(size)),
+             format,
+-            texture,
+-            view,
++            size,
++            texture: TextureResidency(resident),
+             live_atlas_keys: 0,
+         };
+ 
+@@ -515,50 +640,81 @@ impl WgpuAtlasTextures {
+         bounds: Bounds<DevicePixels>,
+         bytes: &[u8],
+     ) {
+-        let data = self
+-            .storage
+-            .get(id)
+-            .map(|texture| swizzle_upload_data(bytes, texture.format).into_owned())
+-            .unwrap_or_else(|| bytes.to_vec());
++        let data = if self.defer_gpu_work {
++            bytes.to_vec()
++        } else {
++            swizzle_upload_data(bytes, self.format(id.kind)).into_owned()
++        };
+ 
+-        self.pending_uploads
+-            .insert((id, tile_id.0), PendingUpload { bounds, data });
++        let generation = self.storage.get(id).map_or(0, |texture| texture.generation);
++        self.pending_uploads.insert(
++            (id, tile_id.0),
++            PendingUpload {
++                generation,
++                bounds,
++                data,
++            },
++        );
+     }
+ 
+     fn flush_uploads(&mut self) {
++        let (_, queue) = self.gpu.as_ref().expect("synchronous atlas has a GPU");
+         for ((id, _), upload) in self.pending_uploads.drain() {
+             let Some(texture) = self.storage.get(id) else {
+                 continue;
+             };
+-            let bytes_per_pixel = texture.bytes_per_pixel();
+-
+-            self.queue.write_texture(
+-                wgpu::TexelCopyTextureInfo {
+-                    texture: &texture.texture,
+-                    mip_level: 0,
+-                    origin: wgpu::Origin3d {
+-                        x: upload.bounds.origin.x.0 as u32,
+-                        y: upload.bounds.origin.y.0 as u32,
+-                        z: 0,
+-                    },
+-                    aspect: wgpu::TextureAspect::All,
+-                },
+-                &upload.data,
+-                wgpu::TexelCopyBufferLayout {
+-                    offset: 0,
+-                    bytes_per_row: Some(upload.bounds.size.width.0 as u32 * bytes_per_pixel as u32),
+-                    rows_per_image: None,
+-                },
+-                wgpu::Extent3d {
+-                    width: upload.bounds.size.width.0 as u32,
+-                    height: upload.bounds.size.height.0 as u32,
+-                    depth_or_array_layers: 1,
+-                },
+-            );
++            if let Some(resident) = &texture.texture.0 {
++                write_texture(
++                    queue,
++                    &resident.texture,
++                    bytes_per_pixel(texture.format),
++                    upload.bounds,
++                    &upload.data,
++                );
++            }
+         }
+     }
+ }
+ 
++fn write_texture(
++    queue: &wgpu::Queue,
++    texture: &wgpu::Texture,
++    bytes_per_pixel: u8,
++    bounds: Bounds<DevicePixels>,
++    bytes: &[u8],
++) {
++    queue.write_texture(
++        wgpu::TexelCopyTextureInfo {
++            texture,
++            mip_level: 0,
++            origin: wgpu::Origin3d {
++                x: bounds.origin.x.0 as u32,
++                y: bounds.origin.y.0 as u32,
++                z: 0,
++            },
++            aspect: wgpu::TextureAspect::All,
++        },
++        bytes,
++        wgpu::TexelCopyBufferLayout {
++            offset: 0,
++            bytes_per_row: Some(bounds.size.width.0 as u32 * bytes_per_pixel as u32),
++            rows_per_image: None,
++        },
++        wgpu::Extent3d {
++            width: bounds.size.width.0 as u32,
++            height: bounds.size.height.0 as u32,
++            depth_or_array_layers: 1,
++        },
++    );
++}
++
++fn bytes_per_pixel(format: wgpu::TextureFormat) -> u8 {
++    match format {
++        wgpu::TextureFormat::R8Unorm => 1,
++        _ => 4,
++    }
++}
++
+ #[derive(Default)]
+ struct WgpuAtlasStorage {
+     monochrome_textures: AtlasTextureList<WgpuAtlasTexture>,
+@@ -595,6 +751,10 @@ impl WgpuAtlasStorage {
+             .and_then(|t| t.as_ref())
+     }
+ 
++    fn get_mut(&mut self, id: AtlasTextureId) -> Option<&mut WgpuAtlasTexture> {
++        self[id.kind].textures.get_mut(id.index as usize)?.as_mut()
++    }
++
+     fn has_live_textures(&self) -> bool {
+         self.monochrome_textures
+             .textures
+@@ -616,12 +776,50 @@ struct WgpuAtlasTexture {
+     is_image: bool,
+     byte_size: usize,
+     allocator: AtlasAllocator,
+-    texture: wgpu::Texture,
+-    view: wgpu::TextureView,
++    size: Size<DevicePixels>,
++    texture: TextureResidency,
+     format: wgpu::TextureFormat,
+     live_atlas_keys: u32,
+ }
+ 
++struct ResidentTexture {
++    texture: wgpu::Texture,
++    view: wgpu::TextureView,
++}
++
++struct TextureResidency(Option<ResidentTexture>);
++
++#[cfg(test)]
++impl std::ops::Deref for TextureResidency {
++    type Target = wgpu::Texture;
++
++    fn deref(&self) -> &Self::Target {
++        &self.0.as_ref().expect("the test atlas is resident").texture
++    }
++}
++
++impl ResidentTexture {
++    fn new(device: &wgpu::Device, size: Size<DevicePixels>, format: wgpu::TextureFormat) -> Self {
++        let texture = device.create_texture(&wgpu::TextureDescriptor {
++            label: Some("atlas"),
++            size: wgpu::Extent3d {
++                width: size.width.0 as u32,
++                height: size.height.0 as u32,
++                depth_or_array_layers: 1,
++            },
++            mip_level_count: 1,
++            sample_count: 1,
++            dimension: wgpu::TextureDimension::D2,
++            format,
++            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
++            view_formats: &[],
++            texture_binding_view_dimension: None,
++        });
++        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
++        Self { texture, view }
++    }
++}
++
+ impl WgpuAtlasTexture {
+     fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
+         if !self.dedicated && self.live_atlas_keys >= MAX_PACKED_TILES_PER_TEXTURE {
+@@ -641,14 +839,6 @@ impl WgpuAtlasTexture {
+         Some(tile)
+     }
+ 
+-    fn bytes_per_pixel(&self) -> u8 {
+-        match self.format {
+-            wgpu::TextureFormat::R8Unorm => 1,
+-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm => 4,
+-            _ => 4,
+-        }
+-    }
+-
+     fn decrement_ref_count(&mut self) {
+         self.live_atlas_keys -= 1;
+     }
+diff --git a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+index f13264a92..4fe6f31bc 100644
+--- a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+@@ -363,6 +363,35 @@ impl WgpuRenderer {
+         config: WgpuSurfaceConfig,
+         compositor_gpu: Option<CompositorGpuHint>,
+     ) -> anyhow::Result<Self>
++    where
++        W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
++    {
++        Self::new_with_atlas(gpu_context, window, config, compositor_gpu, None)
++    }
++
++    /// Creates a renderer on the thread that owns all native surface work.
++    #[cfg(target_os = "linux")]
++    pub fn new_for_surface_worker<W>(
++        gpu_context: GpuContext,
++        window: &W,
++        config: WgpuSurfaceConfig,
++        compositor_gpu: Option<CompositorGpuHint>,
++        atlas: Arc<WgpuAtlas>,
++    ) -> anyhow::Result<Self>
++    where
++        W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
++    {
++        Self::new_with_atlas(gpu_context, window, config, compositor_gpu, Some(atlas))
++    }
++
++    #[cfg(not(target_family = "wasm"))]
++    fn new_with_atlas<W>(
++        gpu_context: GpuContext,
++        window: &W,
++        config: WgpuSurfaceConfig,
++        compositor_gpu: Option<CompositorGpuHint>,
++        worker_atlas: Option<Arc<WgpuAtlas>>,
++    ) -> anyhow::Result<Self>
+     where
+         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
+     {
+@@ -406,7 +435,14 @@ impl WgpuRenderer {
+             }
+         };
+ 
+-        let atlas = Arc::new(WgpuAtlas::from_context(context));
++        let atlas = worker_atlas.map_or_else(
++            || Arc::new(WgpuAtlas::from_context(context)),
++            |atlas| {
++                #[cfg(target_os = "linux")]
++                atlas.attach_worker_gpu(context);
++                atlas
++            },
++        );
+ 
+         Self::new_internal(
+             Some(Rc::clone(&gpu_context)),
+@@ -1155,6 +1191,19 @@ impl WgpuRenderer {
+     }
+ 
+     pub fn draw(&mut self, scene: &Scene) -> bool {
++        self.draw_if_current(scene, || true)
++    }
++
++    /// Draws a surface worker's frame while its window still accepts it.
++    #[cfg(target_os = "linux")]
++    pub fn draw_surface_frame(&mut self, scene: &Scene, current: impl Fn() -> bool) -> bool {
++        self.draw_if_current(scene, current)
++    }
++
++    fn draw_if_current(&mut self, scene: &Scene, current: impl Fn() -> bool) -> bool {
++        if !current() {
++            return false;
++        }
+         #[cfg(target_family = "wasm")]
+         if self.device_lost() {
+             if matches!(self.state, RendererState::Ready { .. }) {
+@@ -1186,7 +1235,7 @@ impl WgpuRenderer {
+             );
+ 
+             // TBD. Does retrying more actually help?
+-            if self.failed_frame_count > 10 {
++            if self.failed_frame_count > 10 && !self.atlas.uses_surface_worker() {
+                 panic!("Too many consecutive GPU errors. Last error: {error}");
+             } else if self.failed_frame_count > 5 {
+                 self.atlas.clear();
+@@ -1204,11 +1253,15 @@ impl WgpuRenderer {
+             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                 // Textures must be destroyed before the surface can be reconfigured.
+                 drop(frame);
+-                surface.configure(&core.resources.device, &self.surface_config);
++                if current() {
++                    surface.configure(&core.resources.device, &self.surface_config);
++                }
+                 return false;
+             }
+             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+-                surface.configure(&core.resources.device, &self.surface_config);
++                if current() {
++                    surface.configure(&core.resources.device, &self.surface_config);
++                }
+                 return false;
+             }
+             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+@@ -1220,6 +1273,9 @@ impl WgpuRenderer {
+             }
+         };
+ 
++        if !current() {
++            return false;
++        }
+         // The acquired texture is the authority on frame dimensions; the surface
+         // configuration is only a request.
+         let size = Size {
+@@ -1237,6 +1293,9 @@ impl WgpuRenderer {
+             return false;
+         }
+ 
++        if !current() {
++            return false;
++        }
+         core.resources.queue.present(frame);
+         #[cfg(not(target_family = "wasm"))]
+         if core.atlas.take_dropped_textures() {

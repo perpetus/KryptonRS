@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 13:21:04 +0530
-Subject: [PATCH 02/71] windows: Implement WindowKind::AnchoredPopup as owned
+Subject: [PATCH 02/99] windows: Implement WindowKind::AnchoredPopup as owned
  WS_POPUP windows
 
 Previously WindowResources::open rejected WindowKind::AnchoredPopup with PopupNotSupportedError, forcing Windows callers to fall back to in-window popovers clipped to the host window's bounds.
@@ -37,10 +37,10 @@ index aec418706..ad8065427 100644
      monitor_info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
      let status = unsafe {
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index 70f6ec5e1..6c4d99a2b 100644
+index 4effe8e85..fa750ee7c 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
-@@ -81,6 +81,16 @@ impl Drop for DrawWindowGuard<'_> {
+@@ -83,6 +83,16 @@ impl Drop for DrawWindowGuard<'_> {
      }
  }
  
@@ -57,7 +57,7 @@ index 70f6ec5e1..6c4d99a2b 100644
  impl WindowsWindowInner {
      pub(crate) fn handle_msg(
          self: &Rc<Self>,
-@@ -96,8 +106,15 @@ impl WindowsWindowInner {
+@@ -98,8 +108,15 @@ impl WindowsWindowInner {
              // whichever window was active before the click. If that handler consumes the
              // press, `DefWindowProc` never sees it, so the window is never activated at all.
              // So, let's eagerly activate the window.
@@ -75,7 +75,7 @@ index 70f6ec5e1..6c4d99a2b 100644
              WM_CREATE => self.handle_create_msg(handle),
              WM_MOVE => self.handle_move_msg(handle, lparam),
              WM_SIZE => self.handle_size_msg(wparam, lparam),
-@@ -813,6 +830,9 @@ impl WindowsWindowInner {
+@@ -816,6 +833,9 @@ impl WindowsWindowInner {
          wparam: WPARAM,
          lparam: LPARAM,
      ) -> Option<isize> {
@@ -85,7 +85,7 @@ index 70f6ec5e1..6c4d99a2b 100644
          if !self.hide_title_bar || self.state.is_fullscreen() {
              return None;
          }
-@@ -835,7 +855,91 @@ impl WindowsWindowInner {
+@@ -838,7 +858,91 @@ impl WindowsWindowInner {
          }
      }
  
@@ -178,7 +178,7 @@ index 70f6ec5e1..6c4d99a2b 100644
          let activated = wparam.loword() > 0;
          crate::fast::popup_host::activated(self, activated);
  
-@@ -855,6 +959,9 @@ impl WindowsWindowInner {
+@@ -858,6 +962,9 @@ impl WindowsWindowInner {
              this.state.cursor_visible.store(true, Ordering::Relaxed);
          }
  
@@ -188,7 +188,7 @@ index 70f6ec5e1..6c4d99a2b 100644
          // When the window is activated (gains focus), reset the modifier tracking state.
          // This fixes the issue where Alt-Tab away and back leaves stale modifier state
          // (especially the Alt key) because Windows doesn't always send key-up events to
-@@ -873,14 +980,9 @@ impl WindowsWindowInner {
+@@ -876,14 +983,9 @@ impl WindowsWindowInner {
              }
          }
  
@@ -206,7 +206,7 @@ index 70f6ec5e1..6c4d99a2b 100644
  
          None
      }
-@@ -1031,6 +1133,9 @@ impl WindowsWindowInner {
+@@ -1034,6 +1136,9 @@ impl WindowsWindowInner {
      }
  
      fn handle_hit_test_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
@@ -217,7 +217,7 @@ index 70f6ec5e1..6c4d99a2b 100644
              return None;
          }
 diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
-index 8d2f7dfce..8fc11371a 100644
+index 9837f873f..dd8924c74 100644
 --- a/crates/gpui_platform_windows/src/platform.rs
 +++ b/crates/gpui_platform_windows/src/platform.rs
 @@ -80,6 +80,7 @@ pub struct WindowsPlatform {
@@ -226,9 +226,9 @@ index 8d2f7dfce..8fc11371a 100644
  pub(crate) struct WindowsPlatformInner {
 +    pub(crate) popup_focus: crate::window::anchored_popup::PopupFocusTracker,
      state: WindowsPlatformState,
-     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+     pub(crate) raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
      // The below members will never change throughout the entire lifecycle of the app.
-@@ -1220,6 +1221,7 @@ impl WindowsPlatformInner {
+@@ -1225,6 +1226,7 @@ impl WindowsPlatformInner {
          let state = WindowsPlatformState::new();
          Ok(Rc::new(Self {
              state,
@@ -236,7 +236,7 @@ index 8d2f7dfce..8fc11371a 100644
              raw_window_handles: context.raw_window_handles.clone(),
              foreground_executor: ForegroundExecutor::new(dispatcher.clone()),
              dispatcher,
-@@ -1231,7 +1233,7 @@ impl WindowsPlatformInner {
+@@ -1236,7 +1238,7 @@ impl WindowsPlatformInner {
          }))
      }
  
@@ -245,7 +245,7 @@ index 8d2f7dfce..8fc11371a 100644
          self.raw_window_handles
              .upgrade()?
              .read()
-@@ -1240,6 +1242,20 @@ impl WindowsPlatformInner {
+@@ -1245,6 +1247,20 @@ impl WindowsPlatformInner {
              .and_then(|window| window_from_hwnd(window.as_raw()))
      }
  
@@ -267,7 +267,7 @@ index 8d2f7dfce..8fc11371a 100644
          if msg.message != WM_KEYDOWN && msg.message != WM_SYSKEYDOWN {
              return false;
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index d113f748e..1a10770de 100644
+index 04152358f..2baa1dc6d 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -1,5 +1,7 @@
@@ -286,7 +286,7 @@ index d113f748e..1a10770de 100644
      pub(crate) hovered: Cell<bool>,
      pub(crate) mouse_tracking: Cell<bool>,
      pub(crate) last_visibility: Cell<Option<WindowVisibility>>,
-@@ -103,7 +106,7 @@ pub(crate) struct WindowsWindowState {
+@@ -104,7 +107,7 @@ pub(crate) struct WindowsWindowState {
  
  pub(crate) struct WindowsWindowInner {
      pub(crate) hwnd: HWND,
@@ -295,7 +295,7 @@ index d113f748e..1a10770de 100644
      pub(crate) destroyed: Cell<bool>,
      pub(crate) dialog_owner: Rc<crate::dialog::DialogOwner>,
      drop_target_helper: crate::fast::drop_target_helper::LazyDropTargetHelper,
-@@ -119,6 +122,7 @@ pub(crate) struct WindowsWindowInner {
+@@ -120,6 +123,7 @@ pub(crate) struct WindowsWindowInner {
      pub(crate) main_receiver: PriorityQueueReceiver<RunnableVariant>,
      pub(crate) platform_window_handle: HWND,
      pub(crate) parent_hwnd: Option<HWND>,
@@ -303,7 +303,7 @@ index d113f748e..1a10770de 100644
      windows_build_number: u32,
  }
  
-@@ -194,6 +198,7 @@ impl WindowsWindowState {
+@@ -195,6 +199,7 @@ impl WindowsWindowState {
              pending_surrogate: Cell::new(pending_surrogate),
              last_reported_modifiers: Cell::new(last_reported_modifiers),
              last_reported_capslock: Cell::new(last_reported_capslock),
@@ -311,7 +311,7 @@ index d113f748e..1a10770de 100644
              hovered: Cell::new(hovered),
              mouse_tracking: Cell::new(false),
              last_visibility: Cell::new(None),
-@@ -327,10 +332,83 @@ impl WindowsWindowInner {
+@@ -329,10 +334,83 @@ impl WindowsWindowInner {
              platform_window_handle: context.platform_window_handle,
              system_settings: WindowsSystemSettings::new(),
              parent_hwnd: context.parent_hwnd,
@@ -395,7 +395,7 @@ index d113f748e..1a10770de 100644
      fn toggle_fullscreen(self: &Rc<Self>) {
          let fast_task = {
              let this = self.clone();
-@@ -399,9 +477,20 @@ impl WindowsWindowInner {
+@@ -401,9 +479,20 @@ impl WindowsWindowInner {
              });
              self.state.callbacks.request_frame.set(Some(request_frame));
          }
@@ -416,7 +416,7 @@ index d113f748e..1a10770de 100644
      }
  
      pub(crate) fn system_settings(&self) -> &WindowsSystemSettings {
-@@ -447,6 +536,7 @@ struct WindowCreateContext {
+@@ -449,6 +538,7 @@ struct WindowCreateContext {
      graphics: GraphicsSession,
      draw_coordinator: Rc<DrawCoordinator>,
      parent_hwnd: Option<HWND>,
@@ -424,7 +424,7 @@ index d113f748e..1a10770de 100644
      border_offset: WindowBorderOffset,
      client_bounds: Bounds<DevicePixels>,
      restore_bounds: Bounds<DevicePixels>,
-@@ -459,11 +549,11 @@ impl WindowsWindow {
+@@ -461,11 +551,11 @@ impl WindowsWindow {
          params: WindowParams,
          creation_info: WindowCreationInfo,
      ) -> Result<Self> {
@@ -441,7 +441,7 @@ index d113f748e..1a10770de 100644
  
          let WindowCreationInfo {
              icon,
-@@ -494,11 +584,12 @@ impl WindowsWindow {
+@@ -496,11 +586,12 @@ impl WindowsWindow {
          } else {
              None
          };
@@ -459,7 +459,7 @@ index d113f748e..1a10770de 100644
          let window_name = HSTRING::from(
              params
                  .titlebar
-@@ -508,7 +599,13 @@ impl WindowsWindow {
+@@ -510,7 +601,13 @@ impl WindowsWindow {
                  .unwrap_or(""),
          );
  
@@ -474,7 +474,7 @@ index d113f748e..1a10770de 100644
              (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
          } else {
              let mut dwstyle = WS_SYSMENU;
-@@ -529,61 +626,148 @@ impl WindowsWindow {
+@@ -531,61 +628,148 @@ impl WindowsWindow {
  
              (dwexstyle, dwstyle)
          };
@@ -665,7 +665,7 @@ index d113f748e..1a10770de 100644
              min_size: params.window_min_size,
              executor,
              current_cursor,
-@@ -598,10 +782,11 @@ impl WindowsWindow {
+@@ -600,10 +784,11 @@ impl WindowsWindow {
              graphics,
              draw_coordinator,
              parent_hwnd,
@@ -679,7 +679,7 @@ index d113f748e..1a10770de 100644
          };
          let creation_result = unsafe {
              CreateWindowExW(
-@@ -613,7 +798,7 @@ impl WindowsWindow {
+@@ -615,7 +800,7 @@ impl WindowsWindow {
                  created.y,
                  created.cx,
                  created.cy,
@@ -688,7 +688,7 @@ index d113f748e..1a10770de 100644
                  None,
                  Some(hinstance.into()),
                  Some(&context as *const _ as *const _),
-@@ -627,14 +812,20 @@ impl WindowsWindow {
+@@ -629,14 +814,20 @@ impl WindowsWindow {
          let this = this.unwrap();
  
          register_drag_drop(&this)?;
@@ -712,7 +712,7 @@ index d113f748e..1a10770de 100644
              SW_SHOWNA
          } else {
              SW_SHOW
-@@ -675,6 +866,7 @@ impl Drop for WindowsWindow {
+@@ -677,6 +868,7 @@ impl Drop for WindowsWindow {
          if self.inner.destroyed.get() {
              return;
          }
@@ -720,7 +720,7 @@ index d113f748e..1a10770de 100644
          self.inner.unregister();
          // Hiding the HWND can report deactivation and visibility changes after
          // the GPUI window is gone.
-@@ -932,6 +1124,12 @@ impl PlatformWindow for WindowsWindow {
+@@ -935,6 +1127,12 @@ impl PlatformWindow for WindowsWindow {
  
      fn is_active(&self) -> bool {
          self.inner.hwnd == unsafe { GetActiveWindow() }

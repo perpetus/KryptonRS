@@ -1,0 +1,421 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 13:52:51 +0530
+Subject: [PATCH 97/99] gpui: Keep a resized window's buffers
+
+Dragging the edge of a window or a panel resizes the swap chain and creates the depth buffer again
+at every step, which takes longer than drawing the frame. The system compositor shows a swap chain
+from the top left corner and clips it to the window, so the buffers can be larger than the window.
+A side that changes now gets room for its next steps, which then only move the viewport. The room
+stays transparent.
+---
+ .../src/directx_renderer.rs                   |  19 ++-
+ .../src/fast/composition.rs                   |  29 ++--
+ crates/gpui_renderer_d3d11/src/fast/mod.rs    |   1 +
+ .../gpui_renderer_d3d11/src/fast/partial.rs   |   4 +
+ .../src/fast/popup_exit.rs                    |  11 +-
+ .../src/fast/spare_room.rs                    | 139 ++++++++++++++++++
+ .../src/fast/system_composition.rs            |   4 +
+ 7 files changed, 193 insertions(+), 14 deletions(-)
+ create mode 100644 crates/gpui_renderer_d3d11/src/fast/spare_room.rs
+
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index e3fe629b5..14562d7e3 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -111,6 +111,8 @@ pub struct D3D11Renderer {
+ 
+     pub(crate) width: u32,
+     pub(crate) height: u32,
++    /// The size of the buffers, which can be larger than a frame.
++    pub(crate) fast_buffers: [u32; 2],
+ 
+     /// Whether we want to skip drwaing due to device lost events.
+     ///
+@@ -316,6 +318,7 @@ impl D3D11Renderer {
+             invalidate_devices,
+             width,
+             height,
++            fast_buffers: [width, height],
+             skip_draws: false,
+             fast_frame,
+             fast_composition: crate::fast::composition::DirectXComposition::default(),
+@@ -388,13 +391,14 @@ impl D3D11Renderer {
+             }],
+         )?;
+         unsafe {
+-            device_context.ClearRenderTargetView(
++            crate::fast::spare_room::clear(
++                self,
+                 resources
+                     .render_target_view
+                     .as_ref()
+                     .context("missing render target view")?,
+                 clear_color,
+-            );
++            )?;
+             device_context.ClearDepthStencilView(
+                 resources
+                     .depth_stencil_view
+@@ -498,6 +502,7 @@ impl D3D11Renderer {
+         self.fast_partial = crate::fast::partial::Partial::for_adapter(&devices.adapter);
+         let resources = DirectXResources::new(&devices, self.width, self.height, target)
+             .context("Creating DirectX resources")?;
++        self.fast_buffers = [self.width, self.height];
+         let globals = DirectXGlobalElements::new(&devices.device)
+             .context("Creating DirectXGlobalElements")?;
+         let pipelines = DirectXRenderPipelines::new(&devices.device)
+@@ -853,9 +858,17 @@ impl D3D11Renderer {
+         if self.width == width && self.height == height {
+             return Ok(());
+         }
++        let buffers = crate::fast::spare_room::buffers_for(self, [width, height]);
+         self.width = width;
+         self.height = height;
+         crate::fast::layers::release_tiles(self);
++        if buffers == self.fast_buffers {
++            crate::fast::spare_room::fit_viewport(self)?;
++            return crate::fast::composition::resize(self);
++        }
++        // Buffers that a failed resize leaves behind fit no size.
++        self.fast_buffers = [0; 2];
++        let [width, height] = buffers;
+ 
+         // Clear the render target before resizing
+         let devices = self.devices.as_ref().context("devices missing")?;
+@@ -890,6 +903,8 @@ impl D3D11Renderer {
+                 resources.depth_stencil_view.as_ref(),
+             );
+         }
++        self.fast_buffers = buffers;
++        crate::fast::spare_room::fit_viewport(self)?;
+         crate::fast::composition::resize(self)?;
+ 
+         Ok(())
+diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+index 63ba66bf8..461260a17 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+@@ -92,6 +92,7 @@ struct OverlayResources {
+     shown: Option<u64>,
+     /// What it presents next.
+     drawn: Option<u64>,
++    size: [u32; 2],
+     swap_chain: IDXGISwapChain1,
+     render_target: Option<ID3D11Texture2D>,
+     render_target_view: Option<ID3D11RenderTargetView>,
+@@ -263,8 +264,7 @@ pub(crate) fn recreate(renderer: &mut DirectXRenderer) -> Result<()> {
+         devices,
+         direct_composition,
+         fast_composition: state,
+-        width,
+-        height,
++        fast_buffers,
+         ..
+     } = renderer;
+     let overlay_ids = state
+@@ -291,7 +291,7 @@ pub(crate) fn recreate(renderer: &mut DirectXRenderer) -> Result<()> {
+     let mut tree = VisualTree::new(composition)?;
+     let mut overlays = FxHashMap::default();
+     for surface in overlay_ids {
+-        let resources = OverlayResources::new(devices, *width, *height)?;
++        let resources = OverlayResources::new(devices, *fast_buffers)?;
+         tree.set_gpui_swap_chain(composition, surface, &resources.swap_chain)?;
+         overlays.insert(surface, resources);
+     }
+@@ -332,7 +332,7 @@ pub(crate) fn resize(renderer: &mut DirectXRenderer) -> Result<()> {
+     renderer.fast_composition.shown_base = None;
+     let devices = renderer.devices.as_ref().context("devices missing")?;
+     for resources in renderer.fast_composition.overlays.values_mut() {
+-        resources.resize(devices, renderer.width, renderer.height)?;
++        resources.resize(devices, renderer.fast_buffers)?;
+     }
+     if let Some(composition) = renderer.system_composition.as_ref() {
+         composition.resize(renderer.width, renderer.height)?;
+@@ -511,8 +511,7 @@ fn set_order(
+         devices,
+         direct_composition,
+         fast_composition: state,
+-        width,
+-        height,
++        fast_buffers,
+         ..
+     } = renderer;
+     let devices = devices.as_ref().context("devices missing")?;
+@@ -538,7 +537,7 @@ fn set_order(
+         if surface.id == base || overlays.contains_key(&surface.id) {
+             continue;
+         }
+-        let resources = OverlayResources::new(devices, *width, *height)?;
++        let resources = OverlayResources::new(devices, *fast_buffers)?;
+         tree.set_gpui_swap_chain(composition, surface.id, &resources.swap_chain)?;
+         overlays.insert(surface.id, resources);
+     }
+@@ -590,7 +589,7 @@ fn set_system_order(
+         if surface.id == base || state.overlays.contains_key(&surface.id) {
+             continue;
+         }
+-        let resources = OverlayResources::new(devices, renderer.width, renderer.height)?;
++        let resources = OverlayResources::new(devices, renderer.fast_buffers)?;
+         composition.set_overlay_swap_chain(surface.id, &resources.swap_chain)?;
+         state.overlays.insert(surface.id, resources);
+     }
+@@ -874,7 +873,9 @@ impl PlatformSurfaceAttachment for Portal {
+ }
+ 
+ impl OverlayResources {
+-    fn new(devices: &DirectXRendererDevices, width: u32, height: u32) -> Result<Self> {
++    /// The surfaces share the window's depth buffer, so their buffers are all of one size.
++    fn new(devices: &DirectXRendererDevices, size: [u32; 2]) -> Result<Self> {
++        let [width, height] = size;
+         let swap_chain = create_swap_chain_for_composition(
+             &devices.dxgi_factory,
+             &devices.device,
+@@ -887,15 +888,22 @@ impl OverlayResources {
+             blank: false,
+             shown: None,
+             drawn: None,
++            size,
+             swap_chain,
+             render_target: Some(render_target),
+             render_target_view,
+         })
+     }
+ 
+-    fn resize(&mut self, devices: &DirectXRendererDevices, width: u32, height: u32) -> Result<()> {
++    fn resize(&mut self, devices: &DirectXRendererDevices, size: [u32; 2]) -> Result<()> {
+         self.blank = false;
+         self.shown = None;
++        if self.size == size {
++            return Ok(());
++        }
++        // A failed resize is tried again.
++        self.size = [0; 2];
++        let [width, height] = size;
+         self.render_target.take();
+         self.render_target_view.take();
+         unsafe {
+@@ -915,6 +923,7 @@ impl OverlayResources {
+         )?;
+         self.render_target = Some(render_target);
+         self.render_target_view = render_target_view;
++        self.size = size;
+         Ok(())
+     }
+ }
+diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+index 6c5d8c274..c5d1ae43a 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
+@@ -27,6 +27,7 @@ pub mod popup_exit;
+ pub mod popup_surface;
+ pub(crate) mod rounded_clip;
+ pub(crate) mod shared_atlas;
++pub(crate) mod spare_room;
+ pub(crate) mod system_composition;
+ pub(crate) mod text_shine;
+ 
+diff --git a/crates/gpui_renderer_d3d11/src/fast/partial.rs b/crates/gpui_renderer_d3d11/src/fast/partial.rs
+index 6e4821d33..8a0ab32a0 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/partial.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/partial.rs
+@@ -985,6 +985,10 @@ impl Partial {
+         }
+     }
+ 
++    pub(crate) fn is_on(&self) -> bool {
++        self.on
++    }
++
+     /// Forgets the last frame (the device is new, or the frame was drawn
+     /// another way).
+     pub(crate) fn reset(&mut self) {
+diff --git a/crates/gpui_renderer_d3d11/src/fast/popup_exit.rs b/crates/gpui_renderer_d3d11/src/fast/popup_exit.rs
+index 0c7457a91..63f806adb 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/popup_exit.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/popup_exit.rs
+@@ -4,7 +4,9 @@
+ use anyhow::{Context as _, Result};
+ use gpui::{CompositorMotion, PopupExitBackdrop};
+ use windows::{
+-    UI::Composition::{Compositor, ContainerVisual, Desktop::DesktopWindowTarget},
++    UI::Composition::{
++        CompositionStretch, Compositor, ContainerVisual, Desktop::DesktopWindowTarget,
++    },
+     Win32::{
+         Foundation::HWND,
+         Graphics::DirectComposition::{
+@@ -111,7 +113,12 @@ impl MaterialExit {
+                 let surface = unsafe { interop.CreateCompositionSurfaceForSwapChain(swap_chain) }?;
+                 sprite.SetSize(bounds)?;
+                 sprite.SetOffset(origin)?;
+-                sprite.SetBrush(&compositor.CreateSurfaceBrushWithSurface(&surface)?)?;
++                let brush = compositor.CreateSurfaceBrushWithSurface(&surface)?;
++                // The buffers can be larger than the window (`fast::spare_room`).
++                brush.SetStretch(CompositionStretch::None)?;
++                brush.SetVerticalAlignmentRatio(0.0)?;
++                brush.SetHorizontalAlignmentRatio(0.0)?;
++                sprite.SetBrush(&brush)?;
+                 foreground.Children()?.InsertAtTop(&sprite)?;
+                 Ok(())
+             };
+diff --git a/crates/gpui_renderer_d3d11/src/fast/spare_room.rs b/crates/gpui_renderer_d3d11/src/fast/spare_room.rs
+new file mode 100644
+index 000000000..ec38c28da
+--- /dev/null
++++ b/crates/gpui_renderer_d3d11/src/fast/spare_room.rs
+@@ -0,0 +1,139 @@
++//! Buffers that outlast the steps of a resize.
++//!
++//! Dragging the edge of a window or of a panel gives it a new size many times a second. Upstream
++//! resizes the swap chain and creates the depth buffer again every time, and the driver's
++//! allocations for that take longer than drawing the frame.
++//!
++//! The system compositor shows a window's swap chain from the top left corner at its own scale and
++//! clips it to the window, so the buffers can be larger than the window. A side that changes gets
++//! room for the next steps, which then only move the viewport. The room stays transparent, because
++//! a window that has grown shows it until its next frame, as it showed nothing there before.
++//!
++//! `IDXGISwapChain2::SetSourceSize` doesn't help here: a composition swap chain stretches the
++//! source over the whole surface.
++
++use anyhow::{Context as _, Result};
++use windows::{
++    Win32::{
++        Foundation::RECT,
++        Graphics::Direct3D11::{ID3D11RenderTargetView, ID3D11View},
++    },
++    core::Interface,
++};
++
++use crate::D3D11Renderer;
++
++/// A side that outgrows its buffers gets the next multiple of this many pixels.
++const STEP: u32 = 128;
++/// A side with this many unused pixels gets smaller buffers. More than a step, so that a drag
++/// going back and forth over a multiple of it keeps them.
++const TOO_MUCH: u32 = 2 * STEP;
++/// The longest side a Direct3D 11 texture can have.
++const LONGEST: u32 = 16_384;
++
++/// What the buffers have to be to show a window of `size` instead of the size the renderer holds.
++pub(crate) fn buffers_for(renderer: &D3D11Renderer, size: [u32; 2]) -> [u32; 2] {
++    let roomy = |composition: &crate::fast::system_composition::SystemComposition| {
++        // Frames pinned to the right edge end where their buffers end.
++        [!composition.holds_right_edge(), true]
++    };
++    let can_clear_a_part = renderer
++        .devices
++        .as_ref()
++        .is_some_and(|devices| devices.device_context1.is_some());
++    // A partial redraw copies whole buffers of the window's own size.
++    let roomy = renderer
++        .system_composition
++        .as_ref()
++        .filter(|_| can_clear_a_part && !renderer.fast_partial.is_on())
++        .map_or([false; 2], roomy);
++    let held = [renderer.width, renderer.height];
++    std::array::from_fn(|i| side(size[i], held[i], renderer.fast_buffers[i], roomy[i]))
++}
++
++fn side(size: u32, held: u32, buffer: u32, roomy: bool) -> u32 {
++    if !roomy {
++        size
++    } else if size <= buffer && (size == held || buffer - size < TOO_MUCH) {
++        buffer
++    } else {
++        size.next_multiple_of(STEP).min(LONGEST).max(size)
++    }
++}
++
++/// Makes the frames as large as the window in buffers that may be larger.
++pub(crate) fn fit_viewport(renderer: &mut D3D11Renderer) -> Result<()> {
++    let resources = renderer.resources.as_mut().context("resources missing")?;
++    resources.viewport.Width = renderer.width as f32;
++    resources.viewport.Height = renderer.height as f32;
++    Ok(())
++}
++
++/// Clears `target` to `color`, except for the room past the frame, which becomes transparent.
++pub(crate) fn clear(
++    renderer: &D3D11Renderer,
++    target: &ID3D11RenderTargetView,
++    color: &[f32; 4],
++) -> Result<()> {
++    let devices = renderer.devices.as_ref().context("devices missing")?;
++    let nothing = [0.0; 4];
++    if renderer.fast_buffers == [renderer.width, renderer.height] || *color == nothing {
++        unsafe { devices.device_context.ClearRenderTargetView(target, color) };
++        return Ok(());
++    }
++    let context = devices
++        .device_context1
++        .as_ref()
++        .context("roomy buffers need a Direct3D 11.1 context")?;
++    let viewport = &renderer
++        .resources
++        .as_ref()
++        .context("resources missing")?
++        .viewport;
++    let frame = RECT {
++        left: 0,
++        top: 0,
++        right: viewport.Width as i32,
++        bottom: viewport.Height as i32,
++    };
++    unsafe {
++        context.ClearRenderTargetView(target, &nothing);
++        context.ClearView(&target.cast::<ID3D11View>()?, color, Some(&[frame]));
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::{STEP, TOO_MUCH, side};
++
++    #[test]
++    fn a_side_without_room_is_exact() {
++        assert_eq!(side(300, 299, 384, false), 300);
++    }
++
++    #[test]
++    fn the_steps_of_a_drag_keep_the_buffers() {
++        let first = side(301, 300, 300, true);
++        assert_eq!(first, 3 * STEP);
++        for size in 302..=first {
++            assert_eq!(side(size, size - 1, first, true), first);
++        }
++        assert_eq!(side(first + 1, first, first, true), 4 * STEP);
++    }
++
++    #[test]
++    fn going_back_over_a_step_keeps_the_buffers() {
++        assert_eq!(side(3 * STEP, 3 * STEP + 1, 4 * STEP, true), 4 * STEP);
++    }
++
++    #[test]
++    fn a_much_smaller_side_gives_its_buffers_back() {
++        assert_eq!(side(STEP, 1000, STEP + TOO_MUCH, true), STEP);
++    }
++
++    #[test]
++    fn a_side_that_stays_gets_no_room() {
++        assert_eq!(side(48, 48, 48, true), 48);
++    }
++}
+diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+index c685c26a6..8930cb303 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
+@@ -110,6 +110,10 @@ impl SystemComposition {
+         Ok(())
+     }
+ 
++    pub(super) fn holds_right_edge(&self) -> bool {
++        self.holds_right_edge
++    }
++
+     /// Pins the frames on screen to the edge that a resize leaves in place.
+     /// Until the first frame at the new size, the window shows an older one.
+     pub(super) fn hold_right_edge(&mut self, hold: bool) -> Result<()> {

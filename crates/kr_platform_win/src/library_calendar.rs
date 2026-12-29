@@ -30,7 +30,8 @@ mod ucrt {
         pub(super) tm_isdst: c_int,
     }
 
-    #[link(name = "ucrt")]
+    // With the static C runtime, its own library already has these.
+    #[cfg_attr(not(target_feature = "crt-static"), link(name = "ucrt"))]
     unsafe extern "C" {
         pub(super) fn _localtime64_s(tm: *mut Tm, time: *const i64) -> c_int;
         pub(super) fn _mktime64(tm: *mut Tm) -> i64;
@@ -97,5 +98,10 @@ impl LibraryCalendar for WindowsLibraryCalendar {
     #[cfg(windows)]
     fn moment_text(&self, unix_seconds: i64) -> Option<String> {
         crate::date_text::moment(unix_seconds)
+    }
+
+    #[cfg(windows)]
+    fn prepare(&self) {
+        crate::date_text::prepare();
     }
 }

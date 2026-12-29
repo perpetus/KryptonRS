@@ -56,11 +56,15 @@ def texts(package):
 def render():
     wanted = compiled()
     packages = [package for package in
-                json.loads(cargo('metadata', '--format-version', '1', '--locked',
+                json.loads(cargo('metadata', '--format-version', '1', '--locked', '--all-features',
                                  '--filter-platform', TARGET))['packages']
                 if (package['name'], package['version']) in wanted
                 and not Path(package['manifest_path']).is_relative_to(ROOT / 'crates')]
     packages.sort(key=lambda package: (package['name'], package['version']))
+    listed = {(package['name'], package['version']) for package in packages}
+    if lost := sorted(name for name, version in wanted
+                      if (name, version) not in listed and not (ROOT / 'crates' / name).is_dir()):
+        raise SystemExit(f'Not found: {lost}')
     if unlicensed := [package['name'] for package in packages
                       if not (package['license'] or package['license_file'])]:
         raise SystemExit(f'No licence declared: {unlicensed}')

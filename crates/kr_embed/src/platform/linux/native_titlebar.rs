@@ -46,7 +46,11 @@ impl NativeTitleBar {
     ) -> Option<NativeTitleBarMetrics> {
         None
     }
-    pub(crate) fn refresh_from_frame(&self) -> Option<NativeTitleBarMetrics> {
+    pub(crate) const fn missed_areas(&self) -> bool {
+        false
+    }
+
+    pub(crate) fn refresh_from_frame(&self, _dragged: bool) -> Option<NativeTitleBarMetrics> {
         None
     }
     pub(crate) fn on_window_changed(

@@ -37,8 +37,8 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, Global, Pixels, Point as GpuiPoint, RenderImage,
-    Subscription, WindowId, px,
+    App, AppContext as _, Bounds, Context, Entity, EventEmitter, Global, Pixels,
+    Point as GpuiPoint, RenderImage, Subscription, WindowId, px,
 };
 use kr_core::{
     core::{
@@ -149,6 +149,13 @@ pub fn drag_threshold_px(cx: &App) -> (f32, f32) {
 /// slices mapped from [`kr_core::state::store::Dirty`] bits.
 #[derive(Default)]
 pub struct DirtySignal;
+
+/// What this tab shows changed, while the list of tabs stayed as it is. Views of the sidebar
+/// that don't draw the tab stay as they are too.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TabDetails(pub(crate) TabId);
+
+impl EventEmitter<TabDetails> for DirtySignal {}
 
 /// Shared per-shell session driving all [`crate::ChromeRoot`] surfaces.
 ///
@@ -389,7 +396,13 @@ impl ShellSession {
         .detach();
         let media_deck =
             cx.new(|cx| crate::media::MediaDeck::new(weak_session.clone(), &library_signal, cx));
-        cx.observe(&media_deck, |session, _, cx| {
+        let mut media_cards = 0;
+        cx.observe(&media_deck, move |session, deck, cx| {
+            // The bars around the cards only change with how many there are.
+            let cards = deck.read(cx).cards();
+            if std::mem::replace(&mut media_cards, cards) == cards {
+                return;
+            }
             session.sidebar_signal.update(cx, |_, cx| cx.notify());
             session.toolbar_signal.update(cx, |_, cx| cx.notify());
         })
@@ -811,6 +824,12 @@ impl ShellSession {
         let _ = self.recompute_layout(cx);
     }
 
+    /// Whether the pointer is dragging the sidebar's edge.
+    #[must_use]
+    pub fn resizing_sidebar(&self) -> bool {
+        self.splitter_dragging.get()
+    }
+
     /// Narrow notification channel notified exclusively on explicit menu effects.
     #[must_use]
     pub fn menu_signal(&self) -> Entity<DirtySignal> {
@@ -960,6 +979,15 @@ impl ShellSession {
             card.update(cx, |card, cx| card.note_exit(tab, cx));
             inbox.update(cx, |inbox, cx| inbox.leave_tab(Some(tab), cx));
         });
+    }
+
+    /// Whether a hover card, an inbox or a tab strip that waits for the pointer
+    /// to leave needs to hear of every move.
+    #[must_use]
+    pub fn pointer_followed(&self, cx: &App) -> bool {
+        self.inbox_host.read(cx).has_pointer_target()
+            || self.tab_preview_host.read(cx).has_pointer_target()
+            || self.is_horizontal_closing_active(cx)
     }
 
     /// Revalidates pointer-triggered tab previews on native pointer dispatch,
@@ -2994,6 +3022,12 @@ impl ShellSession {
                 }
             });
         }
+        if changes.has(Dirty::Images) {
+            let images = self.store.take_image_changes();
+            let shown = self.image_cache.borrow_mut().follow(&images);
+            changes.set(Dirty::Images, shown);
+        }
+        let detailed_tabs = self.store.take_detailed_tabs();
         if changes.is_empty() {
             return;
         }
@@ -3004,10 +3038,6 @@ impl ShellSession {
 
         if has_any_dirty(changes, &[Dirty::Spaces, Dirty::Containers]) {
             self.reconcile_container_default(cx);
-        }
-
-        if changes.has(Dirty::Images) {
-            self.image_cache.borrow_mut().reconcile(self.store.images());
         }
 
         // Appearance edits mark Theme; an interface-font edit marks only Settings.
@@ -3110,6 +3140,12 @@ impl ShellSession {
             || (single_sidebar && has_any_dirty(changes, &[Dirty::Nav, Dirty::Actions]))
         {
             self.sidebar_signal.update(cx, |_, cx| cx.notify());
+        } else if !detailed_tabs.is_empty() {
+            self.sidebar_signal.update(cx, |_, cx| {
+                for tab in detailed_tabs {
+                    cx.emit(TabDetails(tab));
+                }
+            });
         }
 
         if has_any_dirty(
@@ -3128,7 +3164,7 @@ impl ShellSession {
                 Dirty::Spaces,
             ],
         ) || (!layout_changed && toolbar_active && changes.has(Dirty::Layout))
-            || (horizontal && changes.has(Dirty::Tabs))
+            || (horizontal && has_any_dirty(changes, &[Dirty::Tabs, Dirty::TabDetails]))
         {
             self.toolbar_signal.update(cx, |_, cx| cx.notify());
             if horizontal {
@@ -3166,6 +3202,7 @@ impl ShellSession {
             &[
                 Dirty::MultiPage,
                 Dirty::Tabs,
+                Dirty::TabDetails,
                 Dirty::ActiveTab,
                 Dirty::Spaces,
                 Dirty::Images,
@@ -3183,6 +3220,7 @@ impl ShellSession {
             &[
                 Dirty::TabSwitcher,
                 Dirty::Tabs,
+                Dirty::TabDetails,
                 Dirty::ActiveTab,
                 Dirty::Images,
                 Dirty::Theme,

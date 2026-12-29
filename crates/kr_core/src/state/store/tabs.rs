@@ -10,7 +10,7 @@ use crate::{
     state::{
         store::{AddressEffects, Changes, Dirty, Store, change},
         tab_previews::SwitcherPreview,
-        tabs::TabRemovalContext,
+        tabs::{TabRemovalContext, TabUpdate},
     },
 };
 
@@ -37,11 +37,18 @@ impl Store {
                 old.flags.has(TabFlag::Sleeping) != tab.flags.has(TabFlag::Sleeping),
             )
         });
-        self.tabs.update(tab, &self.folders)?;
+        let shown = match self.tabs.update(tab, &self.folders)? {
+            TabUpdate::Same => return Ok(Changes::EMPTY),
+            TabUpdate::Details => {
+                self.detailed_tabs.push(id);
+                Dirty::TabDetails
+            }
+            TabUpdate::Place => Dirty::Tabs,
+        };
         if space_changed {
             self.containers.invalidate_tab(id);
         }
-        Ok(Changes::from(Dirty::Tabs)
+        Ok(Changes::from(shown)
             | change(Dirty::Containers, space_changed)
             | if space_changed || sleeping_changed {
                 self.dismiss_switcher()

@@ -5,7 +5,7 @@ mod swap;
 
 use gpui::{App, IntoElement, Pixels, Radians, RenderOnce, Rgba, SharedString, Window, px};
 
-use crate::assets::{IconPack, icon_pack_accent_path, icon_pack_asset_path};
+use crate::assets::{IconPack, icon_pack_accent_path, icon_pack_asset_path, standalone_asset_path};
 use crate::color::{icon_accent, layer_over};
 use crate::tokens::chrome::ICON_PACKS;
 use crate::{ActiveTheme as _, Palette};
@@ -285,7 +285,7 @@ impl RenderOnce for IconView {
 
         let (base_path, accent_path): (Option<SharedString>, Option<SharedString>) = match self.icon
         {
-            Icon::Standalone(stem) => (Some(SharedString::from(format!("icons/{stem}.svg"))), None),
+            Icon::Standalone(stem) => (standalone_asset_path(stem), None),
             Icon::Role(role) => (
                 icon_pack_asset_path(pack, role.as_str()),
                 if allow_two_tone {

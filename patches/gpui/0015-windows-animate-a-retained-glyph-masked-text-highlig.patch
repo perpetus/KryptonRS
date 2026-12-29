@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 17:26:08 +0530
-Subject: [PATCH 15/71] windows: animate a retained glyph-masked text highlight
+Subject: [PATCH 15/99] windows: animate a retained glyph-masked text highlight
 
 Capture the glyph layer for the mask and run gradient motion on the compositor. Signal the last pass once without requesting animation frames from GPUI.
 ---
@@ -224,10 +224,10 @@ index 2d5019cb6..cb8b43631 100644
      let renderer = window.state.renderer.try_borrow().ok()?;
      Some(gpui_renderer_d3d11::fast::composition::swap_chain_presents(
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 224a8d09f..8043f3b70 100644
+index 9074c29c2..6700378b6 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
-@@ -1400,6 +1400,14 @@ impl PlatformWindow for WindowsWindow {
+@@ -1403,6 +1403,14 @@ impl PlatformWindow for WindowsWindow {
          crate::fast::composition::swap_chain_presents(self)
      }
  
@@ -272,17 +272,17 @@ index 2f834d607..b5b20558c 100644
  pub fn create_native_surface(
      renderer: &mut DirectXRenderer,
 diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-index 1631defd1..0ada54b45 100644
+index 49e98bf88..2b1f4ebba 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-@@ -20,6 +20,7 @@ pub(crate) mod partial;
+@@ -21,6 +21,7 @@ pub(crate) mod partial;
  pub mod popup_surface;
  pub(crate) mod rounded_clip;
  pub(crate) mod system_composition;
 +pub(crate) mod text_shine;
  
- /// The D3D11 device of a session, for the window side's device-removal wake
- /// (`gpui_windows::fast::frame_schedule`).
+ use windows::Win32::Graphics::Dxgi::DXGI_RGBA;
+ 
 diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 index 561ef3f1d..959bd21f5 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs

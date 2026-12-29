@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 17:20:02 +0530
-Subject: [PATCH 14/71] windows: apply changed cursor handles over client areas
+Subject: [PATCH 14/99] windows: apply changed cursor handles over client areas
 
 Use the effective native hit test before applying a posted cursor style change, including when both cursor handles are non-null.
 ---
@@ -10,10 +10,10 @@ Use the effective native hit test before applying a posted cursor style change, 
  2 files changed, 21 insertions(+), 14 deletions(-)
 
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index c1ea2d118..8641843b3 100644
+index 44b6b6371..a11bf6649 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
-@@ -1415,17 +1415,12 @@ impl WindowsWindowInner {
+@@ -1418,17 +1418,12 @@ impl WindowsWindowInner {
          None
      }
  
@@ -37,7 +37,7 @@ index c1ea2d118..8641843b3 100644
          }
  
          Some(0)
-@@ -1447,6 +1442,12 @@ impl WindowsWindowInner {
+@@ -1450,6 +1445,12 @@ impl WindowsWindowInner {
          {
              return None;
          }
@@ -50,7 +50,7 @@ index c1ea2d118..8641843b3 100644
          let cursor = if self.state.cursor_visible.load(Ordering::Relaxed) {
              self.state.current_cursor.get()
          } else {
-@@ -1455,7 +1456,6 @@ impl WindowsWindowInner {
+@@ -1458,7 +1459,6 @@ impl WindowsWindowInner {
          unsafe {
              SetCursor(cursor);
          };
@@ -58,7 +58,7 @@ index c1ea2d118..8641843b3 100644
      }
  
      fn handle_system_settings_changed(
-@@ -1581,7 +1581,7 @@ impl WindowsWindowInner {
+@@ -1584,7 +1584,7 @@ impl WindowsWindowInner {
              return None;
          }
          match message {

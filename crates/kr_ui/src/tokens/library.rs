@@ -84,7 +84,8 @@ pub struct LibraryTokens {
     pub icon_fill_mix: f32,
     pub sprite_ms: f32,
     pub button_sprite_size: Pixels,
-    pub button_sprite_scale: f32,
+    /// The button's sprite as it is drawn, a little larger than its artwork.
+    pub button_sprite_tile: Pixels,
     pub button_hover_ms: f32,
     pub button_unhover_ms: f32,
     pub button_glow_blur: Pixels,
@@ -181,7 +182,7 @@ pub const LIBRARY: LibraryTokens = LibraryTokens {
     icon_fill_mix: 0.6,
     sprite_ms: 583.0,
     button_sprite_size: px(18.0),
-    button_sprite_scale: 1.08,
+    button_sprite_tile: px(18.0 * 1.08),
     button_hover_ms: 350.0,
     button_unhover_ms: 300.0,
     button_glow_blur: px(2.0),

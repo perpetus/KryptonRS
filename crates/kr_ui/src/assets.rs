@@ -96,17 +96,7 @@ pub fn icon_pack_svg(pack: IconPack, name: &str) -> Option<&'static str> {
 /// falling back to `IconPack::Fluent` when `pack` omits that role.
 #[must_use]
 pub fn icon_pack_asset_path(pack: IconPack, name: &str) -> Option<SharedString> {
-    let key = format!("{}/{name}", pack.id());
-    if lookup_str(ICON_PACK_SVGS, &key).is_some() {
-        return Some(SharedString::from(format!("icons/packs/{key}.svg")));
-    }
-    if pack != IconPack::Fluent {
-        let fallback = format!("{}/{name}", IconPack::Fluent.id());
-        if lookup_str(ICON_PACK_SVGS, &fallback).is_some() {
-            return Some(SharedString::from(format!("icons/packs/{fallback}.svg")));
-        }
-    }
-    None
+    pack_paths(pack, name).map(|&(_, _, path, _)| SharedString::new_static(path))
 }
 
 /// Returns the [`KrAssets`] logical path for a pack icon's two-tone accent
@@ -114,19 +104,27 @@ pub fn icon_pack_asset_path(pack: IconPack, name: &str) -> Option<SharedString> 
 /// resolved pack (respecting Fluent fallback when `pack` omits the role).
 #[must_use]
 pub fn icon_pack_accent_path(pack: IconPack, name: &str) -> Option<SharedString> {
-    let key = format!("{}/{name}", pack.id());
-    if lookup_str(ICON_PACK_SVGS, &key).is_some() {
-        return lookup_str(ICON_PACK_ACCENT_SVGS, &key)
-            .map(|_| SharedString::from(format!("icons/packs-accent/{key}.svg")));
-    }
-    if pack != IconPack::Fluent {
-        let fallback = format!("{}/{name}", IconPack::Fluent.id());
-        if lookup_str(ICON_PACK_SVGS, &fallback).is_some() {
-            return lookup_str(ICON_PACK_ACCENT_SVGS, &fallback)
-                .map(|_| SharedString::from(format!("icons/packs-accent/{fallback}.svg")));
-        }
-    }
-    None
+    let &(_, _, _, accent) = pack_paths(pack, name)?;
+    accent.map(SharedString::new_static)
+}
+
+/// Returns the [`KrAssets`] logical path of a standalone icon
+/// (`icons/<name>.svg`).
+#[must_use]
+pub fn standalone_asset_path(name: &str) -> Option<SharedString> {
+    lookup_str(STANDALONE_PATHS, name).map(SharedString::new_static)
+}
+
+/// The paths of `name` in `pack`, or in `IconPack::Fluent` when `pack` omits it.
+fn pack_paths(pack: IconPack, name: &str) -> Option<&'static PackPaths> {
+    let find = |pack: IconPack| {
+        let key = (pack.id(), name);
+        ICON_PACK_PATHS
+            .binary_search_by(|&(pack, role, ..)| (pack, role).cmp(&key))
+            .ok()
+            .and_then(|index| ICON_PACK_PATHS.get(index))
+    };
+    find(pack).or_else(|| find(IconPack::Fluent))
 }
 
 /// Looks up a standalone chrome/boost/media/privacy SVG (`assets/icons/<name>.svg`).

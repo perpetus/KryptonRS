@@ -1,5 +1,5 @@
 //! Minimize, maximize and close where the chrome draws them itself: in the
-//! quick window and in a toolbar that joins the page
+//! quick window, in a toolbar that joins the page and in a floating one
 //! (`chrome_header.cpp:201-215, 528-612`).
 
 use std::{cell::RefCell, rc::Rc};
@@ -11,7 +11,10 @@ use kr_core::{
     model::window::{WindowCommand, WindowFlag},
 };
 use kr_i18n::t;
-use kr_ui::{FocusStop, Theme, tokens::chrome::CAPTION};
+use kr_ui::{
+    FocusStop, Theme,
+    tokens::chrome::{CAPTION, COMPACT},
+};
 
 use super::{ToolbarColors, drawn_captions::symbol};
 use crate::{
@@ -152,7 +155,7 @@ impl WindowButton {
     }
 }
 
-/// The room the buttons take in a toolbar that joins the page.
+/// The room the buttons take in a toolbar that joins the page or floats over it.
 pub(super) fn joined_width(layout: &ShellLayout) -> f32 {
     if layout.joined_captions {
         3.0 * f32::from(CAPTION.button_width)
@@ -161,8 +164,9 @@ pub(super) fn joined_width(layout: &ShellLayout) -> f32 {
     }
 }
 
-/// The buttons of a toolbar that joins the page. The system owns their input,
-/// so Snap Layouts opens from maximize; the shell hears where the pointer is.
+/// The buttons of a toolbar that joins the page or floats over it. The system
+/// owns their input, so Snap Layouts opens from maximize; the shell hears where
+/// the pointer is.
 /// `neutral` colours them over a sidebar docked on the right.
 pub(super) fn joined_buttons(
     browser: &Rc<dyn Browser>,
@@ -173,8 +177,9 @@ pub(super) fn joined_buttons(
     collector: &Rc<RefCell<CaptionControlsCollector>>,
     theme: &Theme,
 ) -> Div {
+    let floating = layout.toolbar_overlays;
     let over_sidebar =
-        layout.sidebar_on_right && layout.sidebar_visible && !layout.sidebar_overlays;
+        !floating && layout.sidebar_on_right && layout.sidebar_visible && !layout.sidebar_overlays;
     let colors = if over_sidebar { neutral } else { colors };
     let look = ButtonLook {
         ink: colors.icon,
@@ -185,6 +190,11 @@ pub(super) fn joined_buttons(
     let maximized =
         session.is_some_and(|session| session.window_state().flags.has(WindowFlag::Maximized));
     let pointer = session.and_then(ShellSession::window_button_pointer);
+    let radius = if floating {
+        theme.resolve_radius(COMPACT.radius)
+    } else {
+        px(layout.card_radius)
+    };
     let ids = ["joined-minimize", "joined-maximize", "joined-close"];
     let buttons = window_buttons(ids, maximized)
         .into_iter()
@@ -196,7 +206,8 @@ pub(super) fn joined_buttons(
             let corner = button.command == WindowCommand::Close && !over_sidebar;
             button
                 .render(look, held, send(button.command, browser), theme)
-                .when(corner, |el| el.rounded_tr(px(layout.card_radius)))
+                .when(corner, |el| el.rounded_tr(radius))
+                .when(corner && floating, |el| el.rounded_br(radius))
                 .child(window_button_probe(Rc::clone(collector), index))
         })
         .map(|button| FocusStop::new(button, px(0.0)).inset());

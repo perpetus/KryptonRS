@@ -453,13 +453,10 @@ fn remove_later(window: WindowHandle<CardView>, cx: &mut App) {
     });
 }
 
-fn measure(view: &CardView, width: Pixels, window: &mut Window, cx: &mut App) -> f32 {
+fn measure(view: &CardView, width: Pixels, window: &mut Window, cx: &mut Context<CardView>) -> f32 {
     let available = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
-    let measured = view
-        .card(cx)
-        .w(width)
-        .into_any_element()
-        .layout_as_root(available, window, cx);
+    let mut card = view.card(cx).w(width).into_any_element();
+    let measured = window.measure_element(cx.entity_id(), &mut card, available, cx);
     f32::from(measured.height)
 }
 

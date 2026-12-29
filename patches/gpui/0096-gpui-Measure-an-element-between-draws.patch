@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 13:15:32 +0530
+Subject: [PATCH 96/99] gpui: Measure an element between draws
+
+Sizing a window from its content happens before it is drawn, where no view is being rendered. Elements that keep state then panicked, because they notify the view that renders them. Window::measure_element names that view.
+---
+ crates/gpui/src/window.rs | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 2b275d65b..61262b174 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -256,6 +256,10 @@ impl WindowInvalidator {
+         self.inner.borrow_mut().draw_phase = phase
+     }
+ 
++    pub(crate) fn phase(&self) -> DrawPhase {
++        self.inner.borrow().draw_phase
++    }
++
+     pub(crate) fn update_count(&self) -> usize {
+         self.inner.borrow().update_count
+     }
+@@ -6897,6 +6901,26 @@ impl Window {
+         result
+     }
+ 
++    /// Measures `element` between draws, on behalf of the view that will show it.
++    ///
++    /// Element state needs a view to notify, which only a draw provides otherwise. Use this instead
++    /// of [`AnyElement::layout_as_root`] to size a window from its content before it is drawn.
++    pub fn measure_element(
++        &mut self,
++        view: EntityId,
++        element: &mut AnyElement,
++        available_space: Size<AvailableSpace>,
++        cx: &mut App,
++    ) -> Size<Pixels> {
++        let phase = self.invalidator.phase();
++        self.invalidator.set_phase(DrawPhase::Prepaint);
++        let measured = self.with_rendered_view(view, |window| {
++            element.layout_as_root(available_space, window, cx)
++        });
++        self.invalidator.set_phase(phase);
++        measured
++    }
++
+     /// Executes the provided function with the specified image cache.
+     pub fn with_image_cache<F, R>(&mut self, image_cache: Option<AnyImageCache>, f: F) -> R
+     where

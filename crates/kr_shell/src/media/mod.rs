@@ -5,9 +5,11 @@ mod deck;
 mod motion;
 mod native_notes;
 mod notes;
+mod room;
 mod slider;
 
 pub(crate) use deck::{MediaDeck, toolbar_button};
+pub(crate) use room::{reserved_height, sidebar_stack};
 
 use std::time::Duration;
 

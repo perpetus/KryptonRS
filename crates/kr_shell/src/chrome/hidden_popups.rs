@@ -10,7 +10,7 @@ use std::{collections::HashMap, time::Duration};
 use gpui::{App, AsyncApp, Global, Pixels, Size, Task, Window, WindowId, popup::PopupOptions};
 
 /// How long a hidden popup keeps its window.
-const KEPT: Duration = Duration::from_secs(60);
+const KEPT: Duration = Duration::from_secs(30);
 
 /// One waiting task per hidden popup. Showing the popup again drops it.
 #[derive(Default)]

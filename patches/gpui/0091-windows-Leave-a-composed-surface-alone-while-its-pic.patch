@@ -1,0 +1,265 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 12:16:46 +0530
+Subject: [PATCH 91/99] windows: Leave a composed surface alone while its
+ picture stays the same
+
+A window that puts part of its content on a surface of its own drew and presented both swap chains each frame, though the one below often holds only a card. Key what a surface draws, and skip it while its swap chain already shows that.
+---
+ crates/gpui/src/fast/composition.rs           |  7 ++
+ crates/gpui/src/fast/layers/tiles.rs          | 85 ++++++++++++++++++-
+ .../src/directx_renderer.rs                   |  1 +
+ .../src/fast/composition.rs                   | 36 +++++++-
+ 4 files changed, 124 insertions(+), 5 deletions(-)
+
+diff --git a/crates/gpui/src/fast/composition.rs b/crates/gpui/src/fast/composition.rs
+index faaf596d2..3ffed9367 100644
+--- a/crates/gpui/src/fast/composition.rs
++++ b/crates/gpui/src/fast/composition.rs
+@@ -404,6 +404,13 @@ impl<'a> ComposedScene<'a> {
+         &self.layers
+     }
+ 
++    /// A key of what `layer` draws: while it stays the same, so does the
++    /// picture, and a surface showing it need not be drawn again. `None`
++    /// where the scene does not tell.
++    pub fn layer_key(&self, layer: &ComposedSceneLayer) -> Option<u64> {
++        crate::fast::layers::tiles::picture_key(self.scene, &layer.ranges)
++    }
++
+     /// Returns the part of the scene `layer` covers as a finished scene of
+     /// its own, ready to draw onto the layer's surface.
+     pub fn layer_scene(&self, layer: &ComposedSceneLayer) -> Result<Scene> {
+diff --git a/crates/gpui/src/fast/layers/tiles.rs b/crates/gpui/src/fast/layers/tiles.rs
+index 117fb0ffa..3ad95653e 100644
+--- a/crates/gpui/src/fast/layers/tiles.rs
++++ b/crates/gpui/src/fast/layers/tiles.rs
+@@ -14,13 +14,19 @@
+ use crate::{
+     AtlasTile, Background, Bounds, ContentMask, Corners, Edges, Hsla, Point, ScaledPixels, Scene,
+     TileCoord, TransformationMatrix,
+-    fast::layers::scene::{drawn_bounds, translate_primitive, visible_bounds},
++    fast::{
++        layers::scene::{
++            LAYER_TILE_TEXTURE_BASE, drawn_bounds, translate_primitive, visible_bounds,
++        },
++        rounded_clip::ClipOperation,
++    },
+     point,
+     scene::{PaintOperation, Primitive},
+     size,
+ };
+ use gpui_util::collections::{FxHashMap, FxHasher};
+-use std::hash::Hasher;
++use smallvec::SmallVec;
++use std::{hash::Hasher, ops::Range};
+ 
+ /// The hash of every tile of `region` (content space, device pixels), empty
+ /// tiles included: the primitives of `content` visible over each, in drawing
+@@ -136,6 +142,81 @@ pub(crate) fn part_tile_hashes(
+     (tiles, reach)
+ }
+ 
++/// The most operations [`picture_key`] looks at: past it, drawing the
++/// picture again may cost less than telling that it is the same.
++const PICTURE_OPERATIONS: usize = 128;
++
++/// A key of what the paint operations in `ranges` of `scene` draw: pictures
++/// with the same key show the same pixels. `None` where the operations alone
++/// do not tell, as with content that comes from outside the scene, scroll
++/// layers' tiles and sprites that move between paints, and where there are
++/// too many of them to be worth it.
++pub(crate) fn picture_key(scene: &Scene, ranges: &[Range<usize>]) -> Option<u64> {
++    let count: usize = ranges.iter().map(ExactSizeIterator::len).sum();
++    if count > PICTURE_OPERATIONS || !scene.fast_popups.operations.is_empty() {
++        return None;
++    }
++    let mut hasher = FxHasher::default();
++    // The clips and layers open where a range starts apply to it.
++    let mut open: SmallVec<[&PaintOperation; 8]> = SmallVec::new();
++    let mut at = 0;
++    for range in ranges {
++        for operation in scene.paint_operations.get(at..range.start)? {
++            follow(operation, &mut open);
++        }
++        hasher.write_usize(open.len());
++        for operation in &open {
++            hash_operation(operation, &mut hasher)?;
++        }
++        for operation in scene.paint_operations.get(range.clone())? {
++            hash_operation(operation, &mut hasher)?;
++            follow(operation, &mut open);
++        }
++        at = range.end;
++    }
++    Some(hasher.finish())
++}
++
++fn follow<'a>(operation: &'a PaintOperation, open: &mut SmallVec<[&'a PaintOperation; 8]>) {
++    match operation {
++        PaintOperation::StartLayer(_)
++        | PaintOperation::FastRoundedClip(ClipOperation::Begin(_)) => open.push(operation),
++        PaintOperation::EndLayer | PaintOperation::FastRoundedClip(ClipOperation::End) => {
++            open.pop();
++        }
++        PaintOperation::Primitive(_) => {}
++    }
++}
++
++fn hash_operation(operation: &PaintOperation, hasher: &mut FxHasher) -> Option<()> {
++    match operation {
++        PaintOperation::Primitive(primitive) => {
++            let drawn_elsewhere = match primitive {
++                Primitive::MonochromeSprite(sprite) => {
++                    sprite.animation != crate::SpriteAnimationId::NONE
++                }
++                Primitive::PolychromeSprite(sprite) => {
++                    sprite.tile.texture_id.index >= LAYER_TILE_TEXTURE_BASE
++                }
++                Primitive::Surface(_) | Primitive::NativeView(_) => true,
++                _ => false,
++            };
++            if drawn_elsewhere {
++                return None;
++            }
++            hasher.write_u8(0);
++            hash_primitive(primitive, &drawn_bounds(primitive), hasher);
++        }
++        PaintOperation::StartLayer(bounds) => {
++            hasher.write_u8(1);
++            hash_bounds(bounds, hasher);
++        }
++        PaintOperation::EndLayer => hasher.write_u8(2),
++        PaintOperation::FastRoundedClip(clip) => clip.hash(hasher),
++    }
++    Some(())
++}
++
+ /// The tiles of `new` whose hash differs from `old`'s or that `old` lacks,
+ /// sorted.
+ pub(crate) fn dirty_tiles(
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index f1abd9486..e3fe629b5 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -436,6 +436,7 @@ impl D3D11Renderer {
+             .as_ref()
+             .context("offscreen renderers have no swap chain to present")?;
+         self.fast_composition.blank_base = None; // fast: composition::draw_surfaces sets it again
++        self.fast_composition.shown_base = None;
+         let result = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
+         if result.is_ok() {
+             self.swap_chain_presents = self.swap_chain_presents.wrapping_add(1);
+diff --git a/crates/gpui_renderer_d3d11/src/fast/composition.rs b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+index d5902fb9f..63ba66bf8 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/composition.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/composition.rs
+@@ -78,6 +78,9 @@ pub struct DirectXComposition {
+     /// The color the window's own swap chain was last presented with, while it
+     /// shows nothing else.
+     pub(crate) blank_base: Option<[f32; 4]>,
++    /// What the window's own swap chain last presented, with the color under
++    /// it, where a scene tells: see `ComposedScene::layer_key`.
++    pub(crate) shown_base: Option<(u64, [f32; 4])>,
+     /// The last replayed surface's scene, kept for its memory.
+     replayed: Scene,
+ }
+@@ -85,6 +88,10 @@ pub struct DirectXComposition {
+ struct OverlayResources {
+     /// Whether the swap chain last presented an empty surface.
+     blank: bool,
++    /// What the swap chain last presented, where a scene tells.
++    shown: Option<u64>,
++    /// What it presents next.
++    drawn: Option<u64>,
+     swap_chain: IDXGISwapChain1,
+     render_target: Option<ID3D11Texture2D>,
+     render_target_view: Option<ID3D11RenderTargetView>,
+@@ -238,6 +245,7 @@ pub(crate) fn release(renderer: &mut DirectXRenderer) {
+     state.overlays.clear();
+     state.tree = None;
+     state.blank_base = None;
++    state.shown_base = None;
+ }
+ 
+ /// Forwarded to by `DirectXRenderer::handle_device_lost_impl` once it has
+@@ -321,6 +329,7 @@ pub(crate) fn recreate(renderer: &mut DirectXRenderer) -> Result<()> {
+ /// has its new size: resizes the other GPUI surfaces' swap chains.
+ pub(crate) fn resize(renderer: &mut DirectXRenderer) -> Result<()> {
+     renderer.fast_composition.blank_base = None;
++    renderer.fast_composition.shown_base = None;
+     let devices = renderer.devices.as_ref().context("devices missing")?;
+     for resources in renderer.fast_composition.overlays.values_mut() {
+         resources.resize(devices, renderer.width, renderer.height)?;
+@@ -376,8 +385,8 @@ fn draw(
+     drawn
+ }
+ 
+-/// Draws and presents every surface, except one that is empty and whose swap
+-/// chain already shows it empty.
++/// Draws and presents every surface, except one whose swap chain already shows
++/// what it would: an empty surface, or the same picture as before.
+ fn draw_surfaces(
+     renderer: &mut DirectXRenderer,
+     scene: &ComposedScene<'_>,
+@@ -388,9 +397,25 @@ fn draw_surfaces(
+     let whole_scene = whole_scene_layer(scene.scene(), scene.layers());
+     let shown_blank = renderer.fast_composition.blank_base;
+     let mut base_blank = None;
++    let mut base_shows = None;
+     let mut present_base = true;
+     let mut skipped = Vec::new();
+     for (layer_index, layer) in scene.layers().iter().enumerate() {
++        let key = scene.layer_key(layer);
++        if layer.surface == base_surface {
++            base_shows = key.map(|key| (key, base_color));
++            if base_shows.is_some() && base_shows == renderer.fast_composition.shown_base {
++                present_base = false;
++                continue;
++            }
++        } else if let Some(overlay) = renderer.fast_composition.overlays.get_mut(&layer.surface) {
++            if key.is_some() && key == overlay.shown {
++                skipped.push(layer.surface);
++                continue;
++            }
++            overlay.shown = None;
++            overlay.drawn = key;
++        }
+         let surface_scene = match whole_scene {
+             Some((target_index, whole_scene)) if target_index == layer_index => whole_scene,
+             _ => {
+@@ -437,14 +462,16 @@ fn draw_surfaces(
+     if present_base {
+         renderer.present().context("presenting base swap chain")?;
+         renderer.fast_composition.blank_base = base_blank;
++        renderer.fast_composition.shown_base = base_shows;
+     }
+-    for (surface, resources) in &renderer.fast_composition.overlays {
++    for (surface, resources) in &mut renderer.fast_composition.overlays {
+         if skipped.contains(surface) {
+             continue;
+         }
+         unsafe { resources.swap_chain.Present(0, DXGI_PRESENT(0)) }
+             .ok()
+             .context("presenting GPUI composition swap chain")?;
++        resources.shown = resources.drawn;
+         renderer.swap_chain_presents = renderer.swap_chain_presents.wrapping_add(1);
+     }
+     Ok(())
+@@ -858,6 +885,8 @@ impl OverlayResources {
+             create_render_target_and_its_view(Some(&swap_chain), &devices.device, width, height)?;
+         Ok(Self {
+             blank: false,
++            shown: None,
++            drawn: None,
+             swap_chain,
+             render_target: Some(render_target),
+             render_target_view,
+@@ -866,6 +895,7 @@ impl OverlayResources {
+ 
+     fn resize(&mut self, devices: &DirectXRendererDevices, width: u32, height: u32) -> Result<()> {
+         self.blank = false;
++        self.shown = None;
+         self.render_target.take();
+         self.render_target_view.take();
+         unsafe {

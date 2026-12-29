@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 23:35:10 +0530
+Subject: [PATCH 90/99] windows: Show a picture with explicit file drags
+
+A host that starts a drag of files can hand over the picture that follows the
+pointer. Without one the shell draws its own, which for a file it has no
+preview of is an empty square.
+---
+ crates/gpui/src/fast/file_drag.rs             | 16 +++-
+ crates/gpui/src/gpui.rs                       |  4 +-
+ crates/gpui_platform_windows/src/events.rs    |  2 +-
+ .../src/fast/drag_picture.rs                  | 87 +++++++++++++++++++
+ .../src/fast/external_file_drag.rs            |  9 +-
+ crates/gpui_platform_windows/src/fast/mod.rs  |  1 +
+ crates/gpui_platform_windows/src/window.rs    |  6 ++
+ 7 files changed, 119 insertions(+), 6 deletions(-)
+ create mode 100644 crates/gpui_platform_windows/src/fast/drag_picture.rs
+
+diff --git a/crates/gpui/src/fast/file_drag.rs b/crates/gpui/src/fast/file_drag.rs
+index 2409ca8a0..6892f4b55 100644
+--- a/crates/gpui/src/fast/file_drag.rs
++++ b/crates/gpui/src/fast/file_drag.rs
+@@ -1,8 +1,8 @@
+ //! Explicit outbound file drag and completion on the UI thread.
+ 
+-use std::{cell::Cell, rc::Rc};
++use std::{cell::Cell, rc::Rc, sync::Arc};
+ 
+-use crate::{FileDragPaths, Pixels, Size, Window};
++use crate::{DevicePixels, FileDragPaths, Pixels, Point, RenderImage, Size, Window};
+ 
+ /// The result of an explicitly requested native file drag.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -31,10 +31,22 @@ impl ExternalFileDragCancel {
+     }
+ }
+ 
++/// What follows the pointer during an explicit drag.
++#[derive(Clone)]
++pub struct ExternalFileDragPicture {
++    /// The first frame is drawn at its size in device pixels. Its color
++    /// channels aren't premultiplied.
++    pub image: Arc<RenderImage>,
++    /// The pointer's place in the picture.
++    pub pointer: Point<DevicePixels>,
++}
++
+ /// Lifecycle for an explicit drag. Callbacks run on the UI thread.
+ pub struct ExternalFileDrag {
+     /// Cancels this request before or during native ownership.
+     pub cancel: ExternalFileDragCancel,
++    /// Without one the system shows its own picture, if it has any.
++    pub picture: Option<ExternalFileDragPicture>,
+     /// Starts native ownership, or rejects a gesture that became stale.
+     pub begin: Box<dyn FnOnce() -> bool>,
+     /// Receives the result after the platform releases ownership.
+diff --git a/crates/gpui/src/gpui.rs b/crates/gpui/src/gpui.rs
+index d6e3319b6..677fc5c0e 100644
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -136,7 +136,9 @@ pub use fast::dynamic_textures::{
+     DynamicTexture, DynamicTextureId, DynamicTexturePlatform, set_dynamic_texture_platform,
+ };
+ pub use fast::edge_shimmer::{CompositorEdgeLight, CompositorEdgeShimmer, PlatformEdgeShimmer};
+-pub use fast::file_drag::{ExternalFileDrag, ExternalFileDragCancel, ExternalFileDragResult};
++pub use fast::file_drag::{
++    ExternalFileDrag, ExternalFileDragCancel, ExternalFileDragPicture, ExternalFileDragResult,
++};
+ pub use fast::keyframe_motion::{
+     CompositorMotion, CompositorMotionKey, PlatformMotion, PopupExitBackdrop, PopupExitMaterial,
+ };
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index e106bf3d2..f9efe56b2 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -1628,7 +1628,7 @@ impl WindowsWindowInner {
+         }
+         let global = self.state.pending_external_drag.take()?;
+         if let Some(_drag) = crate::fast::external_file_drag::ModalDrag::begin() {
+-            start_file_drag(handle, global, None).log_err();
++            start_file_drag(handle, global, None, None).log_err();
+         }
+         // GPUI handed its drag to the platform when it accepted this drag, and only `Ended`
+         // gives it back. When this message is handled in a nested message loop while the
+diff --git a/crates/gpui_platform_windows/src/fast/drag_picture.rs b/crates/gpui_platform_windows/src/fast/drag_picture.rs
+new file mode 100644
+index 000000000..1d511d23f
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/drag_picture.rs
+@@ -0,0 +1,87 @@
++//! The picture that follows the pointer during an explicit file drag.
++
++use anyhow::{Context as _, Result};
++use gpui::ExternalFileDragPicture;
++use windows::Win32::{
++    Foundation::{COLORREF, POINT, SIZE},
++    Graphics::Gdi::{
++        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, HBITMAP,
++    },
++    System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IDataObject},
++    UI::Shell::{CLSID_DragDropHelper, IDragSourceHelper, SHDRAGIMAGE},
++};
++use windows::core::Owned;
++
++/// The drag image takes its transparency from the bitmap's alpha channel.
++const NO_COLOR_KEY: COLORREF = COLORREF(0xFFFF_FFFF);
++
++/// Stores `picture` in `data_object` for the drop targets that draw it.
++pub(crate) fn attach(data_object: &IDataObject, picture: &ExternalFileDragPicture) -> Result<()> {
++    let extent = picture.image.size(0);
++    let pixels = picture.image.as_bytes(0).context("the picture is empty")?;
++    let bitmap = bitmap(extent.width.0, extent.height.0, pixels)?;
++    let image = SHDRAGIMAGE {
++        sizeDragImage: SIZE {
++            cx: extent.width.0,
++            cy: extent.height.0,
++        },
++        ptOffset: POINT {
++            x: picture.pointer.x.0,
++            y: picture.pointer.y.0,
++        },
++        hbmpDragImage: *bitmap,
++        crColorKey: NO_COLOR_KEY,
++    };
++    // SAFETY: OLE is initialized on this thread for the window's drop target.
++    // `image` and `data_object` outlive the call.
++    unsafe {
++        let helper: IDragSourceHelper =
++            CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)?;
++        helper.InitializeFromBitmap(&image, data_object)?;
++    }
++    // The data object owns the bitmap now.
++    std::mem::forget(bitmap);
++    Ok(())
++}
++
++/// A top-down bitmap with the BGRA `pixels`.
++fn bitmap(width: i32, height: i32, pixels: &[u8]) -> Result<Owned<HBITMAP>> {
++    let bytes = usize::try_from(width)?
++        .checked_mul(usize::try_from(height)?)
++        .and_then(|count| count.checked_mul(4))
++        .context("the picture is too large")?;
++    anyhow::ensure!(
++        bytes > 0 && bytes == pixels.len(),
++        "the picture's size doesn't match its pixels"
++    );
++    let info = BITMAPINFO {
++        bmiHeader: BITMAPINFOHEADER {
++            biSize: size_of::<BITMAPINFOHEADER>() as u32,
++            biWidth: width,
++            biHeight: -height,
++            biPlanes: 1,
++            biBitCount: 32,
++            biCompression: BI_RGB.0,
++            ..Default::default()
++        },
++        ..Default::default()
++    };
++    let mut target = std::ptr::null_mut();
++    // SAFETY: `info` describes a 32-bit bitmap without a palette, and both
++    // pointers are valid for the call. `Owned` deletes the bitmap on failure.
++    let bitmap = unsafe {
++        Owned::new(CreateDIBSection(
++            None,
++            &info,
++            DIB_RGB_COLORS,
++            &mut target,
++            None,
++            0,
++        )?)
++    };
++    anyhow::ensure!(!target.is_null(), "the bitmap has no pixels");
++    // SAFETY: The section holds `width * height` pixels of four bytes, which is
++    // the checked length of `pixels`, and its rows have no padding.
++    unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), target.cast::<u8>(), bytes) };
++    Ok(bitmap)
++}
+diff --git a/crates/gpui_platform_windows/src/fast/external_file_drag.rs b/crates/gpui_platform_windows/src/fast/external_file_drag.rs
+index ebcbee906..985eab0f6 100644
+--- a/crates/gpui_platform_windows/src/fast/external_file_drag.rs
++++ b/crates/gpui_platform_windows/src/fast/external_file_drag.rs
+@@ -137,7 +137,12 @@ impl WindowsWindowInner {
+         else {
+             return;
+         };
+-        let ExternalFileDrag { cancel, begin, end } = lifecycle;
++        let ExternalFileDrag {
++            cancel,
++            picture,
++            begin,
++            end,
++        } = lifecycle;
+         // SAFETY: This only queries visibility. A destroyed HWND is invisible.
+         let visible = !self.destroyed.get() && unsafe { IsWindowVisible(self.hwnd) }.as_bool();
+         let buttons = Buttons::current();
+@@ -151,7 +156,7 @@ impl WindowsWindowInner {
+             let result = match catch_unwind(AssertUnwindSafe(begin)) {
+                 Ok(true) if !cancel.is_cancelled() => {
+                     let source = IDropSource::from(FileDropSource { cancel, buttons });
+-                    match start_file_drag(self.hwnd, global, Some(&source)) {
++                    match start_file_drag(self.hwnd, global, Some(&source), picture.as_ref()) {
+                         Ok(effect) if effect == DROPEFFECT_COPY => ExternalFileDragResult::Copied,
+                         Ok(_) => ExternalFileDragResult::Cancelled,
+                         Err(error) => {
+diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
+index c4077786c..3e9c38be7 100644
+--- a/crates/gpui_platform_windows/src/fast/mod.rs
++++ b/crates/gpui_platform_windows/src/fast/mod.rs
+@@ -17,6 +17,7 @@ pub(crate) mod cloak_wake;
+ pub(crate) mod composition;
+ pub(crate) mod device_recovery;
+ pub(crate) mod device_wake;
++pub(crate) mod drag_picture;
+ pub(crate) mod drop_target_helper;
+ pub(crate) mod external_file_drag;
+ pub(crate) mod font_fallback;
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index e91efa039..4b38fbfdd 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -2144,6 +2144,7 @@ pub(crate) fn start_file_drag(
+     hwnd: HWND,
+     global: Owned<HGLOBAL>,
+     source: Option<&IDropSource>,
++    picture: Option<&ExternalFileDragPicture>,
+ ) -> Result<DROPEFFECT> {
+     // SAFETY: `hwnd` is the source window's handle. `format` and `medium` describe `global`,
+     // a valid moveable global holding `CF_HDROP` data, and both outlive the `SetData` call.
+@@ -2168,6 +2169,11 @@ pub(crate) fn start_file_drag(
+         // `SetData` took ownership of the handle and frees it when the data object is released.
+         // Dropping `global` would free it while drop targets can still read it.
+         std::mem::forget(global);
++        if let Some(picture) = picture {
++            crate::fast::drag_picture::attach(&data_object, picture)
++                .context("showing the drag's picture")
++                .log_err();
++        }
+         Ok(SHDoDragDrop(
+             Some(hwnd),
+             &data_object,

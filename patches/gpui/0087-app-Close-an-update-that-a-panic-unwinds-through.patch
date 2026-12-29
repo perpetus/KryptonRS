@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 10:48:49 +0530
+Subject: [PATCH 87/99] app: Close an update that a panic unwinds through
+
+An embedder may catch a panic and keep the app running. The update it unwound
+through stayed open, so no later effect ran in any window: `defer` callbacks,
+notifications and window refreshes all waited for good. A window lost with the
+unwind also stayed on the update stack and in the window list.
+---
+ crates/gpui/src/app.rs | 47 +++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 44 insertions(+), 3 deletions(-)
+
+diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
+index 0ced1a8cc..a42683d3a 100644
+--- a/crates/gpui/src/app.rs
++++ b/crates/gpui/src/app.rs
+@@ -1611,9 +1611,10 @@ impl App {
+ 
+     #[inline(always)]
+     pub(crate) fn update<R>(&mut self, update: impl FnOnce(&mut Self) -> R) -> R {
+-        self.start_update();
+-        let result = update(self);
+-        self.finish_update();
++        let open = OpenUpdate::new(self);
++        let result = update(open.app);
++        open.app.finish_update();
++        mem::forget(open);
+         result
+     }
+ 
+@@ -4040,6 +4041,46 @@ impl HttpClient for NullHttpClient {
+     }
+ }
+ 
++/// Closes an [`App::update`] that a panic unwinds through.
++///
++/// An embedder may catch the panic and keep the app running. An update left open there
++/// would hold back every later effect, `defer` callbacks included, in all windows.
++struct OpenUpdate<'a> {
++    app: &'a mut App,
++    open_windows: usize,
++}
++
++impl<'a> OpenUpdate<'a> {
++    #[inline(always)]
++    fn new(app: &'a mut App) -> Self {
++        app.start_update();
++        let open_windows = app.window_update_stack.len();
++        Self { app, open_windows }
++    }
++}
++
++impl Drop for OpenUpdate<'_> {
++    #[cold]
++    fn drop(&mut self) {
++        let app = &mut *self.app;
++        app.pending_updates -= 1;
++        // The unwind has already dropped the windows this update had taken.
++        for entry in app
++            .window_update_stack
++            .split_off(self.open_windows.min(app.window_update_stack.len()))
++        {
++            if app
++                .windows
++                .get(entry.window_id)
++                .is_some_and(Option::is_none)
++            {
++                app.windows.remove(entry.window_id);
++                app.window_handles.remove(&entry.window_id);
++            }
++        }
++    }
++}
++
+ /// A mutable reference to an entity owned by GPUI
+ pub struct GpuiBorrow<'a, T> {
+     guard: DropGuard<(Lease<T>, &'a mut App), fn((Lease<T>, &'a mut App))>,

@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 10:48:49 +0530
+Subject: [PATCH 88/99] d3d11: Say why an atlas texture was refused
+
+A refused texture leaves out all text and images, and the log only said "failed
+to allocate". Pass on the system's error with the texture's size and kind.
+---
+ .../gpui_renderer_d3d11/src/directx_atlas.rs   | 18 ++++++++++--------
+ .../gpui_renderer_d3d11/src/fast/atlas_pool.rs | 17 +++++++++++------
+ 2 files changed, 21 insertions(+), 14 deletions(-)
+
+diff --git a/crates/gpui_renderer_d3d11/src/directx_atlas.rs b/crates/gpui_renderer_d3d11/src/directx_atlas.rs
+index c3bf08c89..7774f0117 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_atlas.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_atlas.rs
+@@ -1,3 +1,4 @@
++use anyhow::Context as _;
+ use etagere::AtlasAllocator;
+ use parking_lot::Mutex;
+ use windows::Win32::Graphics::{
+@@ -159,9 +160,7 @@ impl AtlasBackend for DirectXAtlasTextures {
+         bytes: &[u8],
+     ) -> anyhow::Result<AtlasTile> {
+         crate::fast::atlas_pool::validate_upload(kind, size, bytes)?;
+-        let tile = self
+-            .allocate(size, kind, is_image)
+-            .ok_or_else(|| anyhow::anyhow!("failed to allocate"))?;
++        let tile = self.allocate(size, kind, is_image)?;
+         let texture = self
+             .texture(tile.texture_id)
+             .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
+@@ -214,13 +213,13 @@ impl DirectXAtlasTextures {
+         size: Size<DevicePixels>,
+         texture_kind: AtlasTextureKind,
+         is_image: bool,
+-    ) -> Option<AtlasTile> {
++    ) -> anyhow::Result<AtlasTile> {
+         if size.width.0 <= 0
+             || size.height.0 <= 0
+             || size.width > MAX_ATLAS_SIZE.width
+             || size.height > MAX_ATLAS_SIZE.height
+         {
+-            return None;
++            anyhow::bail!("no atlas texture holds a {size:?} tile");
+         }
+         let dedicated = is_dedicated_size(size);
+         if !dedicated {
+@@ -236,12 +235,14 @@ impl DirectXAtlasTextures {
+                 .filter(|texture| !texture.dedicated && texture.is_image == is_image)
+                 .find_map(|texture| texture.allocate(size))
+             {
+-                return Some(tile);
++                return Ok(tile);
+             }
+         }
+ 
+         let texture = self.push_texture(size, texture_kind, dedicated, is_image)?;
+-        texture.allocate(size)
++        texture
++            .allocate(size)
++            .context("a new atlas texture has no room for its tile")
+     }
+ 
+     fn push_texture(
+@@ -250,7 +251,7 @@ impl DirectXAtlasTextures {
+         kind: AtlasTextureKind,
+         dedicated: bool,
+         is_image: bool,
+-    ) -> Option<&mut DirectXAtlasTexture> {
++    ) -> anyhow::Result<&mut DirectXAtlasTexture> {
+         let size = if dedicated {
+             min_size.min(&MAX_ATLAS_SIZE)
+         } else {
+@@ -324,6 +325,7 @@ impl DirectXAtlasTextures {
+             texture_list.textures.push(Some(atlas_texture));
+             texture_list.textures.last_mut().unwrap().as_mut()
+         }
++        .context("the atlas lost the texture it just added")
+     }
+ 
+     pub(crate) fn texture(&self, id: AtlasTextureId) -> Option<&DirectXAtlasTexture> {
+diff --git a/crates/gpui_renderer_d3d11/src/fast/atlas_pool.rs b/crates/gpui_renderer_d3d11/src/fast/atlas_pool.rs
+index 8556f4d3a..57abf7f4a 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/atlas_pool.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/atlas_pool.rs
+@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, OnceLock, Weak};
+ use std::time::{Duration, Instant};
+ 
++use anyhow::Context as _;
+ use gpui::{AtlasTextureKind, Bounds, DevicePixels, Size};
+ use parking_lot::{Mutex, MutexGuard};
+ use windows::Win32::Foundation::FILETIME;
+@@ -423,7 +424,7 @@ pub(crate) fn acquire_texture(
+     kind: AtlasTextureKind,
+     size: Size<DevicePixels>,
+     desc: &D3D11_TEXTURE2D_DESC,
+-) -> Option<(Size<DevicePixels>, ID3D11Texture2D, TextureView)> {
++) -> anyhow::Result<(Size<DevicePixels>, ID3D11Texture2D, TextureView)> {
+     let mut cache = textures.fast_pool.cache.lock();
+     let pool = match kind {
+         AtlasTextureKind::Monochrome => &mut cache.monochrome,
+@@ -437,20 +438,24 @@ pub(crate) fn acquire_texture(
+         .min_by_key(|(_, entry)| entry.byte_size)
+     {
+         let entry = pool.swap_remove(ix);
+-        return Some((entry.size, entry.texture, entry.view));
++        return Ok((entry.size, entry.texture, entry.view));
+     }
+     drop(cache);
+     let mut texture = None;
+-    unsafe { textures.device.CreateTexture2D(desc, None, Some(&mut texture)) }.ok()?;
+-    let texture = texture?;
++    // This usually means the device is lost, and is recreated later. The code tells
++    // that apart from a device that refuses the texture for good, which would leave
++    // all text and images out.
++    unsafe { textures.device.CreateTexture2D(desc, None, Some(&mut texture)) }
++        .with_context(|| format!("creating a {size:?} {kind:?} atlas texture"))?;
++    let texture = texture.context("Direct3D returned no atlas texture")?;
+     let mut view = None;
+     unsafe {
+         textures
+             .device
+             .CreateShaderResourceView(&texture, None, Some(&mut view))
+     }
+-    .ok()?;
+-    Some((size, texture, [view]))
++    .with_context(|| format!("viewing a {kind:?} atlas texture"))?;
++    Ok((size, texture, [view]))
+ }
+ 
+ // This also runs before the atlas checks its dimension limits.

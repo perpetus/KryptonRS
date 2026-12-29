@@ -250,6 +250,10 @@ pub trait ShellHost: 'static {
         _visible: bool,
     ) {
     }
+
+    /// Notifies the host that a hidden tool window is about to close for good.
+    /// Another one is configured when the tool opens again.
+    fn tool_window_closing(&self, _kind: ToolWindowKind) {}
 }
 
 /// Default no-op host for standalone sessions or tests without secondary windows.

@@ -12,7 +12,6 @@ use gpui::{
 };
 use kr_core::{
     core::ids::MediaId,
-    layout::shell_layout::ShellLayout,
     model::{layout::TabLayout, media::MediaFlag},
     presentation::library::media::{MediaCard, media_cards},
 };
@@ -33,7 +32,11 @@ use crate::{
     session::DirtySignal,
 };
 
-use super::{card::MediaCardView, motion::DeckExits};
+use super::{
+    card::MediaCardView,
+    motion::DeckExits,
+    room::{card_height, height, shows},
+};
 
 const MAX_CARDS: usize = kr_core::metrics::library::MAX_MEDIA_CARDS;
 pub(super) const STACK_EASE: CubicBezier = CubicBezier::new(0.25, 1.0, 0.5, 1.0);
@@ -155,12 +158,8 @@ impl MediaDeck {
         }
     }
 
-    pub(crate) fn sidebar_reserved_height(&self, layout: &ShellLayout) -> Pixels {
-        if self.count == 0 || layout.tabs != TabLayout::Vertical || layout.sidebar_icon_only {
-            return Pixels::ZERO;
-        }
-        let levels = self.count.saturating_sub(1).min(MEDIA_CONTROLS.max_peek);
-        card_height() + MEDIA_CONTROLS.peek * f32::from(u8::try_from(levels).unwrap_or_default())
+    pub(crate) const fn cards(&self) -> usize {
+        self.count
     }
 
     fn reconcile(&mut self, cx: &mut Context<Self>) {
@@ -512,11 +511,6 @@ impl MediaDeck {
     }
 }
 
-fn card_height() -> Pixels {
-    let t = MEDIA_CONTROLS;
-    t.button_size + 2.0 * (t.card_padding_block + px(1.0))
-}
-
 impl Render for MediaDeck {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(session) = self.session.upgrade() else {
@@ -524,11 +518,8 @@ impl Render for MediaDeck {
         };
         let model = session.read(cx);
         let layout = model.sidebar_layout();
-        let reserved = self.sidebar_reserved_height(&layout);
-        let mounted = model.presented()
-            && (layout.sidebar_visible || layout.sidebar_overlays)
-            && layout.tabs == TabLayout::Vertical
-            && !layout.sidebar_icon_only;
+        let reserved = height(self.count, &layout);
+        let mounted = shows(model, &layout);
         let obscured = model.download_shelf().read(cx).sidebar_open();
         let visible = mounted && reserved > Pixels::ZERO && !obscured;
         let now = Instant::now();

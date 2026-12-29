@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 18:51:27 +0530
-Subject: [PATCH 39/71] Report bounded Gaussian blur fallback reasons once
+Subject: [PATCH 39/99] Report bounded Gaussian blur fallback reasons once
 
 ---
  crates/gpui/src/fast/rounded_clip.rs        |  5 ++
@@ -9,7 +9,7 @@ Subject: [PATCH 39/71] Report bounded Gaussian blur fallback reasons once
  2 files changed, 50 insertions(+), 12 deletions(-)
 
 diff --git a/crates/gpui/src/fast/rounded_clip.rs b/crates/gpui/src/fast/rounded_clip.rs
-index c48f0505b..62582341c 100644
+index d58dbcb1c..c675185dd 100644
 --- a/crates/gpui/src/fast/rounded_clip.rs
 +++ b/crates/gpui/src/fast/rounded_clip.rs
 @@ -154,6 +154,11 @@ pub(crate) fn blur(

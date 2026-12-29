@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 13:54:54 +0530
+Subject: [PATCH 99/99] gpui: Compare only the last id of a cached path
+
+Each lookup of a global element id compared the ids of every ancestor again, names byte by byte,
+after finding the entry by the hash of the whole path. Only the last one and the length are compared
+now, and debug builds still compare them all.
+---
+ crates/gpui/src/fast/global_id.rs | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/crates/gpui/src/fast/global_id.rs b/crates/gpui/src/fast/global_id.rs
+index 2ec504b2e..2e8d9b1b2 100644
+--- a/crates/gpui/src/fast/global_id.rs
++++ b/crates/gpui/src/fast/global_id.rs
+@@ -29,12 +29,12 @@ impl GlobalIdCache {
+     pub(crate) fn get(&mut self, path: &crate::window::ElementIdStack) -> GlobalElementId {
+         let hash = path.hash();
+         if let Some(id) = self.current.get(&hash)
+-            && *id.ids == **path
++            && is_path(id, path)
+         {
+             return id.clone();
+         }
+         let id = match self.previous.get(&hash) {
+-            Some(id) if *id.ids == **path => id.clone(),
++            Some(id) if is_path(id, path) => id.clone(),
+             _ => path.global_id(),
+         };
+         self.current.insert(hash, id.clone());
+@@ -49,6 +49,16 @@ impl GlobalIdCache {
+     }
+ }
+ 
++/// Whether `id`, found by the hash of `path`, is the id of `path`.
++///
++/// The hash covers every ancestor, and comparing them all again, names byte by byte, was a
++/// visible share of a frame. What is left to compare is where siblings differ.
++fn is_path(id: &GlobalElementId, path: &crate::window::ElementIdStack) -> bool {
++    let same = id.ids.len() == path.len() && id.ids.last() == path.last();
++    debug_assert!(!same || *id.ids == **path);
++    same
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::{GlobalElementId, GlobalIdCache};

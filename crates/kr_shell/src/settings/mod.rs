@@ -35,10 +35,10 @@ use std::{
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, AsyncApp, Bounds, ClickEvent, Context, Entity,
-    FocusHandle, Focusable as _, KeyDownEvent, MouseButton, MouseDownEvent, Role, ScrollHandle,
-    SharedString, Subscription, TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point, px, size,
+    AnyElement, App, AsyncApp, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable as _,
+    KeyDownEvent, MouseButton, MouseDownEvent, Role, ScrollHandle, SharedString, Subscription,
+    Task, TitlebarOptions, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, div, fill, point, px, size,
 };
 use kr_core::{
     core::ids::{PrivacyFeatureId, SpaceId},
@@ -53,13 +53,16 @@ use kr_core::{
     },
 };
 use kr_ui::{
-    ActiveTheme as _, IconRole, NavPaneItem, NavPaneMode, SettingsNavPane, TextInput,
+    ActiveTheme as _, Glide, IconRole, NavPaneItem, NavPaneMode, SettingsNavPane, TextInput,
     TextInputVariant, tokens::motion::curves, tokens::settings::SETTINGS,
 };
 
 use crate::{
     Browser, DirtySignal, ShellHost, ShellSession, ToolWindowKind,
-    chrome::window_frame::{self, CaptionButtons, FrameButtons, TitleStrip, WindowFrame, framed},
+    chrome::{
+        hidden_tools,
+        window_frame::{self, CaptionButtons, FrameButtons, TitleStrip, WindowFrame, framed},
+    },
     host::forward_unhandled_root_key,
 };
 
@@ -92,6 +95,8 @@ pub(crate) struct SettingsHost {
     opening: bool,
     visible: bool,
     serial: u32,
+    /// Closes the window if it stays hidden.
+    idle: Option<Task<()>>,
     allow_close: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -115,6 +120,7 @@ impl SettingsHost {
             opening: false,
             visible: false,
             serial: 0,
+            idle: None,
             allow_close: Rc::new(Cell::new(false)),
             _subscriptions: subscriptions,
         }
@@ -125,9 +131,24 @@ impl SettingsHost {
         self.close(cx);
     }
 
+    /// Keeps a hidden window for a while, then lets its memory go.
+    fn close_when_idle(&mut self, cx: &Context<Self>) {
+        self.idle = Some(hidden_tools::close_later(cx, |this, cx| {
+            if let Some(idle) = this.idle.take() {
+                // This is that task, which ends here by itself.
+                idle.detach();
+            }
+            if !this.visible {
+                this.close(cx);
+            }
+        }));
+    }
+
     fn close(&mut self, cx: &mut App) {
         self.visible = false;
+        self.idle = None;
         if let Some(window) = self.window.take() {
+            self.host.tool_window_closing(ToolWindowKind::Settings);
             drop(window.update(cx, |_, window, cx| {
                 kr_ui::combo_box::popup::release_dropdown_owner(window, cx);
                 window.remove_window();
@@ -162,11 +183,14 @@ impl SettingsHost {
                     });
                     if updated.is_err() {
                         self.window = None;
+                    } else {
+                        self.close_when_idle(cx);
                     }
                 }
             }
             return;
         }
+        self.idle = None;
         if let Some(window) = self.window {
             let activate = !self.visible || self.serial != serial;
             self.serial = serial;
@@ -246,6 +270,7 @@ impl SettingsHost {
                                 false,
                             );
                         }));
+                        this.close_when_idle(cx);
                     }
                 }));
             }
@@ -1332,20 +1357,20 @@ impl Render for SettingsView {
             })
             .children(body_sections);
 
-        let animate_section = theme.animations_enabled(cx);
-        let transition_duration = theme.duration(167.0);
-        let animated_content = if animate_section && self.section_transition_id > 0 {
-            content_column
-                .with_animation(
-                    SharedString::from(format!("settings-page-{}", self.section_transition_id)),
-                    Animation::new(transition_duration)
-                        .with_easing(curves::ICON_PACK_SWAP.easing()),
-                    Styled::opacity,
+        // A new section fades in under a layer of the page's own colour that
+        // clears, so the page itself is drawn once.
+        let page_color = style.background;
+        let section_fade =
+            (theme.animations_enabled(cx) && self.section_transition_id > 0).then(|| {
+                Glide::new(
+                    ("settings-page", self.section_transition_id),
+                    theme.duration(167.0),
+                    curves::ICON_PACK_SWAP.easing(),
+                    move |progress, area, window, _| {
+                        window.paint_quad(fill(area, page_color.alpha(1.0 - progress)));
+                    },
                 )
-                .into_any_element()
-        } else {
-            content_column.into_any_element()
-        };
+            });
 
         let host = Rc::clone(&self.host);
         let text_focused = self
@@ -1481,17 +1506,23 @@ impl Render for SettingsView {
             )
             .child(
                 div()
-                    .id("settings-content-scroll")
-                    .track_scroll(&self.scroll_handle)
-                    .bg(style.background)
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_y_scroll()
-                    .px(page_pad)
-                    .pt(SETTINGS.page_top_padding)
-                    .pb(page_pad)
-                    .child(animated_content),
+                    .child(
+                        div()
+                            .id("settings-content-scroll")
+                            .track_scroll(&self.scroll_handle)
+                            .bg(style.background)
+                            .size_full()
+                            .overflow_y_scroll()
+                            .px(page_pad)
+                            .pt(SETTINGS.page_top_padding)
+                            .pb(page_pad)
+                            .child(content_column),
+                    )
+                    .children(section_fade),
             )
             .child(TitleStrip::new(frame, strip_left))
             .child(CaptionButtons::new(

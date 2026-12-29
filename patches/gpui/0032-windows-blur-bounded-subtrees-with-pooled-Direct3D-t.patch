@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 21:17:01 +0530
-Subject: [PATCH 32/71] windows: blur bounded subtrees with pooled Direct3D
+Subject: [PATCH 32/99] windows: blur bounded subtrees with pooled Direct3D
  targets
 
 ---
@@ -62,7 +62,7 @@ index 5bd93f178..123a3e100 100644
      }
  }
 diff --git a/crates/gpui/src/fast/rounded_clip.rs b/crates/gpui/src/fast/rounded_clip.rs
-index be051aed8..8af35f352 100644
+index 8733bfc41..6284e610a 100644
 --- a/crates/gpui/src/fast/rounded_clip.rs
 +++ b/crates/gpui/src/fast/rounded_clip.rs
 @@ -64,6 +64,12 @@ impl ClipOperation {
@@ -121,7 +121,7 @@ index be051aed8..8af35f352 100644
  /// Hitboxes use rectangular bounds. A native view under a rounded clip only
  /// receives a pointer where its opening was painted, including ancestor clips.
  pub(crate) fn hit_native_view(
-@@ -238,6 +280,10 @@ pub(crate) fn record(scene: &mut Scene, operation: ClipOperation) {
+@@ -242,6 +284,10 @@ pub(crate) fn record(scene: &mut Scene, operation: ClipOperation) {
          }
          (operation, _) => operation,
      };
@@ -133,10 +133,10 @@ index be051aed8..8af35f352 100644
      let index = scene.len();
      match operation {
 diff --git a/crates/gpui/src/fast/rounded_clip_scene.rs b/crates/gpui/src/fast/rounded_clip_scene.rs
-index 6a5208805..e3d4105e0 100644
+index 55648c297..a80725d6f 100644
 --- a/crates/gpui/src/fast/rounded_clip_scene.rs
 +++ b/crates/gpui/src/fast/rounded_clip_scene.rs
-@@ -87,7 +87,7 @@ pub(crate) fn compile(scene: &mut Scene) {
+@@ -94,7 +94,7 @@ pub(crate) fn compile(scene: &mut Scene) {
                  let key = LayerKey(0x0100_0000 + parent.layers.frames.len() as u32);
                  parent.layers.frames.push(LayerFrame {
                      key,
@@ -145,7 +145,7 @@ index 6a5208805..e3d4105e0 100644
                      background: Rgba::default(),
                      tile_size: 0,
                      content: LayerContent::from(child),
-@@ -103,7 +103,9 @@ pub(crate) fn compile(scene: &mut Scene) {
+@@ -110,7 +110,9 @@ pub(crate) fn compile(scene: &mut Scene) {
                      content_mask: ContentMask {
                          bounds: shape.bounds,
                      },
@@ -715,7 +715,7 @@ index 000000000..3f153c611
 +    result
 +}
 diff --git a/crates/gpui_renderer_d3d11/src/fast/frame.rs b/crates/gpui_renderer_d3d11/src/fast/frame.rs
-index 742ae9026..d9f365407 100644
+index 017e4040e..1ee18f9bb 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/frame.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/frame.rs
 @@ -44,6 +44,7 @@ pub(crate) struct FrameState {
@@ -727,7 +727,7 @@ index 742ae9026..d9f365407 100644
      pub(crate) skip_occlusion: bool,
  }
 diff --git a/crates/gpui_renderer_d3d11/src/fast/layers/raster.rs b/crates/gpui_renderer_d3d11/src/fast/layers/raster.rs
-index 50f88c3dc..2c3db4376 100644
+index a5e463a11..e5e443a87 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/layers/raster.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/layers/raster.rs
 @@ -28,6 +28,7 @@ use crate::fast::layers::composite;
@@ -739,22 +739,22 @@ index 50f88c3dc..2c3db4376 100644
          return Ok(());
      }
 diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-index 531fdc0de..b2b588209 100644
+index eda100515..f364b6497 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-@@ -6,6 +6,7 @@
- //! window-side half stays in `gpui_windows::fast` and reaches this one through
+@@ -7,6 +7,7 @@
  //! the `pub` items re-exported from [`crate::fast`].
  
+ pub(crate) mod atlas_pool;
 +pub(crate) mod blur;
  pub mod composition;
  pub(crate) mod composition_scene;
  pub mod device_recovery;
 diff --git a/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs b/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
-index d6860dc69..86afd189c 100644
+index 38acbbdd1..6bf14da07 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/rounded_clip.rs
-@@ -143,6 +143,9 @@ pub(crate) fn draw_group(
+@@ -201,6 +201,9 @@ pub(crate) fn draw_group(
      sprite: &gpui::PolychromeSprite,
      parent_mask: Option<&ID3D11ShaderResourceView>,
  ) -> Result<()> {

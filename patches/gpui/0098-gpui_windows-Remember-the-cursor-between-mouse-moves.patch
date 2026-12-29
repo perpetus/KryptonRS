@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 13:54:53 +0530
+Subject: [PATCH 98/99] gpui_windows: Remember the cursor between mouse moves
+
+Windows asks for the cursor before every mouse move, and reading the one it shows is a system call.
+While the pointer stays in the window, the last answer now holds for 100 ms.
+---
+ crates/gpui_platform_windows/src/events.rs    |  7 +---
+ .../src/fast/applied_cursor.rs                | 41 +++++++++++++++++++
+ crates/gpui_platform_windows/src/fast/mod.rs  |  1 +
+ .../src/fast/pointer_exit.rs                  |  1 +
+ crates/gpui_platform_windows/src/window.rs    |  2 +
+ 5 files changed, 47 insertions(+), 5 deletions(-)
+ create mode 100644 crates/gpui_platform_windows/src/fast/applied_cursor.rs
+
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index 4e1d286b2..15ba0f9b6 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -1471,6 +1471,7 @@ impl WindowsWindowInner {
+                     | HTBOTTOMRIGHT
+             )
+         {
++            self.state.fast_applied_cursor.forget();
+             return None;
+         }
+         self.apply_cursor();
+@@ -1484,11 +1485,7 @@ impl WindowsWindowInner {
+         } else {
+             None
+         };
+-        // Windows asks before every mouse move, and reading the cursor costs a
+-        // fraction of setting it again.
+-        if unsafe { GetCursor() } != cursor.unwrap_or_default() {
+-            unsafe { SetCursor(cursor) };
+-        }
++        self.state.fast_applied_cursor.apply(cursor);
+     }
+ 
+     fn handle_system_settings_changed(
+diff --git a/crates/gpui_platform_windows/src/fast/applied_cursor.rs b/crates/gpui_platform_windows/src/fast/applied_cursor.rs
+new file mode 100644
+index 000000000..791f5bfec
+--- /dev/null
++++ b/crates/gpui_platform_windows/src/fast/applied_cursor.rs
+@@ -0,0 +1,41 @@
++//! The cursor a window last gave the pointer.
++//!
++//! Windows asks for the cursor before every mouse move, and even reading the one it shows is a
++//! system call. While the pointer stays in the window nearly every answer is the last one, so it
++//! holds for a moment without asking. It doesn't hold longer, because a drag and drop or another
++//! window can change the cursor in between.
++
++use std::{
++    cell::Cell,
++    time::{Duration, Instant},
++};
++
++use windows::Win32::UI::WindowsAndMessaging::{GetCursor, HCURSOR, SetCursor};
++
++const HOLDS_FOR: Duration = Duration::from_millis(100);
++
++#[derive(Default)]
++pub(crate) struct AppliedCursor(Cell<Option<(Option<HCURSOR>, Instant)>>);
++
++impl AppliedCursor {
++    pub(crate) fn apply(&self, cursor: Option<HCURSOR>) {
++        let now = Instant::now();
++        if self
++            .0
++            .get()
++            .is_some_and(|(applied, at)| applied == cursor && now - at < HOLDS_FOR)
++        {
++            return;
++        }
++        // Reading the cursor costs a fraction of setting it again.
++        if unsafe { GetCursor() } != cursor.unwrap_or_default() {
++            unsafe { SetCursor(cursor) };
++        }
++        self.0.set(Some((cursor, now)));
++    }
++
++    /// The pointer is somewhere that picks its own cursor.
++    pub(crate) fn forget(&self) {
++        self.0.set(None);
++    }
++}
+diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
+index 3e9c38be7..177f26807 100644
+--- a/crates/gpui_platform_windows/src/fast/mod.rs
++++ b/crates/gpui_platform_windows/src/fast/mod.rs
+@@ -8,6 +8,7 @@
+ //! topic.
+ 
+ pub(crate) mod app_borrow;
++pub(crate) mod applied_cursor;
+ pub(crate) mod attached;
+ pub(crate) mod attached_graphics;
+ pub(crate) mod backdrop;
+diff --git a/crates/gpui_platform_windows/src/fast/pointer_exit.rs b/crates/gpui_platform_windows/src/fast/pointer_exit.rs
+index 0062571d4..7af0f2bbe 100644
+--- a/crates/gpui_platform_windows/src/fast/pointer_exit.rs
++++ b/crates/gpui_platform_windows/src/fast/pointer_exit.rs
+@@ -78,6 +78,7 @@ pub(crate) fn handle_mouse_leave(
+     hwnd: HWND,
+     msg: u32,
+ ) -> Option<isize> {
++    window.state.fast_applied_cursor.forget();
+     let cursor = message_point();
+     // On one of the window's popups the pointer is still in the window: upstream's handler keeps
+     // it hovered (`fast::popup_host::mouse_left`, which reads the same point), and the popup
+diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
+index 4b38fbfdd..1cde26c6c 100644
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -73,6 +73,7 @@ pub(crate) struct WindowsWindowState {
+     pub(crate) hovered: Cell<bool>,
+     pub(crate) mouse_tracking: Cell<bool>,
+     pub(crate) last_visibility: Cell<Option<WindowVisibility>>,
++    pub(crate) fast_applied_cursor: crate::fast::applied_cursor::AppliedCursor,
+     pub(crate) fast_teardown: crate::fast::teardown::Teardown,
+     pub(crate) fast_resize_background: crate::fast::resize_background::ResizeBackground,
+     pub(crate) fast_text_services: crate::fast::text_services::WindowTextServices,
+@@ -214,6 +215,7 @@ impl WindowsWindowState {
+             hovered: Cell::new(hovered),
+             mouse_tracking: Cell::new(false),
+             last_visibility: Cell::new(None),
++            fast_applied_cursor: crate::fast::applied_cursor::AppliedCursor::default(),
+             fast_teardown: crate::fast::teardown::Teardown::default(),
+             fast_resize_background: Default::default(),
+             fast_text_services: Default::default(),

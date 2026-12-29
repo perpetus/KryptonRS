@@ -17,7 +17,7 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, Icon, IconView, ProgressRing,
+    ActiveTheme as _, Icon, IconView, ProgressRing, SpriteIcon,
     color::with_opacity,
     tokens::{
         library::LIBRARY,
@@ -220,7 +220,10 @@ impl LibraryPanel {
                 div()
                     .size(LIBRARY.tab_icon_size)
                     .overflow_hidden()
-                    .child(self.sprite(section).clone()),
+                    .child(SpriteIcon::placed(
+                        self.sprite(section).clone(),
+                        LIBRARY.tab_icon_size,
+                    )),
             )
             .when(look.labels, |el| el.child(label))
             .when(customizing && hidden, |el| {

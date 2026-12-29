@@ -11,10 +11,11 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, App, ClickEvent, ElementId, FocusHandle, IntoElement,
-    KeyDownEvent, KeyboardButton, Pixels, RenderOnce, Rgba, Role, SharedString, Window, div, px,
+    App, Bounds, ClickEvent, ElementId, FocusHandle, IntoElement, KeyDownEvent, KeyboardButton,
+    Pixels, RenderOnce, Rgba, Role, SharedString, Window, div, point, px, size,
 };
 
+use crate::glide::{Glide, paint_box};
 use crate::tokens::motion::curves;
 use crate::tokens::settings::SETTINGS;
 use crate::{ActiveTheme as _, FocusRing, keyboard_focused, look::SwitchSizes};
@@ -183,9 +184,10 @@ impl RenderOnce for ToggleSwitch {
                 .as_ref()
                 .is_some_and(|focus| keyboard_focused(focus, window));
 
+        let thumb_top = (sizes.height - sizes.border * 2.0 - sizes.thumb_height) * 0.5;
         let thumb = div()
             .absolute()
-            .top((sizes.height - sizes.border * 2.0 - sizes.thumb_height) * 0.5)
+            .top(thumb_top)
             .left(thumb_left)
             .w(sizes.thumb_width)
             .h(sizes.thumb_height)
@@ -253,14 +255,20 @@ impl RenderOnce for ToggleSwitch {
                     .child(if should_animate {
                         let start = if checked { off_left } else { on_left };
                         let end = thumb_left;
-                        thumb
-                            .with_animation(
-                                thumb_id,
-                                Animation::new(duration)
-                                    .with_easing(curves::ICON_PACK_SWAP.easing()),
-                                move |el, delta| el.left(start + (end - start) * delta),
-                            )
-                            .into_any_element()
+                        let mut thumb = thumb;
+                        let style = thumb.style().clone();
+                        let extent = size(sizes.thumb_width, sizes.thumb_height);
+                        Glide::new(
+                            thumb_id,
+                            duration,
+                            curves::ICON_PACK_SWAP.easing(),
+                            move |progress, area, window, cx| {
+                                let left = start + (end - start) * progress;
+                                let at = Bounds::new(point(left, thumb_top), extent);
+                                paint_box(&style, at, area, window, cx);
+                            },
+                        )
+                        .into_any_element()
                     } else {
                         thumb.into_any_element()
                     })

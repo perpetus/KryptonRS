@@ -11,13 +11,16 @@ mod tasks_view;
 use std::{cell::Cell, num::NonZeroIsize, rc::Rc};
 
 use gpui::{
-    App, AppContext as _, AsyncApp, Bounds, Context, Entity, Subscription, TitlebarOptions,
+    App, AppContext as _, AsyncApp, Bounds, Context, Entity, Subscription, Task, TitlebarOptions,
     WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
     point, size,
 };
 use kr_ui::tokens::settings::BROWSER_TOOLS;
 
-use crate::{Browser, DirtySignal, ShellHost, ShellSession, ToolWindowKind, chrome::window_frame};
+use crate::{
+    Browser, DirtySignal, ShellHost, ShellSession, ToolWindowKind,
+    chrome::{hidden_tools, window_frame},
+};
 
 use self::tasks_view::TaskManagerView;
 
@@ -33,6 +36,8 @@ pub(crate) struct BrowserToolsHost {
     tasks_opening: bool,
     tasks_visible: bool,
     tasks_serial: u32,
+    /// Closes the window if it stays hidden.
+    tasks_idle: Option<Task<()>>,
     allow_close: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -57,6 +62,7 @@ impl BrowserToolsHost {
             tasks_opening: false,
             tasks_visible: false,
             tasks_serial: 0,
+            tasks_idle: None,
             allow_close: Rc::new(Cell::new(false)),
             _subscriptions: subscriptions,
         }
@@ -67,9 +73,24 @@ impl BrowserToolsHost {
         self.close(cx);
     }
 
+    /// Keeps a hidden window for a while, then lets its memory go.
+    fn close_when_idle(&mut self, cx: &Context<Self>) {
+        self.tasks_idle = Some(hidden_tools::close_later(cx, |this, cx| {
+            if let Some(idle) = this.tasks_idle.take() {
+                // This is that task, which ends here by itself.
+                idle.detach();
+            }
+            if !this.tasks_visible {
+                this.close(cx);
+            }
+        }));
+    }
+
     fn close(&mut self, cx: &mut App) {
         self.tasks_visible = false;
+        self.tasks_idle = None;
         if let Some(window) = self.tasks_window.take() {
+            self.host.tool_window_closing(ToolWindowKind::TaskManager);
             drop(window.update(cx, |_, window, _| window.remove_window()));
         }
     }
@@ -104,11 +125,14 @@ impl BrowserToolsHost {
                     });
                     if updated.is_err() {
                         self.tasks_window = None;
+                    } else {
+                        self.close_when_idle(cx);
                     }
                 }
             }
             return;
         }
+        self.tasks_idle = None;
         if let Some(window) = self.tasks_window {
             let activate = !self.tasks_visible || self.tasks_serial != serial;
             self.tasks_serial = serial;

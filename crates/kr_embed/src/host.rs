@@ -673,6 +673,10 @@ impl ShellHost for EmbedHost {
         }
     }
 
+    fn tool_window_closing(&self, kind: ToolWindowKind) {
+        let _closed = self.tool_windows.borrow_mut().remove(&kind);
+    }
+
     fn deactivated_by_outside_press(&self, window: &Window) -> bool {
         native_handle(window).is_some_and(platform::settings_window::outside_press)
     }

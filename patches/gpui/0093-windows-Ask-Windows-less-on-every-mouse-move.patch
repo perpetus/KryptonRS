@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 12:18:37 +0530
+Subject: [PATCH 93/99] windows: Ask Windows less on every mouse move
+
+A move says itself whether Ctrl and Shift are held, and setting the cursor that is already shown costs several times what reading it does.
+---
+ crates/gpui_platform_windows/src/events.rs | 24 +++++++++++++++++-----
+ 1 file changed, 19 insertions(+), 5 deletions(-)
+
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+index f9efe56b2..4e1d286b2 100644
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -399,7 +399,8 @@ impl WindowsWindowInner {
+         let scale_factor = self.state.scale_factor.get();
+         let new_position = logical_point(x, y, scale_factor);
+ 
+-        let pressed_button = match MODIFIERKEYS_FLAGS(wparam.loword() as u32) {
++        let flags = MODIFIERKEYS_FLAGS(wparam.loword() as u32);
++        let pressed_button = match flags {
+             flags if flags.contains(MK_LBUTTON) => Some(MouseButton::Left),
+             flags if flags.contains(MK_RBUTTON) => Some(MouseButton::Right),
+             flags if flags.contains(MK_MBUTTON) => Some(MouseButton::Middle),
+@@ -428,7 +429,7 @@ impl WindowsWindowInner {
+         let input = PlatformInput::MouseMove(MouseMoveEvent {
+             position: new_position,
+             pressed_button,
+-            modifiers: current_modifiers(),
++            modifiers: mouse_move_modifiers(flags),
+         });
+         let handled = !func(input).propagate;
+         self.state.callbacks.input.set(Some(func));
+@@ -1483,9 +1484,11 @@ impl WindowsWindowInner {
+         } else {
+             None
+         };
+-        unsafe {
+-            SetCursor(cursor);
+-        };
++        // Windows asks before every mouse move, and reading the cursor costs a
++        // fraction of setting it again.
++        if unsafe { GetCursor() } != cursor.unwrap_or_default() {
++            unsafe { SetCursor(cursor) };
++        }
+     }
+ 
+     fn handle_system_settings_changed(
+@@ -2120,6 +2123,17 @@ pub(crate) fn current_modifiers() -> Modifiers {
+     }
+ }
+ 
++/// The modifiers of a mouse move, which says itself whether Ctrl and Shift are held.
++fn mouse_move_modifiers(flags: MODIFIERKEYS_FLAGS) -> Modifiers {
++    Modifiers {
++        control: flags.contains(MK_CONTROL),
++        alt: is_virtual_key_pressed(VK_MENU),
++        shift: flags.contains(MK_SHIFT),
++        platform: is_virtual_key_pressed(VK_LWIN) || is_virtual_key_pressed(VK_RWIN),
++        function: false,
++    }
++}
++
+ #[inline]
+ pub(crate) fn current_capslock() -> Capslock {
+     let on = unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 } > 0;

@@ -51,6 +51,12 @@ struct Reading {
     toolbar: bool,
     /// Whether the toolbar hides without waiting for the next turn.
     immediate_toolbar: bool,
+    /// The top left corner of the client area on the screen.
+    #[cfg(windows)]
+    origin: platform::input::NativePoint,
+    /// Whether a drag, a hover card or a closing tab follows the pointer.
+    #[cfg(windows)]
+    followed: bool,
 }
 
 /// Owns the per-shell hover-evaluation state, delayed-retract serials, and
@@ -204,6 +210,13 @@ impl RevealController {
             toolbar: store.window().toolbar_revealed,
             immediate_toolbar: layout.single_frameless
                 || !matches!(layout.tabs, TabLayout::Vertical),
+            #[cfg(windows)]
+            origin: platform::input::NativePoint {
+                x: screen.x - cursor.x,
+                y: screen.y - cursor.y,
+            },
+            #[cfg(windows)]
+            followed: url_drag || guard.pointer_followed(cx),
         })
     }
 
@@ -373,11 +386,44 @@ impl RevealController {
 
         self.trace(&hover_input, reading.keep_open, cur_toolbar, next_toolbar);
 
+        #[cfg(windows)]
+        {
+            let revealed = cur_sidebar || cur_toolbar || next_sidebar || next_toolbar;
+            let rest = if reading.followed || revealed {
+                None
+            } else {
+                self.rest(&reading, snapshot)
+            };
+            input.pointer_rest.set(rest);
+        }
+
         if (next_sidebar, next_toolbar) != (cur_sidebar, cur_toolbar) {
             session.update(cx, |s, cx| {
                 s.set_reveal_targets(next_sidebar, next_toolbar, cx);
             });
         }
+    }
+
+    /// Where the pointer can go before a reveal has to look at it again.
+    #[cfg(windows)]
+    fn rest(
+        &self,
+        reading: &Reading,
+        snapshot: &RefCell<ShellSnapshot>,
+    ) -> Option<crate::input::pointer_rest::PointerRest> {
+        let areas = self.tracker.borrow().resting(&reading.hover)?;
+        let scale = snapshot.borrow().window.scale_factor;
+        Some(crate::input::pointer_rest::PointerRest {
+            origin: reading.origin,
+            scale: if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
+            client: reading.hover.client,
+            areas,
+            found: std::time::Instant::now(),
+        })
     }
 
     /// With `KR_UI_LOG=debug`, records what holds the toolbar reveal whenever

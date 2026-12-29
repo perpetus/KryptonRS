@@ -1,13 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 18:21:37 +0530
-Subject: [PATCH 22/71] Render horizontal glyph fades at pixel precision
+Subject: [PATCH 22/99] Render horizontal glyph fades at pixel precision
 
 ---
  crates/gpui/src/fast/dynamic_textures.rs      |  2 +
  crates/gpui/src/fast/glyphs.rs                |  2 +
+ crates/gpui/src/fast/layer_primitives.rs      |  1 +
  crates/gpui/src/fast/layers/paint.rs          |  1 +
- crates/gpui/src/fast/layers/scene.rs          |  3 +
+ crates/gpui/src/fast/layers/scene.rs          |  5 ++
  crates/gpui/src/fast/layers/tiles.rs          | 11 ++++
  crates/gpui/src/fast/layers/verify.rs         |  3 +
  crates/gpui/src/fast/rounded_clip_fixtures.rs |  1 +
@@ -33,7 +34,7 @@ Subject: [PATCH 22/71] Render horizontal glyph fades at pixel precision
  .../src/shaders_subpixel.wgsl                 |  2 +-
  .../gpui_renderer_wgpu/src/shaders_webgl.wgsl | 10 +++-
  .../gpui_renderer_wgpu/src/wgpu_renderer.rs   |  6 +-
- 29 files changed, 239 insertions(+), 19 deletions(-)
+ 30 files changed, 242 insertions(+), 19 deletions(-)
 
 diff --git a/crates/gpui/src/fast/dynamic_textures.rs b/crates/gpui/src/fast/dynamic_textures.rs
 index fa567b8d6..5bdec4cef 100644
@@ -56,27 +57,39 @@ index fa567b8d6..5bdec4cef 100644
              pad,
              tile: AtlasTile {
 diff --git a/crates/gpui/src/fast/glyphs.rs b/crates/gpui/src/fast/glyphs.rs
-index 9963631e1..b8b530980 100644
+index 0cc52d057..10fc7b941 100644
 --- a/crates/gpui/src/fast/glyphs.rs
 +++ b/crates/gpui/src/fast/glyphs.rs
-@@ -228,6 +228,7 @@ impl Window {
+@@ -233,6 +233,7 @@ impl Window {
  
-             if subpixel_rendering {
-                 self.next_frame.scene.insert_primitive(SubpixelSprite {
+             let sprite = if subpixel_rendering {
+                 Primitive::SubpixelSprite(SubpixelSprite {
 +                    fade: self.glyph_fade,
                      order: 0,
                      pad: 0,
                      bounds,
-@@ -238,6 +239,7 @@ impl Window {
-                 });
+@@ -243,6 +244,7 @@ impl Window {
+                 })
              } else {
-                 self.next_frame.scene.insert_primitive(MonochromeSprite {
+                 Primitive::MonochromeSprite(MonochromeSprite {
 +                    fade: self.glyph_fade,
                      order: 0,
                      animation: Default::default(),
                      bounds,
+diff --git a/crates/gpui/src/fast/layer_primitives.rs b/crates/gpui/src/fast/layer_primitives.rs
+index 26b48b74a..8dd97a3b9 100644
+--- a/crates/gpui/src/fast/layer_primitives.rs
++++ b/crates/gpui/src/fast/layer_primitives.rs
+@@ -118,6 +118,7 @@ impl Scene {
+                             let mut sprite = *current;
+                             sprite.bounds = bounds;
+                             sprite.content_mask.bounds = mask;
++                            sprite.fade.translate(delta.x);
+                             PaintOperation::Primitive(Primitive::$kind(sprite))
+                         }));
+                     }
 diff --git a/crates/gpui/src/fast/layers/paint.rs b/crates/gpui/src/fast/layers/paint.rs
-index 4bd3698f4..76246a34e 100644
+index 03b09984e..f901ae1b5 100644
 --- a/crates/gpui/src/fast/layers/paint.rs
 +++ b/crates/gpui/src/fast/layers/paint.rs
 @@ -579,6 +579,7 @@ pub(crate) fn insert_tile_quads(
@@ -88,33 +101,49 @@ index 4bd3698f4..76246a34e 100644
                  pad: 0,
                  grayscale: false.into(),
 diff --git a/crates/gpui/src/fast/layers/scene.rs b/crates/gpui/src/fast/layers/scene.rs
-index 5f2d9818e..343490235 100644
+index b503dc6da..d8d78d084 100644
 --- a/crates/gpui/src/fast/layers/scene.rs
 +++ b/crates/gpui/src/fast/layers/scene.rs
-@@ -333,15 +333,18 @@ pub(crate) fn move_primitive(primitive: &mut Primitive, delta: Point<ScaledPixel
+@@ -377,6 +377,7 @@ pub(super) fn insert_clipped(
+                 let mut sprite = *sprite;
+                 sprite.bounds = bounds;
+                 sprite.content_mask.bounds = clip(sprite.content_mask.bounds);
++                sprite.fade.translate(delta.x);
+                 scene.insert_layer_text(sprite, bounds, sprite.content_mask.bounds);
+             }
+         }
+@@ -387,6 +388,7 @@ pub(super) fn insert_clipped(
+                 let mut sprite = *sprite;
+                 sprite.bounds = bounds;
+                 sprite.content_mask.bounds = clip(sprite.content_mask.bounds);
++                sprite.fade.translate(delta.x);
+                 scene.insert_layer_text(sprite, bounds, sprite.content_mask.bounds);
+             }
+         }
+@@ -437,15 +439,18 @@ fn move_with_clip(
              mv(&mut sprite.bounds);
-             mv(&mut sprite.content_mask.bounds);
+             mask(&mut sprite.content_mask.bounds);
              translate_transformation(&mut sprite.transformation, delta);
 +            sprite.fade.translate(delta.x);
          }
          Primitive::SubpixelSprite(sprite) => {
              mv(&mut sprite.bounds);
-             mv(&mut sprite.content_mask.bounds);
+             mask(&mut sprite.content_mask.bounds);
              translate_transformation(&mut sprite.transformation, delta);
 +            sprite.fade.translate(delta.x);
          }
          Primitive::PolychromeSprite(sprite) => {
              mv(&mut sprite.bounds);
-             mv(&mut sprite.content_mask.bounds);
+             mask(&mut sprite.content_mask.bounds);
 +            sprite.fade.translate(delta.x);
          }
          Primitive::Surface(surface) => {
              mv(&mut surface.bounds);
 diff --git a/crates/gpui/src/fast/layers/tiles.rs b/crates/gpui/src/fast/layers/tiles.rs
-index 2be86113e..df53ec0b7 100644
+index 9d0b28d92..117fb0ffa 100644
 --- a/crates/gpui/src/fast/layers/tiles.rs
 +++ b/crates/gpui/src/fast/layers/tiles.rs
-@@ -276,6 +276,7 @@ fn hash_primitive(primitive: &Primitive, tile: &Bounds<ScaledPixels>, hasher: &m
+@@ -259,6 +259,7 @@ fn hash_primitive(primitive: &Primitive, tile: &Bounds<ScaledPixels>, hasher: &m
              hash_hsla(&sprite.color, hasher);
              hash_tile(&sprite.tile, hasher);
              hash_transformation(&sprite.transformation, hasher);
@@ -122,7 +151,7 @@ index 2be86113e..df53ec0b7 100644
          }
          Primitive::SubpixelSprite(sprite) => {
              hasher.write_u8(5);
-@@ -284,6 +285,7 @@ fn hash_primitive(primitive: &Primitive, tile: &Bounds<ScaledPixels>, hasher: &m
+@@ -267,6 +268,7 @@ fn hash_primitive(primitive: &Primitive, tile: &Bounds<ScaledPixels>, hasher: &m
              hash_hsla(&sprite.color, hasher);
              hash_tile(&sprite.tile, hasher);
              hash_transformation(&sprite.transformation, hasher);
@@ -130,7 +159,7 @@ index 2be86113e..df53ec0b7 100644
          }
          Primitive::PolychromeSprite(sprite) => {
              hasher.write_u8(6);
-@@ -293,6 +295,7 @@ fn hash_primitive(primitive: &Primitive, tile: &Bounds<ScaledPixels>, hasher: &m
+@@ -276,6 +278,7 @@ fn hash_primitive(primitive: &Primitive, tile: &Bounds<ScaledPixels>, hasher: &m
              hash_mask(&sprite.content_mask, tile, hasher);
              hash_corners(&sprite.corner_radii, hasher);
              hash_tile(&sprite.tile, hasher);
@@ -138,7 +167,7 @@ index 2be86113e..df53ec0b7 100644
              // Atlas sprites keep this struct padding at zero; a dynamic
              // texture's sprite carries its content version, so a refreshed
              // texture dirties the tiles showing it.
-@@ -318,6 +321,14 @@ fn hash_f32(value: f32, hasher: &mut FxHasher) {
+@@ -301,6 +304,14 @@ fn hash_f32(value: f32, hasher: &mut FxHasher) {
      hasher.write_u32(value.to_bits());
  }
  
@@ -194,10 +223,10 @@ index 1b1c8eab2..f39146813 100644
          pad: 0,
          grayscale: false.into(),
 diff --git a/crates/gpui/src/fast/rounded_clip_scene.rs b/crates/gpui/src/fast/rounded_clip_scene.rs
-index 1dbe8fbb1..6a5208805 100644
+index dbb33682d..55648c297 100644
 --- a/crates/gpui/src/fast/rounded_clip_scene.rs
 +++ b/crates/gpui/src/fast/rounded_clip_scene.rs
-@@ -94,6 +94,7 @@ pub(crate) fn compile(scene: &mut Scene) {
+@@ -101,6 +101,7 @@ pub(crate) fn compile(scene: &mut Scene) {
                      dirty_tiles: Vec::new(),
                  });
                  parent.insert_primitive(PolychromeSprite {
@@ -206,10 +235,10 @@ index 1dbe8fbb1..6a5208805 100644
                      pad: 0,
                      grayscale: false.into(),
 diff --git a/crates/gpui/src/fast/tests/layers.rs b/crates/gpui/src/fast/tests/layers.rs
-index b124a4f50..470313843 100644
+index cdce1dda3..edba3480a 100644
 --- a/crates/gpui/src/fast/tests/layers.rs
 +++ b/crates/gpui/src/fast/tests/layers.rs
-@@ -379,6 +379,7 @@ fn translation_moves_every_position_a_primitive_carries() {
+@@ -478,6 +478,7 @@ fn translation_moves_every_position_a_primitive_carries() {
          translation: [5. + 4., 6. - 10.],
      };
      let mono = MonochromeSprite {
@@ -217,7 +246,7 @@ index b124a4f50..470313843 100644
          order: 0,
          animation: Default::default(),
          bounds: sp(1., 2., 3., 4.),
-@@ -410,6 +411,7 @@ fn translation_moves_every_position_a_primitive_carries() {
+@@ -509,6 +510,7 @@ fn translation_moves_every_position_a_primitive_carries() {
      assert_eq!(moved.transformation, TransformationMatrix::unit());
  
      let subpixel = SubpixelSprite {
@@ -225,7 +254,7 @@ index b124a4f50..470313843 100644
          order: 0,
          pad: 0,
          bounds: sp(1., 2., 3., 4.),
-@@ -426,6 +428,7 @@ fn translation_moves_every_position_a_primitive_carries() {
+@@ -525,6 +527,7 @@ fn translation_moves_every_position_a_primitive_carries() {
      assert_eq!(moved.transformation, expected);
  
      let poly = PolychromeSprite {
@@ -233,7 +262,7 @@ index b124a4f50..470313843 100644
          order: 0,
          pad: 0,
          grayscale: false.into(),
-@@ -1701,6 +1704,7 @@ mod footprints {
+@@ -1813,6 +1816,7 @@ mod footprints {
          // A 70 px square ending 2 px short of tile (1, 0), turned an eighth
          // around its centre (475, 135): its corners reach x = 524.5.
          MonochromeSprite {
@@ -282,10 +311,10 @@ index 135834b12..fba30bafd 100644
                              pad: 0,
                              grayscale: false.into(),
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index cca695572..d7059e4c5 100644
+index d2e081d64..9f2931eca 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
-@@ -572,14 +572,17 @@ impl Primitive {
+@@ -556,14 +556,17 @@ impl Primitive {
              Self::MonochromeSprite(sprite) => {
                  sprite.content_mask = scale.mask(sprite.content_mask);
                  sprite.transformation = scale.matrix().compose(sprite.transformation);
@@ -303,7 +332,7 @@ index cca695572..d7059e4c5 100644
              }
              Self::Surface(surface) => {
                  geometry!(surface);
-@@ -1168,6 +1171,56 @@ impl Default for TransformationMatrix {
+@@ -1152,6 +1155,56 @@ impl Default for TransformationMatrix {
      }
  }
  
@@ -360,7 +389,7 @@ index cca695572..d7059e4c5 100644
  #[derive(Copy, Clone, Debug)]
  #[repr(C)]
  #[expect(missing_docs)]
-@@ -1179,6 +1232,8 @@ pub struct MonochromeSprite {
+@@ -1163,6 +1216,8 @@ pub struct MonochromeSprite {
      pub content_mask: ContentMask<ScaledPixels>,
      pub color: Hsla,
      pub transformation: TransformationMatrix,
@@ -369,7 +398,7 @@ index cca695572..d7059e4c5 100644
  }
  
  /// Refers to an animation of the scene a sprite is inserted into.
-@@ -1246,6 +1301,8 @@ pub struct SubpixelSprite {
+@@ -1230,6 +1285,8 @@ pub struct SubpixelSprite {
      pub content_mask: ContentMask<ScaledPixels>,
      pub color: Hsla,
      pub transformation: TransformationMatrix,
@@ -378,7 +407,7 @@ index cca695572..d7059e4c5 100644
  }
  
  impl From<SubpixelSprite> for Primitive {
-@@ -1266,6 +1323,8 @@ pub struct PolychromeSprite {
+@@ -1250,6 +1307,8 @@ pub struct PolychromeSprite {
      pub bounds: Bounds<ScaledPixels>,
      pub content_mask: ContentMask<ScaledPixels>,
      pub corner_radii: Corners<ScaledPixels>,
@@ -679,7 +708,7 @@ index f4081661f..146eaf2cc 100644
              pad: 0,
              grayscale: false.into(),
 diff --git a/crates/gpui_renderer_d3d11/src/fast/layers/tests.rs b/crates/gpui_renderer_d3d11/src/fast/layers/tests.rs
-index cc6f2aab5..2bbcad7a3 100644
+index ced2f8e85..e035d5b36 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/layers/tests.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/layers/tests.rs
 @@ -270,6 +270,7 @@ fn composited_scene(
@@ -730,7 +759,7 @@ index cc6f2aab5..2bbcad7a3 100644
          order: 0,
          animation: Default::default(),
          bounds: sp(204. + ox, 334. + oy, 16., 16.),
-@@ -1343,6 +1349,7 @@ fn image_cover_tile(harness: &Harness, id: usize, opaque: bool) -> AtlasTile {
+@@ -1358,6 +1364,7 @@ fn image_cover_tile(harness: &Harness, id: usize, opaque: bool) -> AtlasTile {
  
  fn image_cover(tile: AtlasTile, bounds: Bounds<ScaledPixels>, opacity: f32) -> PolychromeSprite {
      PolychromeSprite {
@@ -738,7 +767,7 @@ index cc6f2aab5..2bbcad7a3 100644
          order: 0,
          pad: 0,
          grayscale: false.into(),
-@@ -1715,6 +1722,7 @@ fn turned_sprite_scene(harness: &Harness, angle: f32) -> Scene {
+@@ -1754,6 +1761,7 @@ fn turned_sprite_scene(harness: &Harness, angle: f32) -> Scene {
      let (sin, cos) = angle.sin_cos();
      let (cx, cy) = (400. + 60., 400. + 60.);
      scene.insert_primitive(MonochromeSprite {
@@ -746,7 +775,7 @@ index cc6f2aab5..2bbcad7a3 100644
          order: 0,
          animation: Default::default(),
          bounds: sp(400., 400., 120., 120.),
-@@ -1832,6 +1840,7 @@ fn transformed_sprite_scene(
+@@ -1871,6 +1879,7 @@ fn transformed_sprite_scene(
      scene.insert_primitive(quad(sp(0., 0., 1024., 1024.), Hsla::from(rgba(0x101418ff))));
      if let Some((transformation, color)) = sprite {
          scene.insert_primitive(MonochromeSprite {
@@ -754,7 +783,7 @@ index cc6f2aab5..2bbcad7a3 100644
              order: 0,
              animation: Default::default(),
              bounds: sp(200., 200., 120., 120.),
-@@ -1942,6 +1951,7 @@ fn clip_with_turned_sprite(
+@@ -1981,6 +1990,7 @@ fn clip_with_turned_sprite(
          // Near the clip's right edge: turned, its corners pass the edge.
          let bounds = sp(side * 0.55, side * 0.3, side * 0.4, side * 0.4);
          child.insert_primitive(MonochromeSprite {
@@ -1075,10 +1104,10 @@ index 47d028330..cf89caf97 100644
      return out;
  }
 diff --git a/crates/gpui_renderer_wgpu/src/shaders_webgl.wgsl b/crates/gpui_renderer_wgpu/src/shaders_webgl.wgsl
-index 6ad3efea4..7de396d0b 100644
+index 72cf6f0b1..d6d906275 100644
 --- a/crates/gpui_renderer_wgpu/src/shaders_webgl.wgsl
 +++ b/crates/gpui_renderer_wgpu/src/shaders_webgl.wgsl
-@@ -259,7 +259,7 @@ fn load_underline(instance_id: u32) -> Underline {
+@@ -265,7 +265,7 @@ fn load_underline(instance_id: u32) -> Underline {
  }
  
  fn load_mono_sprite(instance_id: u32) -> MonochromeSprite {
@@ -1087,7 +1116,7 @@ index 6ad3efea4..7de396d0b 100644
      return MonochromeSprite(
          read_word(&cursor),
          read_word(&cursor),
-@@ -268,11 +268,12 @@ fn load_mono_sprite(instance_id: u32) -> MonochromeSprite {
+@@ -274,11 +274,12 @@ fn load_mono_sprite(instance_id: u32) -> MonochromeSprite {
          read_bounds(&cursor),
          read_hsla(&cursor),
          read_transformation(&cursor),
@@ -1101,7 +1130,7 @@ index 6ad3efea4..7de396d0b 100644
      return PolychromeSprite(
          read_word(&cursor),
          read_word(&cursor),
-@@ -282,5 +283,10 @@ fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
+@@ -288,5 +289,10 @@ fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
          read_bounds(&cursor),
          read_bounds(&cursor),
          read_corners(&cursor),
@@ -1113,10 +1142,10 @@ index 6ad3efea4..7de396d0b 100644
 +    return array<f32, 4>(read_f32(cursor), read_f32(cursor), read_f32(cursor), read_f32(cursor));
 +}
 diff --git a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
-index 6c4d4ada5..d4c03be05 100644
+index cc7ddbb69..f13264a92 100644
 --- a/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
-@@ -3100,9 +3100,9 @@ mod tests {
+@@ -3097,9 +3097,9 @@ mod tests {
          assert_eq!(std::mem::size_of::<PathCurve>(), 10 * 4);
          assert_eq!(std::mem::size_of::<PathPaint>(), 28 * 4);
          assert_eq!(std::mem::size_of::<Underline>(), 16 * 4);

@@ -277,9 +277,14 @@ impl MultiPageState {
             }
             if previous.space == group.space && previous.tabs() == group.tabs() {
                 let active_tab = previous.active != group.active;
+                // The browser places the pages. A divider that follows the
+                // pointer changes nothing that is drawn here.
+                let multi_page = active_tab
+                    || previous.layout != group.layout
+                    || previous.topology != group.topology;
                 *previous = group;
                 return Ok(MultiPageChange {
-                    multi_page: true,
+                    multi_page,
                     tabs: false,
                     active_tab,
                 });

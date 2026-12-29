@@ -30,11 +30,20 @@ pub struct Image {
     pub generation: u32,
 }
 
-/// Browser-owned images and the IDs awaiting eviction from view caches.
+/// The images that came and went since the views last asked.
+#[derive(Debug, Default)]
+pub struct ImageChanges {
+    pub sent: Vec<ImageId>,
+    pub dropped: Vec<ImageId>,
+    /// An image got new pixels under the ID it had.
+    pub replaced: bool,
+}
+
+/// Browser-owned images and the changes the views haven't followed yet.
 #[derive(Debug, Default)]
 pub struct ImageStore {
     images: HashMap<ImageId, Image>,
-    dropped: Vec<ImageId>,
+    changes: ImageChanges,
     generation: u32,
 }
 
@@ -62,6 +71,7 @@ impl ImageStore {
         let row_bytes = width * BYTES_PER_PIXEL;
 
         self.generation = self.generation.wrapping_add(1);
+        self.changes.replaced |= self.images.contains_key(&id);
         let image = self.images.entry(id).or_insert_with(|| Image {
             id,
             width,
@@ -79,14 +89,15 @@ impl ImageStore {
         }
 
         // A re-sent ID is live again and must survive pending cache evictions.
-        self.dropped.retain(|dropped| *dropped != id);
+        self.changes.dropped.retain(|dropped| *dropped != id);
+        self.changes.sent.push(id);
         true
     }
 
     /// Removes a live image and records the eviction.
     pub fn drop_image(&mut self, id: ImageId) {
         if self.images.remove(&id).is_some() {
-            self.dropped.push(id);
+            self.changes.dropped.push(id);
         }
     }
 
@@ -96,14 +107,8 @@ impl ImageStore {
         self.images.get(&id)
     }
 
-    /// IDs dropped since the view last consumed pending evictions.
-    #[must_use]
-    pub fn dropped(&self) -> &[ImageId] {
-        &self.dropped
-    }
-
-    /// Clears the evictions after the view consumes them.
-    pub fn clear_dropped(&mut self) {
-        self.dropped.clear();
+    /// Takes what changed since the last call.
+    pub(super) fn take_changes(&mut self) -> ImageChanges {
+        std::mem::take(&mut self.changes)
     }
 }

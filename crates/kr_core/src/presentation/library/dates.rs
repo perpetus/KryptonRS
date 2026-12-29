@@ -24,6 +24,10 @@ pub trait LibraryCalendar {
     fn moment_text(&self, _unix_seconds: i64) -> Option<String> {
         None
     }
+
+    /// Loads what the texts need, off the UI thread, before the first one is
+    /// drawn.
+    fn prepare(&self) {}
 }
 
 /// A validated proleptic-Gregorian civil date.

@@ -8,7 +8,7 @@ use kr_core::model::{
     ui_text::library::LibraryText,
 };
 use kr_ui::{
-    ActiveTheme as _, Icon, IconView,
+    ActiveTheme as _, Icon, IconView, SpriteIcon,
     color::with_opacity,
     tokens::{
         library::LIBRARY,
@@ -105,7 +105,10 @@ impl MediaSection {
                 div()
                     .size(LIBRARY.opt_in_icon_size)
                     .mb(LIBRARY.opt_in_icon_gap)
-                    .child(self.sprite.clone()),
+                    .child(SpriteIcon::placed(
+                        self.sprite.clone(),
+                        LIBRARY.opt_in_icon_size,
+                    )),
             )
             .child(
                 div()

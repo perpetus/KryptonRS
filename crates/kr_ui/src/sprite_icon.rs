@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, Corners, DevicePixels, Global, ImageFrame, IntoElement, Pixels, Render,
-    RenderImage, Rgba, Size, SvgRenderer, SvgSize, Task, Window, canvas, point, px, size,
+    App, Bounds, Context, Corners, DevicePixels, Entity, Global, ImageFrame, IntoElement, Pixels,
+    Render, RenderImage, Rgba, Size, StyleRefinement, SvgRenderer, SvgSize, Task, Window, canvas,
+    point, px, size,
 };
 
 use crate::assets::library_sprite_svg;
@@ -252,6 +253,12 @@ impl SpriteIcon {
             step_task: None,
             last_image: None,
         }
+    }
+
+    /// Places the icon at `size`, the one it was made with, so a playing
+    /// sprite redraws itself and not the bar around it.
+    pub fn placed(icon: Entity<Self>, size: Pixels) -> impl IntoElement {
+        icon.cached(StyleRefinement::default().flex_none().size(size))
     }
 
     /// Updates theme stroke, fill, and dark-mode Library glow flags

@@ -1,8 +1,8 @@
-//! Windows surface subclass lifetime and popup visibility.
+//! Chrome window registration, messages and popup visibility.
 #![expect(unsafe_code, reason = "Win32 input integration on the host UI thread")]
 
 use super::frame::{beside_library, frame_hit};
-use super::{ROUTER, Route, route};
+use super::{ROUTER, Route, route, surface_hook};
 use crate::{
     input::{InputState, SurfaceKind},
     platform::window_key,
@@ -14,7 +14,6 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::{
         Controls::WM_MOUSELEAVE,
-        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
             HTTRANSPARENT, IsWindowVisible, WM_ACTIVATE, WM_ACTIVATEAPP, WM_CANCELMODE,
             WM_CAPTURECHANGED, WM_CLOSE, WM_KEYDOWN, WM_NCDESTROY, WM_NCHITTEST, WM_NCMOUSELEAVE,
@@ -22,8 +21,6 @@ use windows::Win32::{
         },
     },
 };
-
-pub(crate) const SURFACE_SUBCLASS: usize = 2;
 
 pub(crate) struct SurfaceRegistration {
     hwnd: HWND,
@@ -35,10 +32,7 @@ impl SurfaceRegistration {
         if ROUTER.with_borrow(|router| router.surfaces.contains_key(window_key(hwnd))) {
             return Err(io::Error::other("the chrome surface is already registered"));
         }
-        // SAFETY: GPUI just created this surface on the calling UI thread.
-        if !unsafe { SetWindowSubclass(hwnd, Some(surface_proc), SURFACE_SUBCLASS, 0) }.as_bool() {
-            return Err(io::Error::other("could not subclass the chrome surface"));
-        }
+        surface_hook::install(hwnd)?;
         // Retained `AnchoredPopup` windows (`patch 0010`) keep their registration
         // across hides; `visible` counts only open/shown grabbing popups.
         let initially_visible = kind == SurfaceKind::GrabbingPopup
@@ -68,8 +62,7 @@ pub(crate) fn remove_surface(hwnd: HWND, identity: Option<&Rc<()>>) {
     let surface =
         ROUTER.with_borrow_mut(|router| router.surfaces.remove(window_key(hwnd), identity));
     let Some(surface) = surface else { return };
-    // SAFETY: Only registered HWNDs have this subclass, all on the current thread.
-    let _removed = unsafe { RemoveWindowSubclass(hwnd, Some(surface_proc), SURFACE_SUBCLASS) };
+    surface_hook::remove(hwnd);
     if surface.kind == SurfaceKind::GrabbingPopup
         && surface.visible
         && let Some(owner) = surface.owner.upgrade()
@@ -137,13 +130,14 @@ fn popup_rests(hwnd: HWND) -> bool {
     ROUTER.with_borrow(|router| router.surfaces.rests(window_key(hwnd)))
 }
 
-pub(crate) unsafe extern "system" fn surface_proc(
+/// Answers a chrome window's message, or leaves it to the window's own
+/// procedure, which `next` calls.
+pub(super) fn surface_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    _: usize,
-    _: usize,
+    next: impl FnOnce() -> LRESULT,
 ) -> LRESULT {
     {
         trace_boost_surface_message(hwnd, message, wparam, lparam);
@@ -213,8 +207,8 @@ pub(crate) unsafe extern "system" fn surface_proc(
         }
         _ => {}
     }
-    // SAFETY: All other behavior belongs to GPUI's window procedure.
-    let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    // All other behavior belongs to GPUI's window procedure.
+    let result = next();
     if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN)
         && let Some(Route { owner, .. }) = route(hwnd)
     {

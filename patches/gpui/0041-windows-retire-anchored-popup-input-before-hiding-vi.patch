@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 05:34:35 +0530
-Subject: [PATCH 41/71] windows: retire anchored popup input before hiding
+Subject: [PATCH 41/99] windows: retire anchored popup input before hiding
  visuals
 
 ---
@@ -45,10 +45,10 @@ index a214fc28e..551083ae5 100644
      /// pointer routing stay with the live windows throughout the exit.
      pub fn play_anchored_popup_exit(
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 0abdbf2fa..1707e0370 100644
+index 24e08f9de..31feabdca 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
-@@ -1505,6 +1505,24 @@ impl PlatformWindow for WindowsWindow {
+@@ -1508,6 +1508,24 @@ impl PlatformWindow for WindowsWindow {
          }
      }
  

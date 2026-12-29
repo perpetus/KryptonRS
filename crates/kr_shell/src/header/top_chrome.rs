@@ -25,6 +25,7 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, FadeTextCache, FocusStop, HoverFill, Icon, IconButton, IconRole, SpriteIcon,
+    tokens::library::LIBRARY,
 };
 
 use crate::{
@@ -343,7 +344,10 @@ fn render_toolbar_row(
                     hover(hovered, window, cx);
                 }),
                 None => el
-                    .child(library_sprite)
+                    .child(SpriteIcon::placed(
+                        library_sprite,
+                        LIBRARY.button_sprite_tile,
+                    ))
                     .on_hover(move |hovered, _, cx| sprite_hover(*hovered, cx)),
             });
         FocusStop::new(button, radius)

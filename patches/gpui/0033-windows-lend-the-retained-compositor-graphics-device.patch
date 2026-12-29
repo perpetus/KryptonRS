@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 21:19:24 +0530
-Subject: [PATCH 33/71] windows: lend the retained compositor graphics device
+Subject: [PATCH 33/99] windows: lend the retained compositor graphics device
 
 ---
  crates/gpui/src/fast/composition.rs              | 14 ++++++++++++++
@@ -83,10 +83,10 @@ index bb0bdd820..49614eff3 100644
      window: &WindowsWindow,
      surface: gpui::CompositionSurfaceId,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 272fa0778..f56adc6e3 100644
+index 87ac0d610..fd9058ab2 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
-@@ -1416,6 +1416,14 @@ impl PlatformWindow for WindowsWindow {
+@@ -1419,6 +1419,14 @@ impl PlatformWindow for WindowsWindow {
          crate::fast::composition::update_system_visual_handle(self, surface, update)
      }
  

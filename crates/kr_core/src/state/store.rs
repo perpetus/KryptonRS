@@ -43,7 +43,7 @@ use crate::{
         dictation::DictationState,
         find_bar::FindBarState,
         folder_state::FolderState,
-        image_store::ImageStore,
+        image_store::{ImageChanges, ImageStore},
         inbox::InboxState,
         library::LibraryState,
         loading_state::NavigationState,
@@ -112,6 +112,9 @@ pub enum Dirty {
     Inbox = 1 << 25,
     Dialogs = 1 << 26,
     FindBar = 1 << 27,
+    /// What a tab shows changed, but not its place or the list:
+    /// [`Store::take_detailed_tabs`] names the tabs.
+    TabDetails = 1 << 28,
 }
 
 impl Flag for Dirty {
@@ -128,6 +131,7 @@ pub type Changes = Flags<Dirty>;
 #[derive(Debug, Default)]
 pub struct Store {
     tabs: TabsState,
+    detailed_tabs: Vec<TabId>,
     folders: FolderState,
     navigation: NavigationState,
     multi_page: MultiPageState,
@@ -167,6 +171,11 @@ impl Store {
     #[must_use]
     pub const fn tabs(&self) -> &TabsState {
         &self.tabs
+    }
+
+    /// Takes the tabs behind [`Dirty::TabDetails`] since the last call.
+    pub fn take_detailed_tabs(&mut self) -> Vec<TabId> {
+        std::mem::take(&mut self.detailed_tabs)
     }
 
     /// Browser folder metadata used by the tab and folder presenters.
@@ -240,6 +249,11 @@ impl Store {
     #[must_use]
     pub const fn images(&self) -> &ImageStore {
         &self.images
+    }
+
+    /// Takes the images that came and went since the last call.
+    pub fn take_image_changes(&mut self) -> ImageChanges {
+        self.images.take_changes()
     }
 
     /// Active-page navigation and progress.

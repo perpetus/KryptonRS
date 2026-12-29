@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 14:58:16 +0530
+Subject: [PATCH 86/99] wayland: Move a kept popup to another parent window
+
+A kept popup is shown again with the parent the caller names now. The
+window it first opened from can be hidden by then, and mapping it to
+that window or refusing the new one left the popup closed for good.
+A popup role belongs to one parent, so the popup is hidden first and
+gets a new role from the new parent.
+---
+ .../src/linux/wayland/client.rs               | 12 ++++++
+ .../src/linux/wayland/window/anchored.rs      | 37 +++++++++++++++++--
+ 2 files changed, 45 insertions(+), 4 deletions(-)
+
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index 495474929..583a21c42 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -712,6 +712,18 @@ impl WaylandClientStatePtr {
+         self.try_get_client()?.borrow().windows.get(id).cloned()
+     }
+ 
++    pub(super) fn find_window_by_handle(
++        &self,
++        handle: AnyWindowHandle,
++    ) -> Option<WaylandWindowStatePtr> {
++        self.try_get_client()?
++            .borrow()
++            .windows
++            .values()
++            .find(|window| window.handle() == handle)
++            .cloned()
++    }
++
+     #[cfg(target_os = "linux")]
+     pub(super) fn hosted_windows(
+         &self,
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs b/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
+index 5ee1857df..b5e87971f 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
+@@ -412,12 +412,45 @@ impl WaylandWindowStatePtr {
+         }
+     }
+ 
++    /// Moves a kept popup to another parent window. A popup's role belongs to one parent, so this
++    /// hides the popup until it is mapped again.
++    fn change_popup_parent(&self, parent: AnyWindowHandle) -> anyhow::Result<()> {
++        let (client, previous, surface_id) = {
++            let state = self.state.borrow();
++            let Some(previous) = state
++                .parent
++                .as_ref()
++                .filter(|_| matches!(&state.surface_state, WaylandSurfaceState::Popup(_)))
++            else {
++                return Ok(());
++            };
++            if previous.handle() == parent {
++                return Ok(());
++            }
++            (state.client.clone(), previous.clone(), state.surface.id())
++        };
++        let parent = client
++            .find_window_by_handle(parent)
++            .ok_or_else(|| anyhow::anyhow!("Wayland popup parent window not found"))?;
++        self.hide_popup();
++        let blocking = previous
++            .state
++            .borrow_mut()
++            .children
++            .remove(&surface_id)
++            .unwrap_or_default();
++        parent.add_child(surface_id, blocking);
++        self.state.borrow_mut().parent = Some(parent);
++        Ok(())
++    }
++
+     pub(super) fn show_popup(
+         &self,
+         options: &PopupOptions,
+         size: Size<Pixels>,
+         focus: bool,
+     ) -> anyhow::Result<()> {
++        self.change_popup_parent(options.parent)?;
+         let mut state = self.state.borrow_mut();
+         let state = &mut *state;
+         let Some(parent) = state.parent.as_ref() else {
+@@ -426,10 +459,6 @@ impl WaylandWindowStatePtr {
+         let WaylandSurfaceState::Popup(popup) = &mut state.surface_state else {
+             return Ok(());
+         };
+-        anyhow::ensure!(
+-            options.parent == parent.handle(),
+-            "retained Wayland popup parent changed"
+-        );
+         popup.options = options.clone();
+         if popup.role.is_some() {
+             if self.is_configured() {

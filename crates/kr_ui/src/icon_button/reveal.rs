@@ -10,7 +10,7 @@ use std::{
 };
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, ElementId, Entity, Render, Window, div};
+use gpui::{AnyElement, App, Context, ElementId, Entity, Render, StyleRefinement, Window, div};
 
 use super::{ClickHandler, Face};
 use crate::{ActiveTheme as _, HoverLink, hover_fill::Level, tokens::tabs::TAB_HOVER};
@@ -43,6 +43,7 @@ pub(super) fn button(
     cx: &mut App,
 ) -> AnyElement {
     let key = ElementId::from((face.id.clone(), "reveal"));
+    let place = StyleRefinement::default().flex_none().size(face.side(cx));
     let shown = Shown { face, link };
     let held = window.use_keyed_state(key, cx, |_, cx| {
         let handler = Rc::default();
@@ -72,7 +73,7 @@ pub(super) fn button(
             });
         });
     }
-    reveal.into_any_element()
+    reveal.cached(place).into_any_element()
 }
 
 struct Reveal {
@@ -102,7 +103,7 @@ impl Render for Reveal {
             window.request_animation_frame();
         }
 
-        let place = div().flex_none().size(face.side(cx));
+        let place = div().size_full();
         if level <= 0.0 && !running {
             return place;
         }

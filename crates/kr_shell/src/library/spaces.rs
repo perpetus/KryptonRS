@@ -32,6 +32,7 @@ use super::colors::LibraryColors;
 use crate::{
     ChromeSurface, ShellSession, TextInputSurface,
     chrome::{backdrop::sync_backdrop_surface, gradient_renderer::GradientSurface},
+    session::TabDetails,
     workspace::icon_picker::WorkspaceIconPicker,
 };
 
@@ -130,6 +131,9 @@ impl SpacesSection {
         let subscriptions = vec![
             cx.observe(&library, move |this, _, cx| refresh(this, cx)),
             cx.observe(&sidebar, move |this, _, cx| refresh(this, cx)),
+            cx.subscribe(&sidebar, move |this, _, _: &TabDetails, cx| {
+                refresh(this, cx);
+            }),
         ];
         let icon_picker = cx.new(|cx| {
             WorkspaceIconPicker::new("library-space-icon", weak.clone(), host, true, false, cx)

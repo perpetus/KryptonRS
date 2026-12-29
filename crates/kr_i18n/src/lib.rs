@@ -9,6 +9,7 @@
 //! go through here.
 
 mod argument;
+mod kept;
 mod locale;
 
 use std::{
@@ -22,6 +23,7 @@ use gpui::SharedString;
 
 pub use argument::Argument;
 pub use fluent_bundle::FluentArgs;
+pub use kept::KeptText;
 pub use locale::{active_locale, set_locale};
 
 use crate::locale::{ENGLISH, LOCALE_COUNT, LOCALES, active_index};
@@ -53,9 +55,10 @@ static MISSING: Mutex<BTreeSet<Box<str>>> = Mutex::new(BTreeSet::new());
 /// ```
 #[macro_export]
 macro_rules! t {
-    ($id:literal) => {
-        $crate::text($id)
-    };
+    ($id:literal) => {{
+        static TEXT: $crate::KeptText = $crate::KeptText::new();
+        TEXT.get($id)
+    }};
     ($id:literal, $($name:ident = $value:expr),+ $(,)?) => {{
         let mut arguments = $crate::FluentArgs::new();
         $(

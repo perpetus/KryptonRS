@@ -1,29 +1,54 @@
 //! Shared browser-decoded [`RenderImage`] cache keyed by `(ImageId, generation)`.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use gpui::{ImageFrame, RenderImage};
-use kr_core::{core::ids::ImageId, state::image_store::ImageStore};
+use kr_core::{
+    core::ids::ImageId,
+    state::image_store::{ImageChanges, ImageStore},
+};
 
 /// Browser-decoded image cache keyed by `(ImageId, generation)`.
 #[derive(Default)]
 pub(crate) struct StoreImageCache {
     entries: HashMap<ImageId, (u32, Arc<RenderImage>)>,
+    /// Images a view asked for before the browser sent them.
+    awaited: HashSet<ImageId>,
 }
 
 impl StoreImageCache {
-    /// Removes entries invalidated by [`ImageStore::dropped`] or no longer in `store`.
+    /// Removes entries that are no longer in `store`.
     pub(crate) fn reconcile(&mut self, store: &ImageStore) {
-        for dropped_id in store.dropped() {
-            self.entries.remove(dropped_id);
-        }
         self.entries.retain(|id, _| store.find(*id).is_some());
+    }
+
+    /// Follows `changes` and tells whether a view has something new to draw.
+    ///
+    /// The browser sends an image before anything refers to it and drops it after nothing does,
+    /// so nearly every change waits for the record that shows it.
+    pub(crate) fn follow(&mut self, changes: &ImageChanges) -> bool {
+        for id in &changes.dropped {
+            self.entries.remove(id);
+            self.awaited.remove(id);
+        }
+        let mut awaited = false;
+        for id in &changes.sent {
+            awaited |= self.awaited.remove(id);
+        }
+        awaited || changes.replaced
     }
 
     /// Resolves `id` from `store`, decoding a BGRA [`RenderImage`] on cache
     /// miss or generation change.
     pub(crate) fn resolve(&mut self, id: ImageId, store: &ImageStore) -> Option<Arc<RenderImage>> {
-        let image = store.find(id)?;
+        let Some(image) = store.find(id) else {
+            self.awaited.insert(id);
+            return None;
+        };
         if let Some((generation, cached)) = self.entries.get(&id)
             && *generation == image.generation
         {

@@ -72,8 +72,13 @@ pub(crate) mod native_titlebar {
         ) -> Option<NativeTitleBarMetrics> {
             None
         }
+        /// No drag leaves caption regions behind.
+        pub(crate) fn missed_areas(&self) -> bool {
+            false
+        }
+
         /// Native frame metrics are unavailable.
-        pub(crate) fn refresh_from_frame(&self) -> Option<NativeTitleBarMetrics> {
+        pub(crate) fn refresh_from_frame(&self, _dragged: bool) -> Option<NativeTitleBarMetrics> {
             None
         }
         /// No native caption resource needs release.

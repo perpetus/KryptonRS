@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 23:55:40 +0530
-Subject: [PATCH 18/71] windows: compose external text and URL drop fallback
+Subject: [PATCH 18/99] windows: compose external text and URL drop fallback
  with IDropTarget
 
 Allow windows to register a fallback handler for external text and URL drags sharing the existing RegisterDragDrop registration instead of colliding with DRAGDROP_E_ALREADYREGISTERED. Keep CF_HDROP handling unchanged and report DROPEFFECT_NONE on DragOver when no drag format is active.
@@ -75,7 +75,7 @@ index e9445e1bf..6f56bf41c 100644
      pub fn replace_root<E>(
          &mut self,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 63a069d87..861d705fd 100644
+index 8e9574d89..e6698a305 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -8,7 +8,7 @@ use std::{
@@ -101,7 +101,7 @@ index 63a069d87..861d705fd 100644
              SystemServices::*,
          },
          UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
-@@ -104,6 +109,8 @@ pub(crate) struct WindowsWindowState {
+@@ -105,6 +110,8 @@ pub(crate) struct WindowsWindowState {
      /// `WM_GPUI_START_EXTERNAL_DRAG` to start the OS drag outside of GPUI's update.
      pub(crate) pending_external_drag: RefCell<Option<Owned<HGLOBAL>>>,
      pub(crate) explicit_file_drag: crate::fast::external_file_drag::FileDragState,
@@ -110,7 +110,7 @@ index 63a069d87..861d705fd 100644
  }
  
  pub(crate) struct WindowsWindowInner {
-@@ -225,6 +232,7 @@ impl WindowsWindowState {
+@@ -227,6 +234,7 @@ impl WindowsWindowState {
              mouse_position: Cell::new(Point::default()),
              pending_external_drag: RefCell::new(None),
              explicit_file_drag: Default::default(),
@@ -118,7 +118,7 @@ index 63a069d87..861d705fd 100644
          })
      }
  
-@@ -1566,6 +1574,13 @@ impl PlatformWindow for WindowsWindow {
+@@ -1569,6 +1577,13 @@ impl PlatformWindow for WindowsWindow {
          self.inner.post_file_drag(paths, lifecycle)
      }
  
@@ -132,7 +132,7 @@ index 63a069d87..861d705fd 100644
      fn play_system_bell(&self) {
          // MB_OK: The sound specified as the Windows Default Beep sound.
          let _ = unsafe { MessageBeep(MB_OK) };
-@@ -1636,15 +1651,139 @@ impl accesskit::ActionHandler for A11yActionHandler {
+@@ -1639,15 +1654,139 @@ impl accesskit::ActionHandler for A11yActionHandler {
  }
  
  #[implement(IDropTarget)]
@@ -275,7 +275,7 @@ index 63a069d87..861d705fd 100644
  }
  
  #[allow(non_snake_case)]
-@@ -1656,6 +1795,8 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+@@ -1659,6 +1798,8 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
          pt: &POINTL,
          pdweffect: *mut DROPEFFECT,
      ) -> windows::core::Result<()> {
@@ -284,7 +284,7 @@ index 63a069d87..861d705fd 100644
          unsafe {
              let idata_obj = pdataobj.ok()?;
              let config = FORMATETC {
-@@ -1667,6 +1808,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+@@ -1670,6 +1811,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
              };
              let cursor_position = POINT { x: pt.x, y: pt.y };
              if idata_obj.QueryGetData(&config as _) == S_OK {
@@ -292,7 +292,7 @@ index 63a069d87..861d705fd 100644
                  *pdweffect = DROPEFFECT_COPY;
                  let Some(mut idata) = idata_obj.GetData(&config as _).log_err() else {
                      return Ok(());
-@@ -1683,10 +1825,10 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+@@ -1686,10 +1828,10 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                  });
                  ReleaseStgMedium(&mut idata);
                  let mut cursor_position = cursor_position;
@@ -305,7 +305,7 @@ index 63a069d87..861d705fd 100644
                  let input = PlatformInput::FileDrop(FileDropEvent::Entered {
                      position: logical_point(
                          cursor_position.x as f32,
-@@ -1696,12 +1838,21 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+@@ -1699,12 +1841,21 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                      paths: ExternalPaths(paths),
                  });
                  self.handle_drag_drop(input);
@@ -329,7 +329,7 @@ index 63a069d87..861d705fd 100644
                  idata_obj,
                  &cursor_position,
                  *pdweffect,
-@@ -1717,34 +1868,65 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+@@ -1720,34 +1871,65 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
          pdweffect: *mut DROPEFFECT,
      ) -> windows::core::Result<()> {
          let mut cursor_position = POINT { x: pt.x, y: pt.y };
@@ -417,7 +417,7 @@ index 63a069d87..861d705fd 100644
  
          Ok(())
      }
-@@ -1758,27 +1940,57 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+@@ -1761,27 +1943,57 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
      ) -> windows::core::Result<()> {
          let idata_obj = pdataobj.ok()?;
          let mut cursor_position = POINT { x: pt.x, y: pt.y };
@@ -495,7 +495,7 @@ index 63a069d87..861d705fd 100644
  
          Ok(())
      }
-@@ -2194,7 +2406,11 @@ fn get_module_handle() -> HMODULE {
+@@ -2197,7 +2409,11 @@ fn get_module_handle() -> HMODULE {
  
  fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
      let window_handle = window.hwnd;

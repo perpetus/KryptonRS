@@ -244,6 +244,39 @@ impl RevealHoverTracker {
         decision
     }
 
+    /// The areas a pointer in the middle of the page has to reach before a
+    /// reveal can answer it. `None` while something is revealed, held open or
+    /// waiting, because then every move counts.
+    #[must_use]
+    pub fn resting(&self, input: &RevealHoverInput) -> Option<[Rect; 5]> {
+        let waiting = self.sidebar_hovered
+            || self.toolbar_hovered
+            || self.outside_hover_pending
+            || self.caption_hover_pending
+            || self.horizontal_leave != HorizontalLeave::None;
+        let shown = (input.sidebar_visible && input.sidebar_overlays)
+            || (input.toolbar_visible && input.toolbar_overlays)
+            || (input.caption_visible && input.caption_overlay);
+        if waiting
+            || shown
+            || input.keep_open
+            || input.space_creation_owns_input
+            || !input.owns_pointer
+            || !input.client.contains(input.point)
+        {
+            return None;
+        }
+        let [left, right] = input.caption_bands;
+        let areas = [
+            widen_top(input.toolbar_hover, input.client, input.toolbar_visible),
+            widen_top(input.caption_reveal, input.client, input.caption_visible),
+            widen_sidebar(input.sidebar_hover, input),
+            left,
+            right,
+        ];
+        (!areas.iter().any(|area| area.contains(input.point))).then_some(areas)
+    }
+
     /// Whether the revealed sidebar leaves with the Library that covers it.
     ///
     /// It stays only when the pointer is on it or something else holds it.

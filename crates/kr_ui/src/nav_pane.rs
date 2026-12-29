@@ -5,11 +5,12 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, ClickEvent, ElementId, IntoElement, Pixels,
-    RenderOnce, Rgba, Role, SharedString, Window, div, px,
+    AnyElement, App, Bounds, ClickEvent, ElementId, IntoElement, Pixels, RenderOnce, Rgba, Role,
+    SharedString, Window, div, point, px, size,
 };
 
 use crate::ActiveTheme as _;
+use crate::glide::{Glide, paint_box};
 use crate::icon::{IconRole, IconView};
 use crate::tokens::motion::curves;
 use crate::tokens::settings::SETTINGS;
@@ -220,7 +221,7 @@ impl RenderOnce for SettingsNavPane {
                                 }
                             })
                             .when(selected && indicated, |el| {
-                                let indicator = div()
+                                let mut indicator = div()
                                     .absolute()
                                     .left_0()
                                     .top((item_height - INDICATOR_HEIGHT) * 0.5)
@@ -229,17 +230,20 @@ impl RenderOnce for SettingsNavPane {
                                     .rounded(INDICATOR_RADIUS)
                                     .bg(accent);
                                 if animate {
-                                    el.child(
-                                        indicator.with_animation(
-                                            SharedString::from(format!("settings-nav-ind-{idx}")),
-                                            Animation::new(duration)
-                                                .with_easing(curves::ICON_PACK_SWAP.easing()),
-                                            move |ind, delta| {
-                                                let h = INDICATOR_HEIGHT * delta;
-                                                ind.top((item_height - h) * 0.5).h(h)
-                                            },
-                                        ),
-                                    )
+                                    let style = indicator.style().clone();
+                                    el.child(Glide::new(
+                                        ("settings-nav-ind", idx),
+                                        duration,
+                                        curves::ICON_PACK_SWAP.easing(),
+                                        move |progress, area, window, cx| {
+                                            let height = INDICATOR_HEIGHT * progress;
+                                            let at = Bounds::new(
+                                                point(px(0.0), (item_height - height) * 0.5),
+                                                size(INDICATOR_WIDTH, height),
+                                            );
+                                            paint_box(&style, at, area, window, cx);
+                                        },
+                                    ))
                                 } else {
                                     el.child(indicator)
                                 }

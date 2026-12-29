@@ -129,3 +129,7 @@ submodule under the Apache-2.0 license. [Source](https://github.com/longbridge/g
 The crates compiled into `ui.dll`, with their versions, sources and license
 texts, are listed in [licenses/rust-crates.txt](licenses/rust-crates.txt).
 `tools/gen_crate_licenses.py` writes it from `Cargo.lock`.
+
+The `libmimalloc-sys` crate contains Microsoft's mimalloc allocator, which is
+compiled in under the MIT license.
+[Source](https://github.com/microsoft/mimalloc) · [License](licenses/mimalloc-MIT.txt)

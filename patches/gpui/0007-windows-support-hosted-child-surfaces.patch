@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 19:13:13 +0530
-Subject: [PATCH 07/71] windows: support hosted child surfaces
+Subject: [PATCH 07/99] windows: support hosted child surfaces
 
 ---
  crates/gpui/src/platform.rs                   |  9 ++
@@ -72,10 +72,10 @@ index ce4bb3cfa..e7b7b2477 100644
          )?;
  
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index 6c4d99a2b..9963d3bde 100644
+index fa750ee7c..fbf245c6d 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
-@@ -107,10 +107,11 @@ impl WindowsWindowInner {
+@@ -109,10 +109,11 @@ impl WindowsWindowInner {
              // press, `DefWindowProc` never sees it, so the window is never activated at all.
              // So, let's eagerly activate the window.
              WM_MOUSEACTIVATE => {
@@ -91,7 +91,7 @@ index 6c4d99a2b..9963d3bde 100644
                  Some(if passive { MA_NOACTIVATE } else { MA_ACTIVATE } as isize)
              }
              WM_NCACTIVATE => self.handle_ncactivate_msg(handle, wparam, lparam),
-@@ -830,7 +831,7 @@ impl WindowsWindowInner {
+@@ -833,7 +834,7 @@ impl WindowsWindowInner {
          wparam: WPARAM,
          lparam: LPARAM,
      ) -> Option<isize> {
@@ -100,7 +100,7 @@ index 6c4d99a2b..9963d3bde 100644
              return Some(0);
          }
          if !self.hide_title_bar || self.state.is_fullscreen() {
-@@ -1133,7 +1134,7 @@ impl WindowsWindowInner {
+@@ -1136,7 +1137,7 @@ impl WindowsWindowInner {
      }
  
      fn handle_hit_test_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
@@ -172,7 +172,7 @@ index 000000000..565f76def
 +    }
 +}
 diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
-index fb0c37334..e233fdae8 100644
+index c1fd09a56..29bd34a83 100644
 --- a/crates/gpui_platform_windows/src/fast/mod.rs
 +++ b/crates/gpui_platform_windows/src/fast/mod.rs
 @@ -19,6 +19,7 @@ pub(crate) mod device_wake;
@@ -184,7 +184,7 @@ index fb0c37334..e233fdae8 100644
  pub(crate) mod minimize_restore;
  #[cfg(test)]
 diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
-index 23978d6c4..8fc191cd7 100644
+index 1c0c3e582..131e6d2fd 100644
 --- a/crates/gpui_platform_windows/src/platform.rs
 +++ b/crates/gpui_platform_windows/src/platform.rs
 @@ -81,7 +81,7 @@ pub struct WindowsPlatform {
@@ -195,12 +195,12 @@ index 23978d6c4..8fc191cd7 100644
 +    pub(crate) fast_attached: bool,
      pub(crate) popup_focus: crate::window::anchored_popup::PopupFocusTracker,
      state: WindowsPlatformState,
-     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+     pub(crate) raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 2755093c6..564348cf5 100644
+index 96905e2d0..9846d5738 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
-@@ -123,6 +123,7 @@ pub(crate) struct WindowsWindowInner {
+@@ -124,6 +124,7 @@ pub(crate) struct WindowsWindowInner {
      pub(crate) platform_window_handle: HWND,
      pub(crate) parent_hwnd: Option<HWND>,
      pub(crate) anchored_popup: Option<anchored_popup::AnchoredPopupState>,
@@ -208,7 +208,7 @@ index 2755093c6..564348cf5 100644
      windows_build_number: u32,
  }
  
-@@ -336,6 +337,7 @@ impl WindowsWindowInner {
+@@ -338,6 +339,7 @@ impl WindowsWindowInner {
              system_settings: WindowsSystemSettings::new(),
              parent_hwnd: context.parent_hwnd,
              anchored_popup: context.anchored_popup.take(),
@@ -216,7 +216,7 @@ index 2755093c6..564348cf5 100644
              windows_build_number: context.windows_build_number,
          }))
      }
-@@ -541,6 +543,7 @@ struct WindowCreateContext {
+@@ -543,6 +545,7 @@ struct WindowCreateContext {
      draw_coordinator: Rc<DrawCoordinator>,
      parent_hwnd: Option<HWND>,
      anchored_popup: Option<anchored_popup::AnchoredPopupState>,
@@ -224,7 +224,7 @@ index 2755093c6..564348cf5 100644
      border_offset: WindowBorderOffset,
      client_bounds: Bounds<DevicePixels>,
      restore_bounds: Bounds<DevicePixels>,
-@@ -573,6 +576,24 @@ impl WindowsWindow {
+@@ -575,6 +578,24 @@ impl WindowsWindow {
              graphics,
              draw_coordinator,
          } = creation_info;
@@ -249,7 +249,7 @@ index 2755093c6..564348cf5 100644
          register_window_class(icon);
          let parent_hwnd = if params.kind == WindowKind::Dialog {
              let parent_window = unsafe { GetActiveWindow() };
-@@ -589,6 +610,7 @@ impl WindowsWindow {
+@@ -591,6 +612,7 @@ impl WindowsWindow {
              None
          };
          let hide_title_bar = is_anchored_popup
@@ -257,7 +257,7 @@ index 2755093c6..564348cf5 100644
              || params
                  .titlebar
                  .as_ref()
-@@ -603,7 +625,12 @@ impl WindowsWindow {
+@@ -605,7 +627,12 @@ impl WindowsWindow {
                  .unwrap_or(""),
          );
  
@@ -271,7 +271,7 @@ index 2755093c6..564348cf5 100644
              let mut style = WS_EX_TOOLWINDOW;
              if !options.grab {
                  style |= WS_EX_NOACTIVATE;
-@@ -630,7 +657,7 @@ impl WindowsWindow {
+@@ -632,7 +659,7 @@ impl WindowsWindow {
  
              (dwexstyle, dwstyle)
          };
@@ -280,7 +280,7 @@ index 2755093c6..564348cf5 100644
              dwstyle
          } else {
              dwexstyle |= WS_EX_WINDOWEDGE;
-@@ -650,11 +677,36 @@ impl WindowsWindow {
+@@ -652,11 +679,36 @@ impl WindowsWindow {
              fullscreen,
              created,
              anchored_popup,
@@ -318,7 +318,7 @@ index 2755093c6..564348cf5 100644
              let mut client_origin = POINT::default();
              // The parent is a live tracked window on this thread.
              let _ = unsafe { ClientToScreen(parent.hwnd, &mut client_origin) };
-@@ -704,10 +756,7 @@ impl WindowsWindow {
+@@ -706,10 +758,7 @@ impl WindowsWindow {
                  bounds,
                  None,
                  created,
@@ -330,7 +330,7 @@ index 2755093c6..564348cf5 100644
              )
          } else {
              let display = if let Some(display_id) = params.display_id {
-@@ -762,16 +811,17 @@ impl WindowsWindow {
+@@ -764,16 +813,17 @@ impl WindowsWindow {
          let owner_hwnd = anchored_popup
              .as_ref()
              .map(|popup| popup.owner_hwnd)
@@ -352,7 +352,7 @@ index 2755093c6..564348cf5 100644
              min_size: params.window_min_size,
              executor,
              current_cursor,
-@@ -788,6 +838,7 @@ impl WindowsWindow {
+@@ -790,6 +840,7 @@ impl WindowsWindow {
              draw_coordinator,
              parent_hwnd,
              anchored_popup,
@@ -360,7 +360,7 @@ index 2755093c6..564348cf5 100644
              border_offset,
              client_bounds,
              restore_bounds,
-@@ -817,14 +868,18 @@ impl WindowsWindow {
+@@ -819,14 +870,18 @@ impl WindowsWindow {
          let this = this.unwrap();
  
          register_drag_drop(&this)?;
@@ -382,7 +382,7 @@ index 2755093c6..564348cf5 100644
              if params.show && options.grab && params.focus {
                  SW_SHOW
              } else {
-@@ -1085,6 +1140,9 @@ impl PlatformWindow for WindowsWindow {
+@@ -1088,6 +1143,9 @@ impl PlatformWindow for WindowsWindow {
      }
  
      fn activate(&self) {

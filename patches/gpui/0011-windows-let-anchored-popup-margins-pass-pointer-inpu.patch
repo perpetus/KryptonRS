@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 16:57:55 +0530
-Subject: [PATCH 11/71] windows: let anchored popup margins pass pointer input
+Subject: [PATCH 11/99] windows: let anchored popup margins pass pointer input
  through
 
 Store client hit bounds on the popup so native hit tests can run during layout without re-entering the application. Keep drag capture and the default full-client hit area.
@@ -44,10 +44,10 @@ index 077465598..e80cfd70d 100644
      pub fn show_anchored_popup(
          &mut self,
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index 58b31b1ef..c1ea2d118 100644
+index 2fe23c0bb..44b6b6371 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
-@@ -1142,7 +1142,26 @@ impl WindowsWindowInner {
+@@ -1145,7 +1145,26 @@ impl WindowsWindowInner {
      }
  
      fn handle_hit_test_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
@@ -76,10 +76,10 @@ index 58b31b1ef..c1ea2d118 100644
          }
          if self.state.is_fullscreen() {
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 624beef4b..5b7cd1c06 100644
+index 67e3fb5d0..bc48eb353 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
-@@ -1392,6 +1392,12 @@ impl PlatformWindow for WindowsWindow {
+@@ -1395,6 +1395,12 @@ impl PlatformWindow for WindowsWindow {
          crate::fast::popup_host::host(self)
      }
  

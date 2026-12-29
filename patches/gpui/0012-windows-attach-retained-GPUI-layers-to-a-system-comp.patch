@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 17:06:20 +0530
-Subject: [PATCH 12/71] windows: attach retained GPUI layers to a system
+Subject: [PATCH 12/99] windows: attach retained GPUI layers to a system
  compositor target
 
 Keep the existing swap chains and composition surface order, and expose updates that do not redraw the GPUI scene. Preserve the legacy presentation path when system composition is unavailable.
@@ -273,10 +273,10 @@ index 3a612b01f..2d5019cb6 100644
  pub(crate) fn create_native_surface(
      window: &WindowsWindow,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 5b7cd1c06..224a8d09f 100644
+index bc48eb353..9074c29c2 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
-@@ -320,6 +320,10 @@ impl WindowsWindowInner {
+@@ -322,6 +322,10 @@ impl WindowsWindowInner {
              context.border_offset.clone(),
          )?;
  
@@ -287,7 +287,7 @@ index 5b7cd1c06..224a8d09f 100644
          Ok(Rc::new(Self {
              hwnd,
              platform: context.platform.clone(),
-@@ -1380,6 +1384,22 @@ impl PlatformWindow for WindowsWindow {
+@@ -1383,6 +1387,22 @@ impl PlatformWindow for WindowsWindow {
          crate::fast::composition::enable_window_composition(self)
      }
  
@@ -619,18 +619,18 @@ index 9eafb521b..2f834d607 100644
      fn new(composition: &DirectComposition) -> Result<Self> {
          Ok(Self {
 diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-index 55b94c500..1631defd1 100644
+index 5594df937..49e98bf88 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-@@ -19,6 +19,7 @@ pub(crate) mod opaque_tiles;
+@@ -20,6 +20,7 @@ pub(crate) mod opaque_tiles;
  pub(crate) mod partial;
  pub mod popup_surface;
  pub(crate) mod rounded_clip;
 +pub(crate) mod system_composition;
  
- /// The D3D11 device of a session, for the window side's device-removal wake
- /// (`gpui_windows::fast::frame_schedule`).
-@@ -33,7 +34,7 @@ pub fn release_tiles(renderer: &mut crate::D3D11Renderer) {
+ use windows::Win32::Graphics::Dxgi::DXGI_RGBA;
+ 
+@@ -43,7 +44,7 @@ pub fn release_tiles(renderer: &mut crate::D3D11Renderer) {
  
  /// Whether the renderer presents through DirectComposition, which popup surfaces need.
  pub fn composes(renderer: &crate::D3D11Renderer) -> bool {
@@ -638,7 +638,7 @@ index 55b94c500..1631defd1 100644
 +    renderer.direct_composition.is_some() || renderer.system_composition.is_some()
  }
  
- /// The present trace `gpui_windows`' native tests install; `None` outside of them.
+ /// Sets what a window's swap chain shows where the window is larger than its last frame. Only for
 diff --git a/crates/gpui_renderer_d3d11/src/fast/system_composition.rs b/crates/gpui_renderer_d3d11/src/fast/system_composition.rs
 new file mode 100644
 index 000000000..561ef3f1d

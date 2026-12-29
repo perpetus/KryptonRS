@@ -21,7 +21,7 @@ impl Shell {
     /// Brings the title bar up to date with controls the chrome has measured
     /// since, then shows which joined window button the pointer is on.
     pub(crate) fn refresh_caption_input(&self, cx: &mut App) {
-        if self.snapshot.borrow().caption_input_stale() {
+        if self.snapshot.borrow().caption_input_stale() || self.titlebar.missed_areas() {
             self.sync_titlebar(cx);
         }
         #[cfg(target_os = "linux")]
@@ -58,6 +58,14 @@ impl Shell {
         if !self.titlebar.enabled() {
             return;
         }
+        #[cfg(windows)]
+        {
+            self.titlebar
+                .follow_block(self.id, &self.snapshot.borrow(), cx);
+            self.titlebar.set_dragged(
+                self.input.state().in_frame_drag() || self.session.read(cx).resizing_sidebar(),
+            );
+        }
         let reveal_settled = self.surfaces.toolbar_reveal_settled(cx);
         let changed = {
             let session = self.session.read(cx);
@@ -72,6 +80,8 @@ impl Shell {
                 reveal_settled.unwrap_or(false),
             )
         };
+        #[cfg(windows)]
+        self.titlebar.follow_drag(self.id, cx);
         // The reveal root was mid-update. Read it again once that update ends,
         // or a settled strip would keep its buttons hidden.
         if reveal_settled.is_none() && self.titlebar.awaiting_reveal() {
@@ -238,7 +248,7 @@ impl Shell {
                 // Updating content bounds resizes the host's legacy input child
                 // without `SWP_NOZORDER`, which raises it to `HWND_TOP`. Keep
                 // the SDK caption windows and chrome surfaces above it.
-                self.surfaces.restack();
+                self.surfaces.keep_stacked();
                 layout = self.snapshot.borrow().layout;
             }
 
@@ -344,12 +354,18 @@ pub(crate) fn on_titlebar_window_changed(
 }
 
 /// Restacks the steady chrome below the SDK caption windows after the frame
-/// is presented (`shell_view.cpp:3634-3648`).
-pub(crate) fn restack_surfaces(id: ShellId) {
+/// is presented (`shell_view.cpp:3634-3648`), or after a window opened in it.
+/// `captions_changed` asks for a search through all of the frame's windows.
+#[cfg(windows)]
+pub(crate) fn restack_surfaces(id: ShellId, captions_changed: bool) {
     let surfaces =
         SHELLS.with_borrow(|shells| shells.get(id).map(|shell| Rc::clone(&shell.surfaces)));
     if let Some(surfaces) = surfaces {
-        surfaces.restack();
+        if captions_changed {
+            surfaces.restack_all();
+        } else {
+            surfaces.restack();
+        }
     }
 }
 
@@ -383,7 +399,8 @@ pub(crate) fn open_surfaces_if_missed(id: ShellId) {
 pub(crate) fn refresh_titlebar_from_frame(id: ShellId) {
     let Some((app, metrics)) = SHELLS.with_borrow(|shells| {
         shells.get(id).map(|shell| {
-            let metrics = shell.titlebar.refresh_from_frame();
+            let dragged = shell.input.state().in_frame_drag();
+            let metrics = shell.titlebar.refresh_from_frame(dragged);
             (Rc::clone(&shell.app), metrics)
         })
     }) else {
@@ -423,6 +440,28 @@ pub(crate) fn on_toolbar_reveal_settled(id: ShellId) {
     reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
         with_live(id, |live| live.sync_titlebar(cx));
     });
+}
+
+/// A panel opened or closed over the bars a moment ago: they stop or start
+/// moving the window now that its first picture is out.
+#[cfg(windows)]
+pub(crate) fn on_caption_block_due(id: ShellId) {
+    let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
+        return;
+    };
+    reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
+        with_live(id, |live| {
+            live.titlebar.settle_block(&live.snapshot.borrow());
+            live.sync_titlebar(cx);
+        });
+    });
+}
+
+/// A drag that resizes the window or the sidebar is taking a while: the bars'
+/// areas catch up with it.
+#[cfg(windows)]
+pub(crate) fn on_caption_areas_due(id: ShellId) {
+    with_live(id, |live| live.titlebar.settle_areas());
 }
 
 pub(crate) fn on_popup_destroyed(id: ShellId, hwnd: NativeWindow) {

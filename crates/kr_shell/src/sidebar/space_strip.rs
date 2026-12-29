@@ -15,8 +15,8 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Entity, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Rgba, Role, ScrollDelta,
-    ScrollEvent, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, canvas, div,
-    point, px,
+    ScrollEvent, ScrollHandle, SharedString, StyleRefinement, Subscription, Task, WeakEntity,
+    Window, canvas, div, point, px,
 };
 use kr_core::{
     core::ids::SpaceId,
@@ -101,6 +101,12 @@ impl SpaceStrip {
                 cx.notify();
             }),
         }
+    }
+
+    /// The strip in the room the footer's buttons leave it. It has a view of
+    /// its own size, so a sliding icon redraws the strip and not the sidebar.
+    pub(super) fn placed(strip: Entity<Self>) -> impl IntoElement {
+        strip.cached(StyleRefinement::default().flex_1().min_w_0().h_full())
     }
 
     /// Whether an icon is being carried.
@@ -516,9 +522,7 @@ impl Render for SpaceStrip {
         let scroll = self.scroll.clone();
         div()
             .id("sidebar-workspace-footer-scroll")
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .size_full()
             .flex()
             .items_center()
             // The row scrolls sideways when swipes don't switch Spaces

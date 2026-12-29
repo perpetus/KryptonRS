@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 18:24:41 +0530
-Subject: [PATCH 37/71] Clip scrolled list content with a feathered leading
+Subject: [PATCH 37/99] Clip scrolled list content with a feathered leading
  edge
 
 ---
@@ -13,7 +13,7 @@ Subject: [PATCH 37/71] Clip scrolled list content with a feathered leading
  5 files changed, 64 insertions(+), 13 deletions(-)
 
 diff --git a/crates/gpui/src/elements/list.rs b/crates/gpui/src/elements/list.rs
-index 3f1ecdb7f..34b93a243 100644
+index 1887c806b..2095bd714 100644
 --- a/crates/gpui/src/elements/list.rs
 +++ b/crates/gpui/src/elements/list.rs
 @@ -30,6 +30,7 @@ pub fn list(
@@ -44,7 +44,7 @@ index 3f1ecdb7f..34b93a243 100644
      /// Set the sizing behavior for the list.
      pub fn with_sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self {
          self.sizing_behavior = behavior;
-@@ -1798,17 +1809,25 @@ impl Element for List {
+@@ -1830,17 +1841,25 @@ impl Element for List {
              }
          });
  
@@ -81,7 +81,7 @@ index 3f1ecdb7f..34b93a243 100644
      }
  }
 diff --git a/crates/gpui/src/fast/rounded_clip.rs b/crates/gpui/src/fast/rounded_clip.rs
-index 8af35f352..c48f0505b 100644
+index 6284e610a..d58dbcb1c 100644
 --- a/crates/gpui/src/fast/rounded_clip.rs
 +++ b/crates/gpui/src/fast/rounded_clip.rs
 @@ -171,6 +171,32 @@ pub(crate) fn blur(
@@ -146,13 +146,13 @@ index 245724094..6c65239f9 100644
  Texture2D<float4> fast_clip_shapes : register(t15);
  cbuffer FastClipParams : register(b2) {{ uint fast_clip_enabled; uint3 fast_clip_pad; }};
 diff --git a/crates/gpui_renderer_wgpu/src/fast/rounded_clip.rs b/crates/gpui_renderer_wgpu/src/fast/rounded_clip.rs
-index d8d9eb5f6..95fef962c 100644
+index 0819c238d..06aff768b 100644
 --- a/crates/gpui_renderer_wgpu/src/fast/rounded_clip.rs
 +++ b/crates/gpui_renderer_wgpu/src/fast/rounded_clip.rs
 @@ -510,7 +510,11 @@ fn fast_clip_shape(position: vec2<f32>, index: u32) -> f32 {
-             distance = max(distance, (length_q - 1.0) / max(gradient, 0.000001));
-         }
-     }
+     distance = fast_clip_corner(vec2<f32>(extent.x - local.x, local.y), vec2<f32>(horizontal.y, vertical.y), distance);
+     distance = fast_clip_corner(vec2<f32>(extent.x - local.x, extent.y - local.y), vec2<f32>(horizontal.z, vertical.z), distance);
+     distance = fast_clip_corner(vec2<f32>(local.x, extent.y - local.y), vec2<f32>(horizontal.w, vertical.w), distance);
 -    return clamp(0.5 - distance, 0.0, 1.0);
 +    let coverage = clamp(0.5 - distance, 0.0, 1.0);
 +    if (vertical.x < 0.0) {

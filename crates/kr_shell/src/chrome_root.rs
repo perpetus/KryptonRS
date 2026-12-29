@@ -29,7 +29,10 @@ use kr_core::{
 };
 use kr_ui::{
     ActiveTheme as _, FadeTextCache, focus_stop,
-    tokens::library_panel::{PANEL_IDLE_SECS, SIDEBAR_FADE_SCALE},
+    tokens::{
+        chrome::COMPACT,
+        library_panel::{PANEL_IDLE_SECS, SIDEBAR_FADE_SCALE},
+    },
 };
 
 use crate::{
@@ -92,6 +95,8 @@ struct ChromeSurfaceContent {
     library: Option<Entity<LibraryPanel>>,
     /// The quick window's bar, which stands in for the toolbar.
     quick_bar: Option<Entity<QuickBar>>,
+    /// The layout of the floating toolbar while it was last open.
+    open_toolbar: Option<ShellLayout>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -122,6 +127,7 @@ impl ChromeSurfaceContent {
             seamless_band: SeamlessBandMotion::default(),
             library: None,
             quick_bar: None,
+            open_toolbar: None,
             _subscriptions: subscriptions,
         }
     }
@@ -216,12 +222,30 @@ impl ChromeSurfaceContent {
             .into_any_element()
     }
 
-    fn render_toolbar_contents(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let (browser, layout, nav, seamless_color, horizontal_strip, library_sprite, animate) = {
+    /// The layout to draw the toolbar with. A floating bar beside vertical tabs
+    /// keeps its open one until it is gone: the hidden layout only has the strip
+    /// that brings it back, which its controls don't fit into.
+    fn toolbar_layout(&mut self, layout: &ShellLayout) -> ShellLayout {
+        if self.surface != ChromeSurface::ToolbarReveal || layout.tabs != TabLayout::Vertical {
+            return *layout;
+        }
+        if layout.toolbar_visible && layout.toolbar_overlays {
+            self.open_toolbar = Some(*layout);
+        }
+        self.open_toolbar.unwrap_or(*layout)
+    }
+
+    fn render_toolbar_contents(
+        &mut self,
+        layout: &ShellLayout,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let layout = self.toolbar_layout(layout);
+        let (browser, nav, seamless_color, horizontal_strip, library_sprite, animate) = {
             let session = self.session.read(cx);
             (
                 Rc::clone(session.browser()),
-                session.layout(),
                 session.nav_state().clone(),
                 session.seamless_page_color(),
                 session.horizontal_strip_entity(),
@@ -359,7 +383,7 @@ impl Render for ChromeSurfaceContent {
                         el.child(if layout.quick {
                             self.render_quick_bar(&layout, cx)
                         } else {
-                            self.render_toolbar_contents(window, cx)
+                            self.render_toolbar_contents(&layout, window, cx)
                         })
                     })
                     .into_any_element()
@@ -1045,6 +1069,10 @@ impl ChromeRoot {
                 };
                 let session = self.session.clone();
                 let cached = self.cached_content(bar.width, bar.height);
+                // The content covers the whole bar. The panel's border would
+                // push it in on one side and cut it off on the other.
+                let border = if flush { px(0.0) } else { COMPACT.border_width };
+                let cached = div().absolute().left(-border).top(-border).child(cached);
 
                 div()
                     .id("chrome-toolbar-reveal")

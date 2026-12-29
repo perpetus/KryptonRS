@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 10:30:18 +0530
-Subject: [PATCH 34/71] windows: retire anchored popups into a passive
+Subject: [PATCH 34/99] windows: retire anchored popups into a passive
  compositor target
 
 ---
@@ -160,10 +160,10 @@ index be5588d57..ffdc20359 100644
          {
              f(self);
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index b563b9933..381d2c7bd 100644
+index 2313c1d8e..4d412fc74 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
-@@ -351,6 +351,9 @@ impl WindowsWindowInner {
+@@ -354,6 +354,9 @@ impl WindowsWindowInner {
      }
  
      fn handle_destroy_msg(&self) -> Option<isize> {
@@ -174,7 +174,7 @@ index b563b9933..381d2c7bd 100644
          crate::fast::teardown::on_destroy(&self.state.fast_teardown, self.hwnd);
          self.destroyed.set(true);
 diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
-index 96513c1a3..231cc1807 100644
+index d2f8fec22..452649d46 100644
 --- a/crates/gpui_platform_windows/src/fast/mod.rs
 +++ b/crates/gpui_platform_windows/src/fast/mod.rs
 @@ -27,6 +27,7 @@ pub(crate) mod minimize_restore;
@@ -183,8 +183,8 @@ index 96513c1a3..231cc1807 100644
  pub(crate) mod pointer_exit;
 +pub(crate) mod popup_exit;
  pub(crate) mod popup_host;
+ pub(crate) mod resize_background;
  pub(crate) mod synthetic_italic;
- pub(crate) mod teardown;
 diff --git a/crates/gpui_platform_windows/src/fast/popup_exit.rs b/crates/gpui_platform_windows/src/fast/popup_exit.rs
 new file mode 100644
 index 000000000..96203579a
@@ -520,7 +520,7 @@ index ad3a7a8b4..c221ff0fd 100644
  
  fn make(class: PCWSTR, style: WINDOW_EX_STYLE, window: HWND, owner: HWND) -> Option<HWND> {
 diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
-index 0e24a6262..8adbfd926 100644
+index 6a90bd5fb..434c436be 100644
 --- a/crates/gpui_platform_windows/src/platform.rs
 +++ b/crates/gpui_platform_windows/src/platform.rs
 @@ -83,6 +83,7 @@ pub struct WindowsPlatform {
@@ -529,9 +529,9 @@ index 0e24a6262..8adbfd926 100644
      pub(crate) popup_focus: crate::window::anchored_popup::PopupFocusTracker,
 +    pub(crate) popup_exits: crate::fast::popup_exit::PopupExits,
      state: WindowsPlatformState,
-     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+     pub(crate) raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
      // The below members will never change throughout the entire lifecycle of the app.
-@@ -1262,6 +1263,7 @@ impl WindowsPlatformInner {
+@@ -1267,6 +1268,7 @@ impl WindowsPlatformInner {
              state,
              fast_attached: context.fast_attached,
              popup_focus: Default::default(),
@@ -540,7 +540,7 @@ index 0e24a6262..8adbfd926 100644
              foreground_executor: ForegroundExecutor::new(dispatcher.clone()),
              dispatcher,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index f56adc6e3..0abdbf2fa 100644
+index fd9058ab2..24e08f9de 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
 @@ -23,13 +23,8 @@ use windows::{
@@ -559,7 +559,7 @@ index f56adc6e3..0abdbf2fa 100644
          },
          UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
      },
-@@ -362,6 +357,14 @@ impl WindowsWindowInner {
+@@ -364,6 +359,14 @@ impl WindowsWindowInner {
          self.anchored_popup.is_some()
      }
  
@@ -574,7 +574,7 @@ index f56adc6e3..0abdbf2fa 100644
      pub(crate) fn is_grabbing_popup(&self) -> bool {
          self.anchored_popup
              .as_ref()
-@@ -633,6 +636,9 @@ impl WindowsWindow {
+@@ -635,6 +638,9 @@ impl WindowsWindow {
              graphics,
              draw_coordinator,
          } = creation_info;
@@ -584,7 +584,7 @@ index f56adc6e3..0abdbf2fa 100644
          let hosted_child = params
              .native_child_parent
              .map(|parent| {
-@@ -1384,10 +1390,16 @@ impl PlatformWindow for WindowsWindow {
+@@ -1387,10 +1393,16 @@ impl PlatformWindow for WindowsWindow {
      }
  
      fn draw(&self, scene: &Scene) {
@@ -601,7 +601,7 @@ index f56adc6e3..0abdbf2fa 100644
          crate::fast::composition::draw_composed(self, scene);
          crate::fast::frame_schedule::schedule_frame(self);
      }
-@@ -1493,6 +1505,14 @@ impl PlatformWindow for WindowsWindow {
+@@ -1496,6 +1508,14 @@ impl PlatformWindow for WindowsWindow {
          }
      }
  
@@ -616,7 +616,7 @@ index f56adc6e3..0abdbf2fa 100644
      fn show_anchored_popup(&self, options: &popup::PopupOptions, size: Size<Pixels>, focus: bool) {
          let Some(popup) = self.inner.anchored_popup.as_ref() else {
              return;
-@@ -1500,6 +1520,9 @@ impl PlatformWindow for WindowsWindow {
+@@ -1503,6 +1523,9 @@ impl PlatformWindow for WindowsWindow {
          if self.inner.destroyed.get() {
              return;
          }
@@ -670,10 +670,10 @@ index 374a83a6e..cf08ffc9e 100644
          self.base.is_none() && self.native_surfaces.is_empty()
      }
 diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-index b2b588209..4a472b0c1 100644
+index f364b6497..0761b2f71 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-@@ -20,6 +20,7 @@ pub(crate) mod layers;
+@@ -21,6 +21,7 @@ pub(crate) mod layers;
  pub(crate) mod occlusion;
  pub(crate) mod opaque_tiles;
  pub(crate) mod partial;

@@ -15,6 +15,7 @@
 
 mod abi_input;
 mod address_abi;
+mod allocator;
 mod boost_abi;
 mod browser_abi;
 mod browser_tools_abi;

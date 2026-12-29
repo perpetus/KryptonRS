@@ -1,7 +1,7 @@
 //! Windows message and focus hooks, key matching, and native input dispatch.
 #![expect(unsafe_code, reason = "Win32 input integration on the host UI thread")]
 
-use super::{Route, flyout_press, glance_prompt, route};
+use super::{Route, flyout_press, glance_prompt, route, route_move};
 use crate::browser_abi::BrowserCallbacks;
 use crate::input::{InputState, PendingMenuDismiss, SurfaceKind};
 use kr_core::model::focus_ownership::FocusOwner;
@@ -243,7 +243,12 @@ pub(crate) fn dispatch_removed(message: &mut MSG) {
         _ => return,
     };
     let started = crate::stats::ui_stats_enabled().then(std::time::Instant::now);
-    let Some(Route { owner, surface }) = route(message.hwnd) else {
+    let routed = if matches!(event, InputEvent::PointerMove) {
+        route_move(message.hwnd)
+    } else {
+        route(message.hwnd)
+    };
+    let Some(Route { owner, surface }) = routed else {
         return;
     };
     let _timing = started.map(|started| crate::stats::InputTiming {
@@ -467,9 +472,21 @@ pub(crate) fn dispatch_removed(message: &mut MSG) {
                 }
             }
         }
-        (InputEvent::PointerMove, _) => {
+        (InputEvent::PointerMove, surface) => {
             owner.queue_focus_return();
-            owner.queue_hover_refresh();
+            // Only the page's client area is left alone. A move over the chrome
+            // or the frame may start or end something there.
+            let page = surface.is_none() && message.message == WM_MOUSEMOVE;
+            if !page {
+                owner.pointer_rest.set(None);
+            }
+            if !owner
+                .pointer_rest
+                .get()
+                .is_some_and(|rest| rest.covers(message.pt))
+            {
+                owner.queue_hover_refresh();
+            }
         }
         (InputEvent::PointerRelease, _) => {
             owner.pointer_down.set(false);

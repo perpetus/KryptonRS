@@ -23,7 +23,10 @@ use super::{
     media::MediaSection,
     spaces::SpacesSection,
 };
-use crate::{ChromeSurface, ShellSession, TextInputSurface, chrome::tooltip::tooltip_dismiss};
+use crate::{
+    ChromeSurface, ShellSession, TextInputSurface, calendar::prepare_library_calendar,
+    chrome::tooltip::tooltip_dismiss,
+};
 
 /// Section sprites by [`LibrarySection::index`].
 const SPRITES: [Sprite; LIBRARY_SECTION_COUNT] = [
@@ -60,6 +63,7 @@ pub(crate) struct LibraryPanel {
 impl LibraryPanel {
     pub(crate) fn new(session: &Entity<ShellSession>, cx: &mut Context<Self>) -> Self {
         let signal = session.read(cx).library_signal();
+        prepare_library_calendar(cx);
         Self {
             session: session.downgrade(),
             focus: cx.focus_handle(),

@@ -109,7 +109,8 @@ fn main() -> BuildResult<()> {
     let roles = collect_icon_roles(&roles_dir)?;
     write_icon_roles(&mut out, &roles)?;
     let accent_dir = normalized_root.join("pack_accents");
-    write_icon_pack_accents(&mut out, &packs_root, &accents_dir, &accent_dir)?;
+    let accents = write_icon_pack_accents(&mut out, &packs_root, &accents_dir, &accent_dir)?;
+    write_icon_paths(&mut out, &standalone, &pack_entries, &accents)?;
 
     // 4. Krypton app icon variants (`assets/browser-icons/*.png`)
     let app_icons = collect_files(&browser_icons_root, "png")?;
@@ -703,7 +704,7 @@ fn write_icon_pack_accents(
     packs_root: &Path,
     accents_dir: &Path,
     out_accent_dir: &Path,
-) -> BuildResult<()> {
+) -> BuildResult<Vec<String>> {
     let mut entries: Vec<(String, PathBuf)> = Vec::new();
     for file in collect_files(accents_dir, "json")? {
         println!("cargo:rerun-if-changed={}", file.display());
@@ -731,6 +732,54 @@ fn write_icon_pack_accents(
     )?;
     for (key, path) in &entries {
         writeln!(out, "    ({key:?}, include_str!({:?})),", path.display())?;
+    }
+    out.push_str("];\n\n");
+    Ok(entries.into_iter().map(|(key, _)| key).collect())
+}
+
+/// Writes every icon's asset paths, so drawing one builds no string.
+///
+/// Rows sort by their key: a standalone icon's stem, or a pack and a role.
+fn write_icon_paths(
+    out: &mut String,
+    standalone: &[PathBuf],
+    pack_entries: &[(String, PathBuf)],
+    accents: &[String],
+) -> BuildResult<()> {
+    let mut stems = standalone
+        .iter()
+        .map(|path| stem(path))
+        .collect::<BuildResult<Vec<_>>>()?;
+    stems.sort_unstable();
+    out.push_str("const STANDALONE_PATHS: &[(&str, &str)] = &[\n");
+    for stem in stems {
+        writeln!(out, "    ({stem:?}, \"icons/{stem}.svg\"),")?;
+    }
+    out.push_str("];\n\n");
+
+    let mut packs = pack_entries
+        .iter()
+        .map(|(key, _)| {
+            let (pack, role) = key
+                .split_once('/')
+                .ok_or_else(|| format!("{key} names no pack"))?;
+            let accent = accents
+                .contains(key)
+                .then(|| format!("icons/packs-accent/{key}.svg"));
+            Ok((pack, role, accent))
+        })
+        .collect::<BuildResult<Vec<_>>>()?;
+    packs.sort_unstable();
+    out.push_str(
+        "/// An icon's pack, its role, its picture and its accent layer.\n\
+         type PackPaths = (&'static str, &'static str, &'static str, Option<&'static str>);\n\n\
+         const ICON_PACK_PATHS: &[PackPaths] = &[\n",
+    );
+    for (pack, role, accent) in packs {
+        writeln!(
+            out,
+            "    ({pack:?}, {role:?}, \"icons/packs/{pack}/{role}.svg\", {accent:?}),"
+        )?;
     }
     out.push_str("];\n\n");
     Ok(())

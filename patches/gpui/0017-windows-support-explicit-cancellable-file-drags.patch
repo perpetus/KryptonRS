@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 23:52:54 +0530
-Subject: [PATCH 17/71] windows: support explicit cancellable file drags
+Subject: [PATCH 17/99] windows: support explicit cancellable file drags
 
 Let views start OLE file drags at the system threshold. Dispatch outside the app lease and report completion on every accepted request.
 ---
@@ -130,10 +130,10 @@ index cdffd6fb9..0aeeadaa3 100644
      fn set_exclusive_zone(&self, _zone: Pixels) {}
      #[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "wayland"))]
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index 8641843b3..b563b9933 100644
+index a11bf6649..2313c1d8e 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
-@@ -351,6 +351,7 @@ impl WindowsWindowInner {
+@@ -354,6 +354,7 @@ impl WindowsWindowInner {
      }
  
      fn handle_destroy_msg(&self) -> Option<isize> {
@@ -141,7 +141,7 @@ index 8641843b3..b563b9933 100644
          crate::fast::teardown::on_destroy(&self.state.fast_teardown, self.hwnd);
          self.destroyed.set(true);
          // Windows also destroys owned windows when their owner is destroyed.
-@@ -1531,6 +1532,8 @@ impl WindowsWindowInner {
+@@ -1534,6 +1535,8 @@ impl WindowsWindowInner {
          self.report_visibility();
          if wparam.0 == 1 {
              self.draw_window(handle, false);
@@ -150,7 +150,7 @@ index 8641843b3..b563b9933 100644
          }
          None
      }
-@@ -1591,8 +1594,13 @@ impl WindowsWindowInner {
+@@ -1594,8 +1597,13 @@ impl WindowsWindowInner {
      }
  
      fn handle_start_external_drag(self: &Rc<Self>, handle: HWND) -> Option<isize> {
@@ -441,7 +441,7 @@ index 000000000..ebcbee906
 +    }
 +}
 diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
-index e233fdae8..96513c1a3 100644
+index 29bd34a83..d2f8fec22 100644
 --- a/crates/gpui_platform_windows/src/fast/mod.rs
 +++ b/crates/gpui_platform_windows/src/fast/mod.rs
 @@ -17,6 +17,7 @@ pub(crate) mod composition;
@@ -453,10 +453,10 @@ index e233fdae8..96513c1a3 100644
  pub(crate) mod frame_schedule;
  pub(crate) mod hosted_child;
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 895f15b52..63a069d87 100644
+index c07179e6a..8e9574d89 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
-@@ -103,6 +103,7 @@ pub(crate) struct WindowsWindowState {
+@@ -104,6 +104,7 @@ pub(crate) struct WindowsWindowState {
      /// The `CF_HDROP` data of a drag that `start_external_drag` accepted, waiting for
      /// `WM_GPUI_START_EXTERNAL_DRAG` to start the OS drag outside of GPUI's update.
      pub(crate) pending_external_drag: RefCell<Option<Owned<HGLOBAL>>>,
@@ -464,7 +464,7 @@ index 895f15b52..63a069d87 100644
  }
  
  pub(crate) struct WindowsWindowInner {
-@@ -223,6 +224,7 @@ impl WindowsWindowState {
+@@ -225,6 +226,7 @@ impl WindowsWindowState {
              a11y: RefCell::new(None),
              mouse_position: Cell::new(Point::default()),
              pending_external_drag: RefCell::new(None),
@@ -472,7 +472,7 @@ index 895f15b52..63a069d87 100644
          })
      }
  
-@@ -934,6 +936,7 @@ impl Drop for WindowsWindow {
+@@ -936,6 +938,7 @@ impl Drop for WindowsWindow {
          if self.inner.destroyed.get() {
              return;
          }
@@ -480,7 +480,7 @@ index 895f15b52..63a069d87 100644
          self.inner.return_popup_focus_once();
          self.inner.unregister();
          // Hiding the HWND can report deactivation and visibility changes after
-@@ -1524,6 +1527,9 @@ impl PlatformWindow for WindowsWindow {
+@@ -1527,6 +1530,9 @@ impl PlatformWindow for WindowsWindow {
      }
  
      fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
@@ -490,7 +490,7 @@ index 895f15b52..63a069d87 100644
          let ExternalDragPayload::Files(paths) = payload;
          // Encode the paths now so a payload with nothing draggable declines the drag
          // instead of handing GPUI's drag to an OS drag that never starts.
-@@ -1552,6 +1558,14 @@ impl PlatformWindow for WindowsWindow {
+@@ -1555,6 +1561,14 @@ impl PlatformWindow for WindowsWindow {
          posted
      }
  
@@ -505,7 +505,7 @@ index 895f15b52..63a069d87 100644
      fn play_system_bell(&self) {
          // MB_OK: The sound specified as the Windows Default Beep sound.
          let _ = unsafe { MessageBeep(MB_OK) };
-@@ -1771,7 +1785,11 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+@@ -1774,7 +1788,11 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
  }
  
  /// Runs the OS drag loop for `global`, the `CF_HDROP` data built by [`drop_files_global`].
@@ -518,7 +518,7 @@ index 895f15b52..63a069d87 100644
      // SAFETY: `hwnd` is the source window's handle. `format` and `medium` describe `global`,
      // a valid moveable global holding `CF_HDROP` data, and both outlive the `SetData` call.
      // With `fRelease` set, a successful `SetData` takes ownership of `global`, so it is
-@@ -1798,13 +1816,13 @@ pub(crate) fn start_file_drag(hwnd: HWND, global: Owned<HGLOBAL>) -> Result<DROP
+@@ -1801,13 +1819,13 @@ pub(crate) fn start_file_drag(hwnd: HWND, global: Owned<HGLOBAL>) -> Result<DROP
          Ok(SHDoDragDrop(
              Some(hwnd),
              &data_object,

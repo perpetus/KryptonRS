@@ -24,6 +24,8 @@ struct CachedLine {
     font_size: Pixels,
     font: Font,
     line: ShapedLine,
+    /// The cache's clock when the line was last drawn.
+    used: u64,
 }
 
 impl CachedLine {
@@ -46,6 +48,8 @@ struct CharWidthEntry {
 pub struct FadeTextCache {
     lines: Vec<CachedLine>,
     capacity: usize,
+    /// Counts lookups, so the line left unused longest makes room.
+    clock: u64,
     char_widths: Option<CharWidthEntry>,
 }
 
@@ -57,6 +61,7 @@ impl FadeTextCache {
         Self {
             lines: Vec::with_capacity(capacity),
             capacity,
+            clock: 0,
             char_widths: None,
         }
     }
@@ -82,19 +87,14 @@ impl FadeTextCache {
     ) -> (ShapedLine, f32, f32) {
         let (three_chars, four_chars) = self.expected_char_widths(font_size, font, window);
 
-        if let Some(pos) = self
+        self.clock += 1;
+        if let Some(hit) = self
             .lines
-            .iter()
-            .position(|entry| entry.matches(text.as_ref(), font_size, font))
+            .iter_mut()
+            .find(|entry| entry.matches(text.as_ref(), font_size, font))
         {
-            if pos > 0
-                && let Some(prefix) = self.lines.get_mut(..=pos)
-            {
-                prefix.rotate_right(1);
-            }
-            if let Some(hit) = self.lines.first() {
-                return (hit.line.clone(), three_chars, four_chars);
-            }
+            hit.used = self.clock;
+            return (hit.line.clone(), three_chars, four_chars);
         }
 
         let run = TextRun {
@@ -113,11 +113,13 @@ impl FadeTextCache {
             font_size,
             font: font.clone(),
             line: line.clone(),
+            used: self.clock,
         };
-        if self.lines.len() == self.capacity {
-            self.lines.pop();
+        if self.lines.len() < self.capacity {
+            self.lines.push(entry);
+        } else if let Some(oldest) = self.lines.iter_mut().min_by_key(|entry| entry.used) {
+            *oldest = entry;
         }
-        self.lines.insert(0, entry);
         (line, three_chars, four_chars)
     }
 

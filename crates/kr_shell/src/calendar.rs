@@ -19,6 +19,16 @@ pub fn init_library_calendar(calendar: Arc<dyn LibraryCalendar + Send + Sync>, c
     cx.set_global(ShellLibraryCalendar(calendar));
 }
 
+/// Lets the calendar load what its texts need while the Library opens.
+pub(crate) fn prepare_library_calendar(cx: &App) {
+    if let Some(ShellLibraryCalendar(calendar)) = cx.try_global() {
+        let calendar = Arc::clone(calendar);
+        cx.background_executor()
+            .spawn(async move { calendar.prepare() })
+            .detach();
+    }
+}
+
 /// Returns the installed platform [`LibraryCalendar`], if initialized.
 #[must_use]
 pub fn library_calendar(cx: &App) -> Option<&(dyn LibraryCalendar + Send + Sync)> {

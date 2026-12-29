@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 12:38:15 +0530
+Subject: [PATCH 95/99] gpui: Measure a uniform list's row only when its size
+ depends on it
+
+---
+ crates/gpui/src/elements/uniform_list.rs | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui/src/elements/uniform_list.rs b/crates/gpui/src/elements/uniform_list.rs
+index af432e477..f6f20f975 100644
+--- a/crates/gpui/src/elements/uniform_list.rs
++++ b/crates/gpui/src/elements/uniform_list.rs
+@@ -317,7 +317,12 @@ impl Element for UniformList {
+         cx: &mut App,
+     ) -> (LayoutId, Self::RequestLayoutState) {
+         let max_items = self.item_count;
+-        let item_size = self.measure_item(None, window, cx);
++        // Only an inferred size depends on the rows. Prepaint measures the row
++        // it lays out by itself.
++        let item_size = match self.sizing_behavior {
++            ListSizingBehavior::Infer => self.measure_item(None, window, cx),
++            ListSizingBehavior::Auto => Size::default(),
++        };
+         let layout_id = self.interactivity.request_layout(
+             global_id,
+             inspector_id,

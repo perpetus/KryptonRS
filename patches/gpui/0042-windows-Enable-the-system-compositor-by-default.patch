@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 07:12:42 +0530
-Subject: [PATCH 42/71] windows: Enable the system compositor by default
+Subject: [PATCH 42/99] windows: Enable the system compositor by default
 
 ---
  crates/gpui/src/fast/composition.rs           | 11 +++++
@@ -120,10 +120,10 @@ index 49614eff3..4601a3f10 100644
  
  pub(crate) fn update_system_visual(
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 1707e0370..57b6dd023 100644
+index 31feabdca..dbf25a296 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
-@@ -326,7 +326,7 @@ impl WindowsWindowInner {
+@@ -328,7 +328,7 @@ impl WindowsWindowInner {
          )?;
  
          if context.topmost_direct_composition && context.anchored_popup.is_some() {
@@ -132,7 +132,7 @@ index 1707e0370..57b6dd023 100644
          }
  
          Ok(Rc::new(Self {
-@@ -1518,9 +1518,7 @@ impl PlatformWindow for WindowsWindow {
+@@ -1521,9 +1521,7 @@ impl PlatformWindow for WindowsWindow {
          self.inner.return_popup_focus_once();
          // A later focus generation can forbid the hand-back. In that case
          // hide immediately instead of leaving a keyboard-active visual.

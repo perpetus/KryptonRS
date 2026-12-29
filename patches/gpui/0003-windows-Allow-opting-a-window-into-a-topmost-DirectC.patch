@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 13:42:58 +0530
-Subject: [PATCH 03/71] windows: Allow opting a window into a topmost
+Subject: [PATCH 03/99] windows: Allow opting a window into a topmost
  DirectComposition target
 
 DirectComposition::new previously hardcoded topmost = false when calling CreateTargetForHwnd, placing GPUI's swap chain behind any child HWND hosted inside the same window.
@@ -87,10 +87,10 @@ index de89a9846..7b15e8def 100644
              match *self {}
          }
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 1a10770de..2755093c6 100644
+index 2baa1dc6d..96905e2d0 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
-@@ -130,6 +130,7 @@ impl WindowsWindowState {
+@@ -131,6 +131,7 @@ impl WindowsWindowState {
      fn new(
          hwnd: HWND,
          graphics: &GraphicsSession,
@@ -98,7 +98,7 @@ index 1a10770de..2755093c6 100644
          client_bounds: Bounds<DevicePixels>,
          restore_bounds: Bounds<DevicePixels>,
          fullscreen: Option<StyleAndBounds>,
-@@ -163,7 +164,8 @@ impl WindowsWindowState {
+@@ -164,7 +165,8 @@ impl WindowsWindowState {
          let font_params = system_font_rendering_params();
          #[cfg(feature = "d3d11")]
          let font_params = font_params.into();
@@ -108,7 +108,7 @@ index 1a10770de..2755093c6 100644
          renderer.resize(client_bounds.size);
          let callbacks = Callbacks::default();
          let input_handler = None;
-@@ -302,6 +304,7 @@ impl WindowsWindowInner {
+@@ -304,6 +306,7 @@ impl WindowsWindowInner {
          let state = WindowsWindowState::new(
              hwnd,
              &context.graphics,
@@ -116,7 +116,7 @@ index 1a10770de..2755093c6 100644
              context.client_bounds,
              context.restore_bounds,
              context.fullscreen,
-@@ -534,6 +537,7 @@ struct WindowCreateContext {
+@@ -536,6 +539,7 @@ struct WindowCreateContext {
      appearance: WindowAppearance,
      windows_build_number: u32,
      graphics: GraphicsSession,
@@ -124,7 +124,7 @@ index 1a10770de..2755093c6 100644
      draw_coordinator: Rc<DrawCoordinator>,
      parent_hwnd: Option<HWND>,
      anchored_popup: Option<anchored_popup::AnchoredPopupState>,
-@@ -780,6 +784,7 @@ impl WindowsWindow {
+@@ -782,6 +786,7 @@ impl WindowsWindow {
              appearance,
              windows_build_number,
              graphics,
@@ -200,10 +200,10 @@ index 82a048d7e..96e5ed1ac 100644
          .set_swap_chain(swap_chain)
          .context("Setting swap chain for DirectComposition")?;
 diff --git a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
-index 1fdf7cb19..ca62887a5 100644
+index 4242c4195..fc0a62fc9 100644
 --- a/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
 +++ b/crates/gpui_renderer_d3d11/src/gpui_renderer_d3d11.rs
-@@ -58,11 +58,13 @@ impl D3D11Session {
+@@ -60,11 +60,13 @@ impl D3D11Session {
          &self,
          hwnd: HWND,
          font_params: FontRenderingParams,

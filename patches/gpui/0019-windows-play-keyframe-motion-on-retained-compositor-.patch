@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 00:32:01 +0530
-Subject: [PATCH 19/71] windows: play keyframe motion on retained compositor
+Subject: [PATCH 19/99] windows: play keyframe motion on retained compositor
  surfaces
 
 ---
@@ -183,10 +183,10 @@ index ad6b59cc9..bc932449c 100644
  pub(crate) fn create_native_surface(
      window: &WindowsWindow,
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 861d705fd..543b7a796 100644
+index e6698a305..edbcfb08d 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
-@@ -1427,6 +1427,14 @@ impl PlatformWindow for WindowsWindow {
+@@ -1430,6 +1430,14 @@ impl PlatformWindow for WindowsWindow {
          crate::fast::composition::apply_edge_shimmer(self, surface, command)
      }
  
@@ -353,10 +353,10 @@ index 000000000..8aa404690
 +    Ok(())
 +}
 diff --git a/crates/gpui_renderer_d3d11/src/fast/mod.rs b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-index 67aff6352..531fdc0de 100644
+index 4c011d74a..eda100515 100644
 --- a/crates/gpui_renderer_d3d11/src/fast/mod.rs
 +++ b/crates/gpui_renderer_d3d11/src/fast/mod.rs
-@@ -14,6 +14,7 @@ pub(crate) mod dynamic_textures;
+@@ -15,6 +15,7 @@ pub(crate) mod dynamic_textures;
  pub(crate) mod edge_shimmer;
  pub(crate) mod frame;
  pub(crate) mod globals;

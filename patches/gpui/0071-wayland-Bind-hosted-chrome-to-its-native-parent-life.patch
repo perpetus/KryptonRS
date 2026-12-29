@@ -1,0 +1,1288 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 22:11:18 +0530
+Subject: [PATCH 71/99] wayland: Bind hosted chrome to its native parent
+ lifetime
+
+---
+ crates/gpui_platform/src/gpui_platform.rs     |   2 +-
+ .../src/gpui_platform_linux.rs                |   2 +-
+ crates/gpui_platform_linux/src/linux.rs       |   2 +-
+ .../src/linux/wayland/client.rs               | 243 ++++++++++++++++-
+ .../src/linux/wayland/hosted.rs               | 215 ++++++++++++++-
+ .../src/linux/wayland/window.rs               | 256 ++++++++++++++----
+ .../src/linux/wayland/window/anchored.rs      |  64 ++++-
+ 7 files changed, 710 insertions(+), 74 deletions(-)
+
+diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
+index 4b29e438d..bdcb9505c 100644
+--- a/crates/gpui_platform/src/gpui_platform.rs
++++ b/crates/gpui_platform/src/gpui_platform.rs
+@@ -30,7 +30,7 @@ pub fn application_attached() -> gpui::Result<gpui::Application> {
+ #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+ pub use gpui_platform_linux::AttachedHost;
+ #[cfg(all(target_os = "linux", not(target_env = "ohos"), feature = "wayland"))]
+-pub use gpui_platform_linux::{WaylandHost, WaylandKeyboardOwner};
++pub use gpui_platform_linux::{WaylandHost, WaylandKeyPress, WaylandKeyboardOwner};
+ 
+ /// Creates an application on the host's default GLib main context.
+ /// Start it with [`gpui::Application::run_embedded`].
+diff --git a/crates/gpui_platform_linux/src/gpui_platform_linux.rs b/crates/gpui_platform_linux/src/gpui_platform_linux.rs
+index 103157441..0511e7d50 100644
+--- a/crates/gpui_platform_linux/src/gpui_platform_linux.rs
++++ b/crates/gpui_platform_linux/src/gpui_platform_linux.rs
+@@ -5,5 +5,5 @@ mod linux;
+ #[cfg(target_os = "linux")]
+ pub use linux::{AttachedHost, attached_platform};
+ #[cfg(all(target_os = "linux", feature = "wayland"))]
+-pub use linux::{WaylandHost, WaylandKeyboardOwner};
++pub use linux::{WaylandHost, WaylandKeyPress, WaylandKeyboardOwner};
+ pub use linux::{current_platform, linux_platform};
+diff --git a/crates/gpui_platform_linux/src/linux.rs b/crates/gpui_platform_linux/src/linux.rs
+index c7de03683..20e0fef75 100644
+--- a/crates/gpui_platform_linux/src/linux.rs
++++ b/crates/gpui_platform_linux/src/linux.rs
+@@ -47,7 +47,7 @@ pub enum AttachedHost {
+ }
+ 
+ #[cfg(all(target_os = "linux", feature = "wayland"))]
+-pub use wayland::hosted::{WaylandHost, WaylandKeyboardOwner};
++pub use wayland::hosted::{WaylandHost, WaylandKeyPress, WaylandKeyboardOwner};
+ 
+ /// Creates an application on the host's default GLib main context.
+ #[cfg(target_os = "linux")]
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index 5e734f803..66d1e5dee 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -375,6 +375,10 @@ pub(crate) struct WaylandClientState {
+     #[cfg(target_os = "linux")]
+     native_keyboard_surface: Option<ObjectId>,
+     #[cfg(target_os = "linux")]
++    hosted_keys_down: gpui_util::collections::FxHashSet<u32>,
++    #[cfg(target_os = "linux")]
++    hosted_touch: Option<wayland_client::protocol::wl_touch::WlTouch>,
++    #[cfg(target_os = "linux")]
+     text_input_surface: Option<ObjectId>,
+     #[cfg(target_os = "linux")]
+     host_text_requested: bool,
+@@ -704,6 +708,110 @@ impl WaylandClientStatePtr {
+         self.try_get_client()?.borrow().windows.get(id).cloned()
+     }
+ 
++    #[cfg(target_os = "linux")]
++    pub(super) fn hosted_windows(
++        &self,
++        root: &Rc<super::hosted::HostToplevel>,
++    ) -> Vec<WaylandWindowStatePtr> {
++        let Some(client) = self.try_get_client() else {
++            return Vec::new();
++        };
++        client
++            .borrow()
++            .windows
++            .values()
++            .filter(|window| {
++                window
++                    .hosted_toplevel()
++                    .is_some_and(|owner| Rc::ptr_eq(&owner, root))
++            })
++            .cloned()
++            .collect()
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(super) fn hosted_window_for_pointer(
++        &self,
++        surface: std::ptr::NonNull<std::ffi::c_void>,
++    ) -> Option<WaylandWindowStatePtr> {
++        self.try_get_client()?
++            .borrow()
++            .windows
++            .iter()
++            .find(|(id, _)| id.as_ptr().cast() == surface.as_ptr())
++            .map(|(_, window)| window.clone())
++            .filter(|window| {
++                window
++                    .hosted_toplevel()
++                    .is_some_and(|root| root.registered.get())
++            })
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(super) fn retire_hosted_windows(&self, root: &Rc<super::hosted::HostToplevel>) {
++        let windows = self.hosted_windows(root);
++        for window in &windows {
++            window.retire_hosted();
++        }
++        self.release_hosted_ime(root);
++        if let Some(client) = self.try_get_client() {
++            let mut state = client.borrow_mut();
++            if state
++                .mouse_focused_window
++                .as_ref()
++                .is_some_and(|focused| windows.iter().any(|window| window.ptr_eq(focused)))
++            {
++                state.mouse_focused_window = None;
++                state.native_pointer_surface = None;
++                state.mouse_location = None;
++                state.button_pressed = None;
++                state.cursor_hidden_window = None;
++            }
++            if state
++                .keyboard_focused_window
++                .as_ref()
++                .is_some_and(|focused| windows.iter().any(|window| window.ptr_eq(focused)))
++            {
++                state.keyboard_focused_window = None;
++                state.host_text_requested = false;
++                state.repeat.current_id = state.repeat.current_id.wrapping_add(1);
++                state.repeat.current_keycode = None;
++                state.hosted_keys_down.clear();
++                state.pre_edit_text = None;
++                if let Some(compose) = state.compose_state.as_mut() {
++                    compose.reset();
++                }
++                drop(state);
++                self.disable_ime();
++            }
++        }
++        self.wake();
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(super) fn release_hosted_ime(&self, root: &Rc<super::hosted::HostToplevel>) {
++        if let Some(client) = self.try_get_client() {
++            let state = client.borrow();
++            let ours = state
++                .keyboard_focused_window
++                .as_ref()
++                .and_then(WaylandWindowStatePtr::hosted_toplevel)
++                .is_some_and(|focused| Rc::ptr_eq(root, &focused));
++            drop(state);
++            if ours {
++                self.disable_ime();
++            }
++        }
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(super) fn dismiss_hosted_popups(&self, root: &Rc<super::hosted::HostToplevel>) {
++        for window in self.hosted_windows(root) {
++            window.dismiss_hosted_popup();
++        }
++        self.refresh_attached_focus();
++    }
++
+     pub(super) fn wake(&self) {
+         if let Some(client) = self.try_get_client() {
+             client.borrow().common.borrow().signal.wakeup();
+@@ -759,6 +867,7 @@ impl WaylandClientStatePtr {
+         }
+         state.repeat.current_id = state.repeat.current_id.wrapping_add(1);
+         state.repeat.current_keycode = None;
++        state.hosted_keys_down.clear();
+         state.restore_cursor_after_hide();
+         if let Some(compose) = state.compose_state.as_mut() {
+             compose.reset();
+@@ -1263,6 +1372,10 @@ impl WaylandConnection {
+             #[cfg(target_os = "linux")]
+             native_keyboard_surface: None,
+             #[cfg(target_os = "linux")]
++            hosted_keys_down: Default::default(),
++            #[cfg(target_os = "linux")]
++            hosted_touch: None,
++            #[cfg(target_os = "linux")]
+             text_input_surface: None,
+             #[cfg(target_os = "linux")]
+             host_text_requested: false,
+@@ -1360,6 +1473,7 @@ impl WaylandConnection {
+ 
+         #[cfg(target_os = "linux")]
+         if let Some(host) = &client.0.borrow().host {
++            host.set_client(pointer.clone());
+             let pointer = pointer.clone();
+             let executor = client.0.borrow().globals.executor.clone();
+             host.on_focus_change(Box::new(move || {
+@@ -1563,7 +1677,11 @@ impl WaylandConnection {
+                 // A popup grab must reference a press event or the compositor declines it and
+                 // immediately dismisses the popup, so use the most recent press serial, or no
+                 // grab before any press.
+-                let popup_grab = options.grab.then(|| {
++                #[cfg(target_os = "linux")]
++                let allow_native_grab = parent.hosted_toplevel().is_none();
++                #[cfg(not(target_os = "linux"))]
++                let allow_native_grab = true;
++                let popup_grab = (options.grab && allow_native_grab).then(|| {
+                     state
+                         .serial_tracker
+                         .selection_serial()
+@@ -1636,6 +1754,11 @@ impl WaylandConnection {
+ 
+         state.cursor_style = Some(style);
+ 
++        #[cfg(target_os = "linux")]
++        if state.host.is_some() && state.native_pointer_surface.is_none() {
++            return;
++        }
++
+         // Don't clobber the invisible cursor; restore reads back from `cursor_style`.
+         if state.cursor_hidden_window.is_some() {
+             return;
+@@ -2240,6 +2363,15 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
+         {
+             let client = state.get_client();
+             let mut state = client.borrow_mut();
++            #[cfg(target_os = "linux")]
++            if state.host.is_some() {
++                let touch = capabilities.contains(wl_seat::Capability::Touch);
++                if touch && state.hosted_touch.is_none() {
++                    state.hosted_touch = Some(seat.get_touch(qh, ()));
++                } else if !touch && let Some(touch) = state.hosted_touch.take() {
++                    touch.release();
++                }
++            }
+             if capabilities.contains(wl_seat::Capability::Keyboard) {
+                 let keyboard = seat.get_keyboard(qh, ());
+ 
+@@ -2359,8 +2491,16 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                 #[cfg(target_os = "linux")]
+                 if state.host.is_some() {
+                     if state.native_keyboard_surface.as_ref() == Some(&surface.id()) {
++                        let root = state
++                            .host
++                            .as_ref()
++                            .and_then(|host| host.toplevel_for_surface(&surface.id()));
+                         state.native_keyboard_surface = None;
+                         drop(state);
++                        if let Some(root) = root {
++                            root.clear_requested_keyboard();
++                            this.dismiss_hosted_popups(&root);
++                        }
+                         this.refresh_attached_focus();
+                     }
+                     return;
+@@ -2423,6 +2563,18 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                 if state.host.is_some() && state.keyboard_focused_window.is_none() {
+                     return;
+                 }
++                #[cfg(target_os = "linux")]
++                if state.host.is_some() {
++                    match key_state {
++                        wl_keyboard::KeyState::Pressed => {
++                            state.hosted_keys_down.insert(key);
++                        }
++                        wl_keyboard::KeyState::Released if !state.hosted_keys_down.remove(&key) => {
++                            return;
++                        }
++                        _ => {}
++                    }
++                }
+                 if key_state == wl_keyboard::KeyState::Pressed {
+                     let focused_surface = state
+                         .keyboard_focused_window
+@@ -2440,12 +2592,23 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                     return;
+                 };
+ 
+-                let keymap_state = state.keymap_state.as_ref().unwrap();
++                let Some(keymap_state) = state.keymap_state.as_ref() else {
++                    return;
++                };
+                 let keycode = Keycode::from(key + MIN_KEYCODE);
+                 let keysym = keymap_state.key_get_one_sym(keycode);
+ 
+                 match key_state {
+                     wl_keyboard::KeyState::Pressed if !keysym.is_modifier_key() => {
++                        #[cfg(target_os = "linux")]
++                        let native_press = super::hosted::WaylandKeyPress {
++                            evdev_code: key,
++                            keysym: keysym.raw(),
++                            modifiers: state.modifiers,
++                            alt_graph: keymap_state
++                                .mod_name_is_active("Mod5", xkb::STATE_MODS_EFFECTIVE),
++                            repeat: false,
++                        };
+                         let mut keystroke =
+                             keystroke_from_xkb(keymap_state, state.modifiers, keycode);
+                         if let Some(mut compose) = state.compose_state.take() {
+@@ -2528,7 +2691,22 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                                     let focused_window =
+                                         state.keyboard_focused_window.as_ref().unwrap().clone();
+ 
++                                    #[cfg(target_os = "linux")]
++                                    let host = state.host.clone();
+                                     drop(state);
++                                    #[cfg(target_os = "linux")]
++                                    if let Some(host) = host {
++                                        host.dispatch_key(
++                                            super::hosted::WaylandKeyPress {
++                                                repeat: true,
++                                                ..native_press
++                                            },
++                                            || focused_window.handle_input(input.clone()),
++                                        );
++                                    } else {
++                                        focused_window.handle_input(input.clone());
++                                    }
++                                    #[cfg(not(target_os = "linux"))]
+                                     focused_window.handle_input(input.clone());
+ 
+                                     // If the new scheduled time is in the past the event will repeat as soon as possible
+@@ -2538,7 +2716,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                         )
+                         .unwrap();
+ 
++                        #[cfg(target_os = "linux")]
++                        let host = state.host.clone();
+                         drop(state);
++                        #[cfg(target_os = "linux")]
++                        if let Some(host) = host {
++                            host.dispatch_key(native_press, || focused_window.handle_input(input));
++                            return;
++                        }
+                         focused_window.handle_input(input);
+                     }
+                     wl_keyboard::KeyState::Released if !keysym.is_modifier_key() => {
+@@ -2561,6 +2746,34 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+     }
+ }
+ 
++#[cfg(target_os = "linux")]
++impl Dispatch<wayland_client::protocol::wl_touch::WlTouch, ()> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        _: &wayland_client::protocol::wl_touch::WlTouch,
++        event: wayland_client::protocol::wl_touch::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        if let wayland_client::protocol::wl_touch::Event::Down { surface, .. } = event {
++            let client = this.get_client();
++            let state = client.borrow();
++            if state.windows.contains_key(&surface.id()) {
++                return;
++            }
++            let root = state
++                .native_keyboard_surface
++                .as_ref()
++                .and_then(|surface| state.host.as_ref()?.toplevel_for_surface(surface));
++            drop(state);
++            if let Some(root) = root {
++                this.dismiss_hosted_popups(&root);
++            }
++        }
++    }
++}
++
+ fn keymap_from_fd(context: &xkb::Context, fd: OwnedFd, size: usize) -> anyhow::Result<xkb::Keymap> {
+     // SAFETY: The compositor doesn't modify the keymap after sending it, and the mapping is
+     // private and read-only.
+@@ -2826,6 +3039,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                     Some(&surface.id()),
+                     position,
+                 );
++                #[cfg(target_os = "linux")]
++                let position = crate::fast::composition::wayland::get_pointer_window(
++                    &mut state,
++                    &surface.id(),
++                )
++                .map_or(position, |window| window.surface_position_to_dips(position));
+                 state.serial_tracker.update(SerialKind::MouseEnter, serial);
+                 state.mouse_location = Some(position);
+                 state.button_pressed = None;
+@@ -2896,11 +3115,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 if state.mouse_focused_window.is_none() {
+                     return;
+                 }
+-                state.mouse_location = Some(crate::fast::composition::wayland::pointer_position(
++                let position = crate::fast::composition::wayland::pointer_position(
+                     &mut state,
+                     None,
+                     point(px(surface_x as f32), px(surface_y as f32)),
+-                ));
++                );
++                #[cfg(target_os = "linux")]
++                let position = state
++                    .mouse_focused_window
++                    .as_ref()
++                    .map_or(position, |window| window.surface_position_to_dips(position));
++                state.mouse_location = Some(position);
+                 state.restore_cursor_after_hide();
+ 
+                 if let Some(window) = state.mouse_focused_window.clone() {
+@@ -2953,6 +3178,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+             } => {
+                 #[cfg(target_os = "linux")]
+                 if state.host.is_some() && state.mouse_focused_window.is_none() {
++                    if button_state == wl_pointer::ButtonState::Pressed {
++                        let root = state
++                            .native_keyboard_surface
++                            .as_ref()
++                            .and_then(|surface| state.host.as_ref()?.toplevel_for_surface(surface));
++                        drop(state);
++                        if let Some(root) = root {
++                            this.dismiss_hosted_popups(&root);
++                        }
++                    }
+                     return;
+                 }
+                 // Record presses only. Requests referencing this serial (popup grabs,
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/hosted.rs b/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
+index cfcdd07b5..61b0b09a8 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
+@@ -16,7 +16,7 @@ use wayland_client::{
+ };
+ use wayland_protocols::xdg::shell::client::{xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel};
+ 
+-use super::client::Globals;
++use super::client::{Globals, WaylandClientStatePtr};
+ 
+ pub(super) fn logical_bounds(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+     let start = bounds
+@@ -34,6 +34,24 @@ pub struct WaylandHost {
+     pub(crate) display: NonNull<c_void>,
+     toplevels: Rc<RefCell<FxHashMap<NonZeroIsize, Rc<HostToplevel>>>>,
+     focus_changed: Rc<RefCell<Option<Box<dyn Fn()>>>>,
++    client: Rc<RefCell<Option<WaylandClientStatePtr>>>,
++    key_press: Rc<Cell<Option<WaylandKeyPress>>>,
++    next_toplevel: Rc<Cell<isize>>,
++}
++
++/// The native key information for the currently dispatched hosted key press.
++#[derive(Clone, Copy, Debug)]
++pub struct WaylandKeyPress {
++    /// Linux evdev key code.
++    pub evdev_code: u32,
++    /// XKB keysym reported by the active layout.
++    pub keysym: u32,
++    /// The modifier state before converting to a GPUI keystroke.
++    pub modifiers: gpui::Modifiers,
++    /// Whether XKB's alternate graphics modifier is active.
++    pub alt_graph: bool,
++    /// Whether the press came from the key repeat timer.
++    pub repeat: bool,
+ }
+ 
+ /// The component receiving keys while the host top level has native focus.
+@@ -64,6 +82,9 @@ impl WaylandHost {
+             display,
+             toplevels: Rc::default(),
+             focus_changed: Rc::default(),
++            client: Rc::default(),
++            key_press: Rc::default(),
++            next_toplevel: Rc::new(Cell::new(-1)),
+         }
+     }
+ 
+@@ -86,6 +107,41 @@ impl WaylandHost {
+     ) -> Result<NonZeroIsize> {
+         let key = NonZeroIsize::new(surface.as_ptr().addr() as isize)
+             .context("invalid host wl_surface")?;
++        // SAFETY: This entry point has the same borrowed-proxy contract.
++        unsafe { self.insert_toplevel(key, surface, xdg_surface, xdg_toplevel, request_commit) }
++    }
++
++    /// Registers a native parent with an identifier that survives pointer reuse.
++    ///
++    /// # Safety
++    ///
++    /// All three proxies must be the live roles of the same host toplevel.
++    /// Call `retire_toplevel` before the host destroys any of them.
++    pub unsafe fn register_toplevel_generation(
++        &self,
++        surface: NonNull<c_void>,
++        xdg_surface: NonNull<c_void>,
++        xdg_toplevel: NonNull<c_void>,
++        request_commit: impl Fn() + 'static,
++    ) -> Result<NonZeroIsize> {
++        let value = self.next_toplevel.get();
++        let next = value
++            .checked_sub(1)
++            .context("exhausted Wayland parent identifiers")?;
++        self.next_toplevel.set(next);
++        let key = NonZeroIsize::new(value).context("invalid Wayland parent identifier")?;
++        // SAFETY: This entry point has the same borrowed-proxy contract.
++        unsafe { self.insert_toplevel(key, surface, xdg_surface, xdg_toplevel, request_commit) }
++    }
++
++    unsafe fn insert_toplevel(
++        &self,
++        key: NonZeroIsize,
++        surface: NonNull<c_void>,
++        xdg_surface: NonNull<c_void>,
++        xdg_toplevel: NonNull<c_void>,
++        request_commit: impl Fn() + 'static,
++    ) -> Result<NonZeroIsize> {
+         let mut toplevels = self.toplevels.borrow_mut();
+         anyhow::ensure!(
+             !toplevels.contains_key(&key),
+@@ -108,6 +164,8 @@ impl WaylandHost {
+                 commit_pending: Cell::new(false),
+                 registered: Cell::new(true),
+                 geometry: Cell::new(None),
++                units_per_dip: Cell::new(1.0),
++                marker: RefCell::new(None),
+                 keyboard: Cell::new(WaylandKeyboardOwner::Page),
+                 grabs: RefCell::new(Vec::new()),
+                 children: RefCell::new(Vec::new()),
+@@ -142,12 +200,102 @@ impl WaylandHost {
+         Ok(())
+     }
+ 
++    /// Sets the ratio between surface-local units and application DIPs.
++    pub fn set_toplevel_units(&self, key: NonZeroIsize, units_per_dip: f32) -> Result<()> {
++        anyhow::ensure!(
++            units_per_dip.is_finite() && units_per_dip > 0.0,
++            "invalid Wayland DIP scale"
++        );
++        let root = self.toplevel(key)?;
++        if root.units_per_dip.replace(units_per_dip) != units_per_dip {
++            if let Some(client) = self.client.borrow().clone() {
++                for window in client.hosted_windows(&root) {
++                    window.update_host_units();
++                }
++            }
++        }
++        Ok(())
++    }
++
++    /// Stores the stable host sibling used to stack newly created chrome.
++    ///
++    /// # Safety
++    ///
++    /// A supplied marker must point to a live, direct child of this top level.
++    pub unsafe fn set_stacking_marker(
++        &self,
++        key: NonZeroIsize,
++        marker: Option<NonNull<c_void>>,
++    ) -> Result<()> {
++        let root = self.toplevel(key)?;
++        let marker = marker
++            .map(|marker| {
++                // SAFETY: The caller supplies a live surface proxy.
++                unsafe { ObjectId::from_ptr(WlSurface::interface(), marker.as_ptr().cast()) }
++            })
++            .transpose()?;
++        *root.marker.borrow_mut() = marker;
++        Ok(())
++    }
++
++    /// Retires native popup and input state synchronously without borrowing the app.
++    /// The host may destroy its own objects after this returns. Existing chrome
++    /// buffers remain until the application closes their windows.
++    pub fn retire_toplevel(&self, key: NonZeroIsize) {
++        let Some(root) = self.toplevels.borrow_mut().remove(&key) else {
++            return;
++        };
++        root.registered.set(false);
++        root.keyboard.set(WaylandKeyboardOwner::Page);
++        root.marker.borrow_mut().take();
++        if let Some(client) = self.client.borrow().clone() {
++            client.retire_hosted_windows(&root);
++        }
++    }
++
++    /// Returns the GPUI handle associated with a live child native surface.
++    pub fn child_window(&self, surface: NonNull<c_void>) -> Option<AnyWindowHandle> {
++        self.client
++            .borrow()
++            .as_ref()?
++            .hosted_window_for_pointer(surface)
++            .map(|window| window.handle())
++    }
++
++    /// Applies child bounds in application DIPs without borrowing the app.
++    pub fn set_child_bounds(&self, surface: NonNull<c_void>, bounds: Bounds<Pixels>) -> Result<()> {
++        let window = self
++            .client
++            .borrow()
++            .as_ref()
++            .and_then(|client| client.hosted_window_for_pointer(surface))
++            .context("unknown Wayland child")?;
++        window.set_hosted_bounds(bounds)
++    }
++
++    /// Maps or unmaps a child of a still-live host parent.
++    pub fn set_child_visible(&self, surface: NonNull<c_void>, visible: bool) {
++        let window = self
++            .client
++            .borrow()
++            .as_ref()
++            .and_then(|client| client.hosted_window_for_pointer(surface));
++        if let Some(window) = window {
++            window.set_hosted_visibility(visible);
++        }
++    }
++
+     /// Changes the host's requested keyboard routing while preserving native focus.
+     pub fn set_keyboard_owner(&self, key: NonZeroIsize, owner: WaylandKeyboardOwner) -> Result<()> {
+         let toplevel = self.toplevel(key)?;
+         if toplevel.keyboard.replace(owner) != owner
+             && let Some(notify) = &*self.focus_changed.borrow()
+         {
++            if owner == WaylandKeyboardOwner::Page
++                && let Some(client) = self.client.borrow().clone()
++            {
++                client.release_hosted_ime(&toplevel);
++            }
+             notify();
+         }
+         Ok(())
+@@ -158,6 +306,34 @@ impl WaylandHost {
+         Ok(self.toplevel(key)?.effective_keyboard_owner())
+     }
+ 
++    /// Ends hosted keyboard ownership when the browser focuses its own UI.
++    pub fn take_keyboard(&self, key: NonZeroIsize) -> Result<()> {
++        let root = self.toplevel(key)?;
++        root.keyboard.set(WaylandKeyboardOwner::Page);
++        if let Some(client) = self.client.borrow().clone() {
++            client.release_hosted_ime(&root);
++            client.dismiss_hosted_popups(&root);
++        }
++        Ok(())
++    }
++
++    /// Gets a press only within its GPUI input dispatch. The page's events are never recorded.
++    pub fn current_key_press(&self) -> Option<WaylandKeyPress> {
++        self.key_press.get()
++    }
++
++    pub(super) fn dispatch_key(&self, press: WaylandKeyPress, action: impl FnOnce()) {
++        struct Clear<'a>(&'a Cell<Option<WaylandKeyPress>>);
++        impl Drop for Clear<'_> {
++            fn drop(&mut self) {
++                self.0.set(None);
++            }
++        }
++        let _clear = Clear(&self.key_press);
++        self.key_press.set(Some(press));
++        action();
++    }
++
+     /// Restacks GPUI children above the last host surface in the sibling stack.
+     /// Call after the host creates or reorders its page subsurfaces.
+     ///
+@@ -208,6 +384,11 @@ impl WaylandHost {
+ 
+     pub(super) fn clear_focus_change(&self) {
+         self.focus_changed.borrow_mut().take();
++        self.client.borrow_mut().take();
++    }
++
++    pub(super) fn set_client(&self, client: WaylandClientStatePtr) {
++        *self.client.borrow_mut() = Some(client);
+     }
+ 
+     pub(super) fn toplevel(&self, key: NonZeroIsize) -> Result<Rc<HostToplevel>> {
+@@ -225,14 +406,20 @@ pub(super) struct HostToplevel {
+     pub(super) xdg_toplevel: ObjectId,
+     request_commit: Box<dyn Fn()>,
+     commit_pending: Cell<bool>,
+-    registered: Cell<bool>,
++    pub(super) registered: Cell<bool>,
+     pub(super) geometry: Cell<Option<Bounds<Pixels>>>,
++    pub(super) units_per_dip: Cell<f32>,
++    marker: RefCell<Option<ObjectId>>,
+     keyboard: Cell<WaylandKeyboardOwner>,
+     grabs: RefCell<Vec<AnyWindowHandle>>,
+     children: RefCell<Vec<(WlSubsurface, WlSurface)>>,
+ }
+ 
+ impl HostToplevel {
++    pub(super) fn clear_requested_keyboard(&self) {
++        self.keyboard.set(WaylandKeyboardOwner::Page);
++    }
++
+     pub(super) fn effective_keyboard_owner(&self) -> WaylandKeyboardOwner {
+         let owner = self.keyboard.get();
+         if let Some(&window) = self.grabs.borrow().last() {
+@@ -305,7 +492,16 @@ impl HostedSurface {
+         let parent_surface = WlSurface::from_id(&connection, parent.surface.clone())?;
+         let subsurface = subcompositor.get_subsurface(surface, &parent_surface, &globals.qh, ());
+         subsurface.set_desync();
+-        // Creation places it above the parent and the parent's existing children.
++        let below = parent
++            .children
++            .borrow()
++            .last()
++            .map(|(_, child)| child.id())
++            .or_else(|| parent.marker.borrow().clone());
++        if let Some(below) = below {
++            let below = WlSurface::from_id(&connection, below)?;
++            subsurface.place_above(&below);
++        }
+         parent
+             .children
+             .borrow_mut()
+@@ -322,11 +518,14 @@ impl HostedSurface {
+         let Some(parent) = &self.parent else {
+             return;
+         };
+-        self.subsurface.set_position(
+-            f32::from(origin.x).round() as i32,
+-            f32::from(origin.y).round() as i32,
+-        );
+-        parent.queue_commit(executor);
++        if parent.registered.get() {
++            let scale = parent.units_per_dip.get();
++            self.subsurface.set_position(
++                (f32::from(origin.x) * scale).round() as i32,
++                (f32::from(origin.y) * scale).round() as i32,
++            );
++            parent.queue_commit(executor);
++        }
+     }
+ 
+     pub(super) fn destroy(&mut self) {
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window.rs b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+index c21dbffd0..049033525 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+@@ -127,6 +127,8 @@ pub(crate) struct WaylandWindowState {
+     pub(crate) renderer: Option<WgpuRenderer>,
+     pub(crate) fast_composition: crate::fast::composition::wayland::Composition,
+     bounds: Bounds<Pixels>,
++    #[cfg(target_os = "linux")]
++    host_units: f32,
+     scale: f32,
+     input_handler: Option<PlatformInputHandler>,
+     decorations: WindowDecorations,
+@@ -263,21 +265,6 @@ impl WaylandSurfaceState {
+ 
+         let toplevel = xdg_surface.get_toplevel(&globals.qh, surface.id());
+         let xdg_parent = parent.as_ref().and_then(|w| w.toplevel());
+-        #[cfg(target_os = "linux")]
+-        let xdg_parent = if let Some(host) = &hosted_parent {
+-            let connection = Connection::from_backend(
+-                surface
+-                    .backend()
+-                    .upgrade()
+-                    .ok_or_else(|| anyhow::anyhow!("Wayland connection closed"))?,
+-            );
+-            Some(xdg_toplevel::XdgToplevel::from_id(
+-                &connection,
+-                host.xdg_toplevel.clone(),
+-            )?)
+-        } else {
+-            xdg_parent
+-        };
+ 
+         if params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog {
+             toplevel.set_parent(xdg_parent.as_ref());
+@@ -548,6 +535,17 @@ impl WaylandWindowState {
+     ) -> anyhow::Result<Self> {
+         let mut bounds = options.window_bounds.get_bounds();
+         #[cfg(target_os = "linux")]
++        let popup_units = if matches!(&surface_state, WaylandSurfaceState::Popup(_)) {
++            parent
++                .as_ref()
++                .and_then(WaylandWindowStatePtr::hosted_toplevel)
++                .map_or(1.0, |root| root.units_per_dip.get())
++        } else {
++            1.0
++        };
++        #[cfg(not(target_os = "linux"))]
++        let popup_units = 1.0;
++        #[cfg(target_os = "linux")]
+         if matches!(&surface_state, WaylandSurfaceState::Hosted(_)) {
+             bounds = super::hosted::logical_bounds(bounds);
+         }
+@@ -569,8 +567,10 @@ impl WaylandWindowState {
+             };
+             let config = WgpuSurfaceConfig {
+                 size: Size {
+-                    width: DevicePixels(f32::from(bounds.size.width) as i32),
+-                    height: DevicePixels(f32::from(bounds.size.height) as i32),
++                    width: DevicePixels((f32::from(bounds.size.width) * popup_units).round() as i32),
++                    height: DevicePixels(
++                        (f32::from(bounds.size.height) * popup_units).round() as i32
++                    ),
+                 },
+                 transparent: true,
+                 // Prefer Mailbox to avoid blocking. Falls back to FIFO if Mailbox is unsupported.
+@@ -632,13 +632,19 @@ impl WaylandWindowState {
+             display: None,
+             renderer: Some(renderer),
+             bounds,
+-            scale: 1.0,
++            #[cfg(target_os = "linux")]
++            host_units: popup_units,
++            scale: popup_units,
+             input_handler: None,
+             decorations: WindowDecorations::Client,
+             background_appearance: WindowBackgroundAppearance::Opaque,
+             fullscreen: false,
+             maximized: false,
+-            visibility: WindowVisibility::Visible,
++            visibility: if options.show {
++                WindowVisibility::Visible
++            } else {
++                WindowVisibility::Hidden
++            },
+             tiling: Tiling::default(),
+             window_bounds: bounds,
+             in_progress_configure: None,
+@@ -698,10 +704,34 @@ impl WaylandWindowState {
+         scale
+     }
+ 
++    fn viewport_size(&self) -> Size<Pixels> {
++        #[cfg(target_os = "linux")]
++        {
++            return super::hosted::logical_bounds(self.bounds.map(|value| value * self.host_units))
++                .size;
++        }
++        #[cfg(not(target_os = "linux"))]
++        self.bounds.size
++    }
++
++    fn interactive_toplevel(&self) -> Option<xdg_toplevel::XdgToplevel> {
++        #[cfg(target_os = "linux")]
++        if let WaylandSurfaceState::Hosted(child) = &self.surface_state
++            && let Some(parent) = &child.parent
++            && parent.registered.get()
++        {
++            let connection = Connection::from_backend(self.surface.backend().upgrade()?);
++            return xdg_toplevel::XdgToplevel::from_id(&connection, parent.xdg_toplevel.clone())
++                .ok();
++        }
++        self.surface_state.toplevel().cloned()
++    }
++
+     fn ime_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+         #[cfg(target_os = "linux")]
+         if matches!(self.surface_state, WaylandSurfaceState::Hosted(_)) {
+-            return Bounds::new(bounds.origin + self.bounds.origin, bounds.size);
++            return Bounds::new(bounds.origin + self.bounds.origin, bounds.size)
++                .map(|value| value * self.host_units);
+         }
+         bounds
+     }
+@@ -922,12 +952,11 @@ impl WaylandWindow {
+         surface.commit();
+         #[cfg(target_os = "linux")]
+         if hosted {
+-            let size = this.0.state.borrow().bounds.size;
+-            if let Some(viewport) = this.0.state.borrow().viewport.as_ref() {
+-                crate::fast::wayland_viewport::set_destination(viewport, size);
++            this.0.update_host_units();
++            if this.0.state.borrow().visibility == WindowVisibility::Visible {
++                this.0.frame_loop.set(FrameLoop::Parked);
++                this.0.request_redraw();
+             }
+-            this.0.frame_loop.set(FrameLoop::Parked);
+-            this.0.request_redraw();
+         }
+ 
+         Ok((this, surface.id()))
+@@ -935,6 +964,120 @@ impl WaylandWindow {
+ }
+ 
+ impl WaylandWindowStatePtr {
++    #[cfg(target_os = "linux")]
++    pub(super) fn retire_hosted(&self) {
++        self.hide_popup();
++        self.frame_loop.set(FrameLoop::Unconfigured);
++        let mut state = self.state.borrow_mut();
++        state.pending_frame_callback = None;
++        state.visibility = WindowVisibility::Hidden;
++        state.active = false;
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(super) fn set_hosted_visibility(&self, visible: bool) {
++        let mut state = self.state.borrow_mut();
++        if !matches!(&state.surface_state, WaylandSurfaceState::Hosted(child)
++            if child.parent.as_ref().is_some_and(|parent| parent.registered.get()))
++        {
++            return;
++        }
++        let visibility = if visible {
++            WindowVisibility::Visible
++        } else {
++            WindowVisibility::Hidden
++        };
++        if state.visibility == visibility {
++            return;
++        }
++        state.visibility = visibility;
++        if visible {
++            drop(state);
++            self.frame_loop.set(FrameLoop::Parked);
++            self.request_redraw();
++        } else {
++            state.pending_frame_callback = None;
++            self.frame_loop.set(FrameLoop::Unconfigured);
++            state.surface.attach(None, 0, 0);
++            state.surface.commit();
++            state.client.wake();
++        }
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(super) fn set_hosted_bounds(&self, bounds: Bounds<Pixels>) -> anyhow::Result<()> {
++        anyhow::ensure!(
++            bounds.size.width > px(0.) && bounds.size.height > px(0.),
++            "hosted Wayland child must have positive bounds"
++        );
++        {
++            let mut state = self.state.borrow_mut();
++            let WaylandSurfaceState::Hosted(child) = &state.surface_state else {
++                anyhow::bail!("this window is not a hosted Wayland child");
++            };
++            child.place(bounds.origin, &state.globals.executor);
++            state.bounds.origin = bounds.origin;
++            state.window_bounds = bounds;
++        }
++        let window = self.clone();
++        let executor = self.state.borrow().globals.executor.clone();
++        executor
++            .spawn(async move {
++                if window
++                    .hosted_toplevel()
++                    .is_some_and(|parent| parent.registered.get())
++                    && window.state.borrow().window_bounds == bounds
++                {
++                    window.resize(bounds.size);
++                    window.update_host_units();
++                }
++            })
++            .detach();
++        Ok(())
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(super) fn update_host_units(&self) {
++        let mut state = self.state.borrow_mut();
++        let units = if let WaylandSurfaceState::Hosted(child) = &state.surface_state {
++            let Some(parent) = &child.parent else { return };
++            child.place(state.bounds.origin, &state.globals.executor);
++            parent.units_per_dip.get()
++        } else {
++            return;
++        };
++        let previous = std::mem::replace(&mut state.host_units, units);
++        let scale = state.scale / previous * units;
++        let size = state.viewport_size();
++        if let Some(viewport) = &state.viewport {
++            crate::fast::wayland_viewport::set_destination(viewport, size);
++        }
++        if previous != units {
++            let window = self.clone();
++            state
++                .globals
++                .executor
++                .spawn(async move {
++                    if window
++                        .hosted_toplevel()
++                        .is_some_and(|parent| parent.registered.get())
++                    {
++                        window.set_size_and_scale(None, Some(scale));
++                        window.request_redraw();
++                    }
++                })
++                .detach();
++        }
++    }
++
++    #[cfg(target_os = "linux")]
++    pub(super) fn surface_position_to_dips(&self, position: Point<Pixels>) -> Point<Pixels> {
++        let units = self
++            .hosted_toplevel()
++            .map_or(1.0, |root| root.units_per_dip.get());
++        position.map(|value| value / units)
++    }
++
+     pub(crate) fn handle(&self) -> AnyWindowHandle {
+         self.state.borrow().handle
+     }
+@@ -1452,10 +1595,16 @@ impl WaylandWindowStatePtr {
+                 width,
+                 height,
+             } => {
++                #[cfg(target_os = "linux")]
++                let units = self
++                    .hosted_toplevel()
++                    .map_or(1., |host| host.units_per_dip.get());
++                #[cfg(not(target_os = "linux"))]
++                let units = 1.0;
+                 let size = if width <= 0 || height <= 0 {
+                     None
+                 } else {
+-                    Some(size(px(width as f32), px(height as f32)))
++                    Some(size(px(width as f32 / units), px(height as f32 / units)))
+                 };
+ 
+                 let mut state = self.state.borrow_mut();
+@@ -1624,7 +1773,7 @@ impl WaylandWindowStatePtr {
+ 
+         let state = self.state.borrow_mut();
+         if let Some(viewport) = &state.viewport {
+-            crate::fast::wayland_viewport::set_destination(viewport, size);
++            crate::fast::wayland_viewport::set_destination(viewport, state.viewport_size());
+         }
+         update_window(state);
+     }
+@@ -1646,6 +1795,8 @@ impl WaylandWindowStatePtr {
+     }
+ 
+     pub(crate) fn rescale(&self, scale: f32) {
++        #[cfg(target_os = "linux")]
++        let scale = scale * self.state.borrow().host_units;
+         self.set_size_and_scale(None, Some(scale));
+     }
+ 
+@@ -1675,6 +1826,13 @@ impl WaylandWindowStatePtr {
+     }
+ 
+     pub(crate) fn handle_input(&self, input: PlatformInput) {
++        #[cfg(target_os = "linux")]
++        if self
++            .hosted_toplevel()
++            .is_some_and(|root| !root.registered.get())
++        {
++            return;
++        }
+         if self.is_blocked() {
+             return;
+         }
+@@ -1905,23 +2063,7 @@ impl PlatformWindow for WaylandWindow {
+ 
+     #[cfg(target_os = "linux")]
+     fn set_native_child_bounds(&mut self, bounds: Bounds<Pixels>) -> anyhow::Result<()> {
+-        let bounds = super::hosted::logical_bounds(bounds);
+-        anyhow::ensure!(
+-            bounds.size.width > px(0.) && bounds.size.height > px(0.),
+-            "hosted Wayland child must have positive bounds"
+-        );
+-        {
+-            let mut state = self.borrow_mut();
+-            let WaylandSurfaceState::Hosted(child) = &state.surface_state else {
+-                anyhow::bail!("this window is not a hosted Wayland child");
+-            };
+-            child.place(bounds.origin, &state.globals.executor);
+-            state.bounds.origin = bounds.origin;
+-            state.window_bounds = bounds;
+-            state.client.wake();
+-        }
+-        self.resize(bounds.size);
+-        Ok(())
++        self.0.set_hosted_bounds(bounds)
+     }
+ 
+     fn appearance(&self) -> WindowAppearance {
+@@ -2157,6 +2299,12 @@ impl PlatformWindow for WaylandWindow {
+ 
+     fn draw(&self, scene: &Scene) {
+         let mut state = self.borrow_mut();
++        #[cfg(target_os = "linux")]
++        if matches!(&state.surface_state, WaylandSurfaceState::Hosted(_))
++            && state.visibility == WindowVisibility::Hidden
++        {
++            return;
++        }
+         if matches!(&state.surface_state, WaylandSurfaceState::Popup(popup) if popup.role.is_none())
+         {
+             return;
+@@ -2212,6 +2360,14 @@ impl PlatformWindow for WaylandWindow {
+     }
+ 
+     fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
++        #[cfg(target_os = "linux")]
++        if self
++            .0
++            .hosted_toplevel()
++            .is_some_and(|root| !root.registered.get())
++        {
++            return;
++        }
+         crate::fast::composition::wayland::draw_composed(self, scene)
+     }
+ 
+@@ -2279,7 +2435,13 @@ impl PlatformWindow for WaylandWindow {
+     fn show_window_menu(&self, position: Point<Pixels>) {
+         let state = self.borrow();
+         let serial = state.client.get_serial(SerialKind::MousePress);
+-        if let Some(toplevel) = state.surface_state.toplevel() {
++        #[cfg(target_os = "linux")]
++        let position = if matches!(&state.surface_state, WaylandSurfaceState::Hosted(_)) {
++            (position + state.bounds.origin).map(|value| value * state.host_units)
++        } else {
++            position
++        };
++        if let Some(toplevel) = state.interactive_toplevel() {
+             toplevel.show_window_menu(
+                 &state.globals.seat,
+                 serial.as_raw(),
+@@ -2292,7 +2454,7 @@ impl PlatformWindow for WaylandWindow {
+     fn start_window_move(&self) {
+         let state = self.borrow();
+         let serial = state.client.get_serial(SerialKind::MousePress);
+-        if let Some(toplevel) = state.surface_state.toplevel() {
++        if let Some(toplevel) = state.interactive_toplevel() {
+             toplevel._move(&state.globals.seat, serial.as_raw());
+         }
+     }
+@@ -2308,7 +2470,7 @@ impl PlatformWindow for WaylandWindow {
+ 
+     fn start_window_resize(&self, edge: gpui::ResizeEdge) {
+         let state = self.borrow();
+-        if let Some(toplevel) = state.surface_state.toplevel() {
++        if let Some(toplevel) = state.interactive_toplevel() {
+             toplevel.resize(
+                 &state.globals.seat,
+                 state.client.get_serial(SerialKind::MousePress).as_raw(),
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs b/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
+index 5ba951c1e..6845b322e 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window/anchored.rs
+@@ -14,6 +14,7 @@ pub(in super::super) struct WaylandPopupSurfaceState {
+     pub(super) hit_bounds: Option<Bounds<Pixels>>,
+     pub(super) anchor_bounds: Option<Bounds<Pixels>>,
+     anchor_in_parent: Bounds<Pixels>,
++    units_per_dip: f32,
+     #[cfg(target_os = "linux")]
+     host_grab: Option<(Rc<super::super::hosted::HostToplevel>, AnyWindowHandle)>,
+ }
+@@ -27,6 +28,7 @@ impl WaylandPopupSurfaceState {
+             hit_bounds: None,
+             anchor_bounds: None,
+             anchor_in_parent: Bounds::default(),
++            units_per_dip: 1.0,
+             #[cfg(target_os = "linux")]
+             host_grab: None,
+         }
+@@ -48,6 +50,10 @@ impl WaylandPopupSurfaceState {
+             "Wayland popup parent is hidden"
+         );
+         let geometry = parent.popup_parent_geometry()?;
++        #[cfg(target_os = "linux")]
++        if let Some(host) = parent.hosted_toplevel() {
++            self.units_per_dip = host.units_per_dip.get();
++        }
+         let positioner = self.positioner(globals, size, geometry);
+         let xdg_surface = globals
+             .wm_base
+@@ -60,7 +66,9 @@ impl WaylandPopupSurfaceState {
+         positioner.destroy();
+         if let Some((serial, seat)) = grab {
+             popup.grab(&seat, serial);
+-            #[cfg(target_os = "linux")]
++        }
++        #[cfg(target_os = "linux")]
++        if self.options.grab {
+             if let Some(host) = parent.hosted_toplevel() {
+                 host.grabbed(handle);
+                 self.host_grab = Some((host, handle));
+@@ -108,11 +116,16 @@ impl WaylandPopupSurfaceState {
+         size: Size<Pixels>,
+         geometry: Bounds<Pixels>,
+     ) -> xdg_positioner::XdgPositioner {
+-        let offset = self.options.anchor_rect.origin - geometry.origin;
++        let anchor_rect = self
++            .options
++            .anchor_rect
++            .map(|value| value * self.units_per_dip);
++        let size = size.map(|value| value * self.units_per_dip);
++        let offset = anchor_rect.origin - geometry.origin;
+         let one = Point::new(px(1.0), px(1.0));
+         let bottom_right: Point<Pixels> = geometry.size.into();
+         let start = offset.min(&(bottom_right - one)).max(&Point::default());
+-        let end = (offset + Point::from(self.options.anchor_rect.size))
++        let end = (offset + Point::from(anchor_rect.size))
+             .min(&bottom_right)
+             .max(&(start + one));
+         let anchor = Bounds::from_corners(start, end).map(|value| px(f32::from(value).trunc()));
+@@ -135,17 +148,20 @@ impl WaylandPopupSurfaceState {
+             self.options.constraint_adjustment,
+         ));
+         positioner.set_offset(
+-            self.options.offset.x.to_i32(),
+-            self.options.offset.y.to_i32(),
++            (self.options.offset.x * self.units_per_dip).to_i32(),
++            (self.options.offset.y * self.units_per_dip).to_i32(),
+         );
+         positioner
+     }
+ 
+     pub(super) fn configured(&mut self, x: i32, y: i32) {
+-        self.anchor_bounds = Some(Bounds::new(
+-            self.anchor_in_parent.origin - point(px(x as f32), px(y as f32)),
+-            self.anchor_in_parent.size,
+-        ));
++        self.anchor_bounds = Some(
++            Bounds::new(
++                self.anchor_in_parent.origin - point(px(x as f32), px(y as f32)),
++                self.anchor_in_parent.size,
++            )
++            .map(|value| value / self.units_per_dip),
++        );
+     }
+ 
+     pub(super) fn apply_hit_bounds(&self, globals: &Globals, surface: &wl_surface::WlSurface) {
+@@ -153,6 +169,7 @@ impl WaylandPopupSurfaceState {
+             surface.set_input_region(None);
+             return;
+         };
++        let hit_bounds = hit_bounds.map(|value| value * self.units_per_dip);
+         let region = globals.compositor.create_region(&globals.qh, ());
+         let origin = hit_bounds
+             .origin
+@@ -169,6 +186,16 @@ impl WaylandPopupSurfaceState {
+ }
+ 
+ impl WaylandWindowStatePtr {
++    #[cfg(target_os = "linux")]
++    pub(in super::super) fn dismiss_hosted_popup(&self) {
++        let should_close = matches!(&self.state.borrow().surface_state,
++            WaylandSurfaceState::Popup(popup) if popup.role.is_some());
++        if should_close {
++            self.hide_popup();
++            self.close();
++        }
++    }
++
+     #[cfg(target_os = "linux")]
+     pub(in super::super) fn hosted_toplevel(
+         &self,
+@@ -216,12 +243,21 @@ impl WaylandWindowStatePtr {
+                     .get()
+                     .ok_or_else(|| anyhow::anyhow!("host Wayland top-level geometry is missing"))?;
+                 return Ok(Bounds::new(
+-                    geometry.origin - state.bounds.origin,
++                    geometry.origin
++                        - state
++                            .bounds
++                            .origin
++                            .map(|value| value * parent.units_per_dip.get()),
+                     geometry.size,
+                 ));
+             }
+         }
+-        Ok(self.window_geometry())
++        let geometry = self.window_geometry();
++        #[cfg(target_os = "linux")]
++        if let Some(root) = self.hosted_toplevel() {
++            return Ok(geometry.map(|value| value * root.units_per_dip.get()));
++        }
++        Ok(geometry)
+     }
+ 
+     pub(super) fn hide_popup(&self) {
+@@ -284,7 +320,11 @@ impl WaylandWindowStatePtr {
+                 state.surface.commit();
+             }
+         } else {
+-            let grab = (focus && options.grab)
++            #[cfg(target_os = "linux")]
++            let allow_native_grab = parent.hosted_toplevel().is_none();
++            #[cfg(not(target_os = "linux"))]
++            let allow_native_grab = true;
++            let grab = (allow_native_grab && focus && options.grab)
+                 .then(|| state.client.popup_grab())
+                 .flatten();
+             popup.map(

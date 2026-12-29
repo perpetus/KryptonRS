@@ -7,14 +7,18 @@ use std::{
 };
 
 use gpui::prelude::*;
-use gpui::{App, FocusHandle, MouseButton, Role, WeakEntity, Window, div};
+use gpui::{
+    App, Context, Entity, FocusHandle, MouseButton, Render, Role, StyleRefinement, Subscription,
+    WeakEntity, Window, div,
+};
 use kr_core::presentation::clear_tabs::unpinned_tabs_idle;
 use kr_i18n::t;
 use kr_ui::{ActiveTheme as _, tokens::chrome::CLEAR_TABS};
 
 use crate::{
-    ShellSession,
+    DirtySignal, ShellSession,
     chrome::tooltip::{tooltip_hover, tooltip_leave},
+    session::TabDetails,
 };
 
 use super::row_faces::{StillDivider, clear_label, line};
@@ -46,20 +50,82 @@ impl Fade {
     }
 }
 
-#[derive(IntoElement)]
-pub(super) struct Divider {
-    pub(super) sidebar_hovered: bool,
-    pub(super) icon_only: bool,
-    pub(super) session: WeakEntity<ShellSession>,
+/// The row is a view of its own, so the pointer coming into the sidebar fades
+/// the button in without drawing the rest of the sidebar again.
+pub(super) struct ClearTabsRow {
+    session: WeakEntity<ShellSession>,
+    sidebar_hovered: bool,
     /// Notes the button as it is drawn, for a copy of the row.
-    pub(super) shown: Rc<Cell<StillDivider>>,
+    shown: Rc<Cell<StillDivider>>,
+    _subscriptions: [Subscription; 2],
 }
 
-impl RenderOnce for Divider {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl ClearTabsRow {
+    pub(super) fn new(
+        session: WeakEntity<ShellSession>,
+        shown: Rc<Cell<StillDivider>>,
+        signal: &Entity<DirtySignal>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscriptions = [
+            cx.observe(signal, |this, _, cx| this.follow_tabs(cx)),
+            // Any tab can start to play sound, also one scrolled out of view.
+            cx.subscribe(signal, |this, _, _: &TabDetails, cx| this.follow_tabs(cx)),
+        ];
+        Self {
+            session,
+            sidebar_hovered: false,
+            shown,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Draws the button again once its arrow no longer matches the tabs.
+    fn follow_tabs(&self, cx: &mut Context<Self>) {
+        let shown = self.shown.get();
+        if shown.icon_only != self.icon_only(cx)
+            || shown.clear.is_some_and(|idle| idle != self.tabs_idle(cx))
+        {
+            cx.notify();
+        }
+    }
+
+    fn icon_only(&self, cx: &App) -> bool {
+        self.session
+            .upgrade()
+            .is_some_and(|session| session.read(cx).sidebar_layout().sidebar_icon_only)
+    }
+
+    fn tabs_idle(&self, cx: &App) -> bool {
+        self.session.upgrade().is_some_and(|session| {
+            let store = session.read(cx).store();
+            unpinned_tabs_idle(
+                store.tabs(),
+                store.multi_page(),
+                store.workspaces().active(),
+            )
+        })
+    }
+
+    /// The row, which fills the height the sidebar gives it.
+    pub(super) fn placed(row: Entity<Self>) -> impl IntoElement {
+        row.cached(StyleRefinement::default().size_full())
+    }
+
+    pub(super) fn sidebar_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.sidebar_hovered != hovered {
+            self.sidebar_hovered = hovered;
+            cx.notify();
+        }
+    }
+}
+
+impl Render for ClearTabsRow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity_id();
         let theme = cx.theme().clone();
         let row = div().relative().flex().items_center().size_full();
-        if self.icon_only {
+        if self.icon_only(cx) {
             self.shown.set(StillDivider {
                 clear: None,
                 icon_only: true,
@@ -103,22 +169,14 @@ impl RenderOnce for Divider {
         if running {
             window.request_animation_frame();
         }
-        let idle = revealed
-            && self.session.upgrade().is_some_and(|session| {
-                let store = session.read(cx).store();
-                unpinned_tabs_idle(
-                    store.tabs(),
-                    store.multi_page(),
-                    store.workspaces().active(),
-                )
-            });
+        let idle = revealed && self.tabs_idle(cx);
         self.shown.set(StillDivider {
             clear: revealed.then_some(idle),
             icon_only: false,
         });
         let click_session = self.session.clone();
         let hover_session = self.session.clone();
-        let key_session = self.session;
+        let key_session = self.session.clone();
         let button = div()
             .id("clear-today-tabs-button")
             .role(Role::Button)
@@ -136,7 +194,7 @@ impl RenderOnce for Divider {
                 el.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_hover(move |&hovered, window, cx| {
                         if interaction.hovered.replace(hovered) != hovered {
-                            window.refresh();
+                            cx.notify(view);
                         }
                         let id = "clear-today-tabs-button".into();
                         if hovered {

@@ -4,7 +4,7 @@ members = ["crates/*", "xtask"]
 exclude = ["reference", "third_party"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 publish = false
 
@@ -23,6 +23,7 @@ gpui_platform = { path = "third_party/gpui/crates/gpui_platform" }
 env_logger = "0.11.13"
 fluent-bundle = "0.16.0"
 log = "0.4.35"
+mimalloc = "3.7.3"
 raw-window-handle = "0.6.2"
 sha2 = "0.11.3"
 unic-langid = "0.9.6"

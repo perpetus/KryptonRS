@@ -1,8 +1,8 @@
 //! The highlight of a row or a button under the pointer, which fades in and
 //! out.
 //!
-//! The fill is a small view of its own, so a fade redraws the fill and not the
-//! list or bar around it.
+//! The fill is a small view of its own size, so a fade redraws the fill and not
+//! the list or bar around it.
 
 mod level;
 mod link;
@@ -17,7 +17,7 @@ use gpui::prelude::*;
 use gpui::{
     App, Context, Corners, DispatchPhase, Entity, HitboxBehavior, IntoElement, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, RenderOnce, Rgba,
-    Window, canvas, div, px,
+    StyleRefinement, Window, canvas, div, px,
 };
 
 use crate::{ActiveTheme as _, Theme, color::mix, tokens::tabs::TAB_HOVER};
@@ -196,7 +196,7 @@ impl RenderOnce for HoverFill {
                 });
             });
         }
-        fill
+        fill.cached(StyleRefinement::default().absolute().inset(-paint.border))
     }
 }
 
@@ -224,8 +224,7 @@ impl Render for Fill {
             .unwrap_or_else(|| paint.at(level));
 
         div()
-            .absolute()
-            .inset(-paint.border)
+            .size_full()
             .rounded_tl(paint.corners.top_left)
             .rounded_tr(paint.corners.top_right)
             .rounded_br(paint.corners.bottom_right)

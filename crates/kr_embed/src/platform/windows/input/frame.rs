@@ -5,11 +5,12 @@ use super::hooks::point_over_grabbing_popup;
 use super::wake::{DRAIN_WAKE_TIMER_ID, clear_drain_timer, clear_drain_wake};
 use super::{DRAIN_TIMER_FRAME, FRAME_SUBCLASS, ROUTER, remove_idle_hooks};
 use crate::input::{InputState, SurfaceKind};
+use crate::platform::native_titlebar::is_sdk_caption_window;
 use kr_core::core::geometry::Point;
 use kr_core::core::geometry::Rect;
 use kr_core::layout::frame_hit_test::FrameGeometry;
 use kr_core::layout::frame_hit_test::FrameHit;
-use std::ffi::c_void;
+use std::{ffi::c_void, ptr};
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{
@@ -400,6 +401,7 @@ pub(crate) unsafe extern "system" fn frame_proc(
         | WM_THEMECHANGED => {
             refresh_frame_metrics(hwnd);
             if let Some(owner) = &owner {
+                owner.pointer_rest.set(None);
                 crate::shell::chrome::refresh_titlebar_from_frame(owner.id);
                 if message == WM_WINDOWPOSCHANGED {
                     super::popup_follow::frame_moved(owner);
@@ -412,7 +414,7 @@ pub(crate) unsafe extern "system" fn frame_proc(
                         // The refresh opens what that left out, after this call.
                         owner.queue_hover_refresh();
                     }
-                    crate::shell::chrome::restack_surfaces(owner.id);
+                    crate::shell::chrome::restack_surfaces(owner.id, true);
                 }
             }
         }
@@ -422,12 +424,15 @@ pub(crate) unsafe extern "system" fn frame_proc(
         WM_SHOWWINDOW if wparam.0 != 0 => {
             if let Some(owner) = &owner {
                 crate::shell::chrome::open_surfaces_with_frame(owner.id);
-                crate::shell::chrome::restack_surfaces(owner.id);
+                crate::shell::chrome::restack_surfaces(owner.id, true);
             }
         }
         WM_PARENTNOTIFY if wparam.0 & 0xFFFF == WM_CREATE as usize => {
             if let Some(owner) = &owner {
-                crate::shell::chrome::restack_surfaces(owner.id);
+                // `lparam` holds the handle of the window just created.
+                let child = HWND(ptr::with_exposed_provenance_mut(lparam.0.cast_unsigned()));
+                let caption = is_sdk_caption_window(child);
+                crate::shell::chrome::restack_surfaces(owner.id, caption);
             }
         }
         _ => {}

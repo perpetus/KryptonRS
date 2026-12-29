@@ -1,18 +1,19 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 13:15:33 +0530
-Subject: [PATCH 21/71] Scale bounded element subtrees with matching hitboxes
+Subject: [PATCH 21/99] Scale bounded element subtrees with matching hitboxes
 
 ---
- crates/gpui/src/elements/mod.rs      |  2 +
- crates/gpui/src/elements/scaled.rs   | 75 ++++++++++++++++++++++++++++
- crates/gpui/src/fast/rounded_clip.rs | 10 ++++
- crates/gpui/src/gpui.rs              |  1 +
- crates/gpui/src/path_winding.rs      | 14 ++++--
- crates/gpui/src/scene.rs             | 69 ++++++++++++++++++++++++-
- crates/gpui/src/visual_scale.rs      | 50 +++++++++++++++++++
- crates/gpui/src/window.rs            | 51 ++++++++++++++++++-
- 8 files changed, 266 insertions(+), 6 deletions(-)
+ crates/gpui/src/elements/mod.rs          |  2 +
+ crates/gpui/src/elements/scaled.rs       | 75 ++++++++++++++++++++++++
+ crates/gpui/src/fast/layer_primitives.rs |  9 ++-
+ crates/gpui/src/fast/rounded_clip.rs     | 10 ++++
+ crates/gpui/src/gpui.rs                  |  1 +
+ crates/gpui/src/path_winding.rs          | 14 +++--
+ crates/gpui/src/scene.rs                 | 69 +++++++++++++++++++++-
+ crates/gpui/src/visual_scale.rs          | 50 ++++++++++++++++
+ crates/gpui/src/window.rs                | 51 +++++++++++++++-
+ 9 files changed, 274 insertions(+), 7 deletions(-)
  create mode 100644 crates/gpui/src/elements/scaled.rs
  create mode 100644 crates/gpui/src/visual_scale.rs
 
@@ -117,11 +118,38 @@ index 000000000..aa0541935
 +        });
 +    }
 +}
+diff --git a/crates/gpui/src/fast/layer_primitives.rs b/crates/gpui/src/fast/layer_primitives.rs
+index efba93ea4..26b48b74a 100644
+--- a/crates/gpui/src/fast/layer_primitives.rs
++++ b/crates/gpui/src/fast/layer_primitives.rs
+@@ -87,7 +87,10 @@ impl Scene {
+         let Some(&index) = self.layer_stack.last() else {
+             return false;
+         };
+-        if self.fast_purpose == crate::fast::scene::ScenePurpose::RowRecording {
++        // A scaled subtree's sprites are scaled one by one as they are inserted.
++        if self.fast_purpose == crate::fast::scene::ScenePurpose::RowRecording
++            || self.visual_scale.is_some()
++        {
+             return false;
+         }
+         let Some(layer) = self.pending_layers.get_mut(index) else {
+@@ -160,6 +163,10 @@ impl Scene {
+         bounds: Bounds<ScaledPixels>,
+         mask: Bounds<ScaledPixels>,
+     ) {
++        if self.visual_scale.is_some() {
++            self.try_insert_primitive(sprite.into());
++            return;
++        }
+         let clipped = bounds.intersect(&mask);
+         if clipped.is_empty() {
+             return;
 diff --git a/crates/gpui/src/fast/rounded_clip.rs b/crates/gpui/src/fast/rounded_clip.rs
-index b5017e573..be051aed8 100644
+index cdae24591..8733bfc41 100644
 --- a/crates/gpui/src/fast/rounded_clip.rs
 +++ b/crates/gpui/src/fast/rounded_clip.rs
-@@ -228,6 +228,16 @@ pub(crate) fn paint_children(
+@@ -232,6 +232,16 @@ pub(crate) fn paint_children(
  /// and its only child paint exactly the same primitive range. Markers change
  /// neither the bounds tree nor the primitive draw orders.
  pub(crate) fn record(scene: &mut Scene, operation: ClipOperation) {
@@ -187,10 +215,10 @@ index c1a1751e5..76dd7335e 100644
                  })
                  .collect(),
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index 1e2948298..cca695572 100644
+index b8e88d774..d2e081d64 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
-@@ -51,6 +51,7 @@ struct Layer {
+@@ -54,6 +54,7 @@ struct Layer {
  #[derive(Default)]
  #[expect(missing_docs)]
  pub struct Scene {
@@ -198,7 +226,7 @@ index 1e2948298..cca695572 100644
      pub(crate) paint_operations: Vec<PaintOperation>,
      pub(crate) primitive_bounds: BoundsTree<ScaledPixels>,
      layer_stack: Vec<usize>,
-@@ -103,6 +104,7 @@ impl Scene {
+@@ -107,6 +108,7 @@ impl Scene {
      ) {
          sprite.animation = SpriteAnimationId(self.animations.len() as u32);
          animation.base_color = sprite.color;
@@ -206,7 +234,7 @@ index 1e2948298..cca695572 100644
          if self.try_insert_primitive(sprite.into()) {
              self.animations.push(animation);
          }
-@@ -131,7 +133,10 @@ impl Scene {
+@@ -135,7 +137,10 @@ impl Scene {
                  continue;
              };
              let pose = animation.transformation.at(elapsed);
@@ -218,7 +246,7 @@ index 1e2948298..cca695572 100644
              sprite.color = animation.base_color.opacity(pose.alpha_factor());
          }
      }
-@@ -141,6 +146,9 @@ impl Scene {
+@@ -145,6 +150,9 @@ impl Scene {
      }
  
      pub fn push_layer(&mut self, bounds: Bounds<ScaledPixels>) {
@@ -228,7 +256,7 @@ index 1e2948298..cca695572 100644
          self.layer_stack.push(self.pending_layers.len());
          self.pending_layers.push_back(Layer {
              primitives: SmallVec::new(),
-@@ -238,6 +246,9 @@ impl Scene {
+@@ -235,6 +243,9 @@ impl Scene {
  
      /// Returns whether the primitive was kept, rather than clipped away.
      fn try_insert_primitive(&mut self, mut primitive: Primitive) -> bool {
@@ -238,7 +266,7 @@ index 1e2948298..cca695572 100644
          let clipped_bounds = primitive.clipped_bounds();
          if clipped_bounds.is_empty() {
              return false;
-@@ -531,6 +542,60 @@ pub enum Primitive {
+@@ -515,6 +526,60 @@ pub enum Primitive {
  
  #[expect(missing_docs)]
  impl Primitive {
@@ -299,7 +327,7 @@ index 1e2948298..cca695572 100644
      pub(crate) fn kind(&self) -> PrimitiveKind {
          match self {
              Primitive::Shadow(_) => PrimitiveKind::Shadow,
-@@ -1144,6 +1209,7 @@ pub(crate) struct SpriteAnimation {
+@@ -1128,6 +1193,7 @@ pub(crate) struct SpriteAnimation {
      scale_factor: f32,
      base_color: Hsla,
      sprite_index: usize,
@@ -307,7 +335,7 @@ index 1e2948298..cca695572 100644
  }
  
  impl SpriteAnimation {
-@@ -1158,6 +1224,7 @@ impl SpriteAnimation {
+@@ -1142,6 +1208,7 @@ impl SpriteAnimation {
              scale_factor,
              base_color: Hsla::default(),
              sprite_index: usize::MAX,

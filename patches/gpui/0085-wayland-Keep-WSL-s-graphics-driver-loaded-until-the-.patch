@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 13:56:16 +0530
+Subject: [PATCH 85/99] wayland: Keep WSL's graphics driver loaded until the
+ process ends
+
+The presentation thread releases the driver and then ends. WSL's Direct3D library still has per-thread data to destroy at that point, and Mesa has unloaded it already, so every close crashed there. Does nothing outside WSL.
+---
+ .../gpui_platform_linux/src/linux/wayland.rs  |  2 +
+ .../src/linux/wayland/wsi_worker.rs           |  2 +
+ .../src/linux/wayland/wsl_driver.rs           | 49 +++++++++++++++++++
+ 3 files changed, 53 insertions(+)
+ create mode 100644 crates/gpui_platform_linux/src/linux/wayland/wsl_driver.rs
+
+diff --git a/crates/gpui_platform_linux/src/linux/wayland.rs b/crates/gpui_platform_linux/src/linux/wayland.rs
+index 8de8f8423..618837ad6 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland.rs
+@@ -17,6 +17,8 @@ mod serial;
+ pub(crate) mod window;
+ #[cfg(target_os = "linux")]
+ mod wsi_worker;
++#[cfg(target_os = "linux")]
++mod wsl_driver;
+ 
+ /// Contains Types for configuring layer_shell surfaces.
+ mod layer_shell;
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/wsi_worker.rs b/crates/gpui_platform_linux/src/linux/wayland/wsi_worker.rs
+index 4ca34826b..3c35ec4f3 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/wsi_worker.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/wsi_worker.rs
+@@ -114,6 +114,8 @@ impl Worker {
+             .name("GPUI Wayland presentation".into())
+             .spawn(move || {
+                 let completed = std::panic::catch_unwind(|| run(receive, &driver)).is_ok();
++                // This thread ends after the driver it used is released.
++                super::wsl_driver::keep_loaded();
+                 gpui_renderer_wgpu::release_gpu_context();
+                 *driver.stopped.lock().unwrap() = Some(completed);
+                 driver.did_stop.notify_all();
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/wsl_driver.rs b/crates/gpui_platform_linux/src/linux/wayland/wsl_driver.rs
+new file mode 100644
+index 000000000..a777922bf
+--- /dev/null
++++ b/crates/gpui_platform_linux/src/linux/wayland/wsl_driver.rs
+@@ -0,0 +1,49 @@
++//! Keeps the Windows graphics driver of WSL loaded.
++//!
++//! WSL's Direct3D libraries hold data of each thread that used them, with a destructor in the
++//! library. Mesa unloads them together with the last context, so a thread that ends after that
++//! would jump into unmapped memory.
++
++use std::ffi::{CStr, CString, c_int, c_void};
++
++const DRIVER_FOLDER: &[u8] = b"/usr/lib/wsl/";
++
++/// Makes the loaded libraries of WSL's driver stay until the process ends.
++pub(super) fn keep_loaded() {
++    for library in loaded_libraries() {
++        // SAFETY: The name is a live C string. `RTLD_NOLOAD` only finds a library that is loaded,
++        // so no initializer runs.
++        let _kept = unsafe {
++            libc::dlopen(
++                library.as_ptr(),
++                libc::RTLD_LAZY | libc::RTLD_NOLOAD | libc::RTLD_NODELETE,
++            )
++        };
++    }
++}
++
++fn loaded_libraries() -> Vec<CString> {
++    let mut libraries = Vec::<CString>::new();
++    // SAFETY: The callback only runs during this call, on this thread, and gets the vector back
++    // that is passed here.
++    unsafe { libc::dl_iterate_phdr(Some(collect), (&raw mut libraries).cast()) };
++    libraries
++}
++
++unsafe extern "C" fn collect(
++    library: *mut libc::dl_phdr_info,
++    _size: usize,
++    libraries: *mut c_void,
++) -> c_int {
++    // SAFETY: The loader passes a valid entry for the duration of this call.
++    let name = unsafe { (*library).dlpi_name };
++    if !name.is_null() {
++        // SAFETY: The loader's names are C strings that live as long as their entry.
++        let name = unsafe { CStr::from_ptr(name) };
++        if name.to_bytes().starts_with(DRIVER_FOLDER) {
++            // SAFETY: `loaded_libraries` passes its vector and doesn't touch it meanwhile.
++            unsafe { (*libraries.cast::<Vec<CString>>()).push(name.to_owned()) };
++        }
++    }
++    0
++}

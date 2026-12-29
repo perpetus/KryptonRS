@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::core::{
     color::Color,
-    ids::{FolderId, TabId},
+    ids::{FolderId, SpaceId, TabId},
     result::{Error, ErrorCode, Result},
 };
 use crate::model::{
@@ -23,6 +23,17 @@ pub struct TabsState {
     tabs: Vec<Tab>,
     index: HashMap<TabId, usize>,
     active: Option<TabId>,
+}
+
+/// What an update of a tab means for the views.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabUpdate {
+    /// The record says what it said before.
+    Same,
+    /// The tab shows something else in its old place.
+    Details,
+    /// The tab belongs somewhere else in the list.
+    Place,
 }
 
 /// Changes that other tab-related features handle after the browser removes a tab.
@@ -132,12 +143,19 @@ impl TabsState {
         clippy::indexing_slicing,
         reason = "The index is resolved against the same collection before access or rotation"
     )]
-    pub fn update(&mut self, mut tab: Tab, folders: &FolderState) -> Result {
+    pub fn update(&mut self, mut tab: Tab, folders: &FolderState) -> Result<TabUpdate> {
         let index = self.index_of(tab.id).ok_or_else(|| unknown_tab(tab.id))?;
         validate_folder(&mut tab, folders);
         tab.page_color = self.tabs[index].page_color;
+        let update = if self.tabs[index] == tab {
+            TabUpdate::Same
+        } else if place(&self.tabs[index]) == place(&tab) {
+            TabUpdate::Details
+        } else {
+            TabUpdate::Place
+        };
         self.tabs[index] = tab;
-        Ok(())
+        Ok(update)
     }
 
     /// Rotates the affected range to match browser ordering.
@@ -230,6 +248,16 @@ impl TabsState {
             self.index.insert(tab.id, position);
         }
     }
+}
+
+/// What sorts a tab into the sections of the list.
+fn place(tab: &Tab) -> (Option<SpaceId>, Option<FolderId>, bool, bool) {
+    (
+        tab.space,
+        tab.folder,
+        tab.flags.has(TabFlag::Favorite),
+        tab.flags.has(TabFlag::Pinned),
+    )
 }
 
 fn unknown_tab(id: TabId) -> Error {

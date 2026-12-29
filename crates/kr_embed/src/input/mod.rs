@@ -5,6 +5,8 @@
 )]
 
 mod keyboard_focus;
+#[cfg(windows)]
+pub(crate) mod pointer_rest;
 pub(crate) mod surfaces;
 
 use crate::{
@@ -45,6 +47,9 @@ pub(crate) struct InputState {
     pub(crate) text_input_active: Cell<bool>,
     pub(crate) chrome_text_hwnd: Cell<Option<NativeWindow>>,
     pub(crate) hover_refresh_queued: Cell<bool>,
+    /// Set while the pointer is on the page and no reveal follows it.
+    #[cfg(windows)]
+    pub(crate) pointer_rest: Cell<Option<pointer_rest::PointerRest>>,
     pub(crate) menu_dismiss_queued: Cell<bool>,
     pub(crate) pending_menu_dismiss: Cell<Option<PendingMenuDismiss>>,
     pub(crate) pending_popup_focus: Cell<Option<PendingPopupFocus>>,
@@ -155,6 +160,8 @@ impl InputState {
             text_input_active: Cell::new(false),
             chrome_text_hwnd: Cell::new(None),
             hover_refresh_queued: Cell::new(false),
+            #[cfg(windows)]
+            pointer_rest: Cell::new(None),
             menu_dismiss_queued: Cell::new(false),
             pending_menu_dismiss: Cell::new(None),
             pending_popup_focus: Cell::new(None),
@@ -186,6 +193,8 @@ impl InputState {
         }
         self.note_interaction();
         self.hover_refresh_queued.set(false);
+        #[cfg(windows)]
+        self.pointer_rest.set(None);
         {
             self.menu_dismiss_queued.set(false);
             self.pending_menu_dismiss.set(None);
@@ -227,6 +236,11 @@ impl InputState {
 
     pub(crate) fn in_sdk_move_size(&self) -> bool {
         self.sdk_move_size.get()
+    }
+
+    /// Whether a drag is moving or resizing the browser window.
+    pub(crate) fn in_frame_drag(&self) -> bool {
+        self.in_size_move() || self.in_sdk_move_size()
     }
 
     pub(crate) fn in_menu_loop(&self) -> bool {

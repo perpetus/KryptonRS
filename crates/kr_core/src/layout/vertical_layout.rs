@@ -145,7 +145,11 @@ pub(super) fn compute_vertical_layout(
             },
             ..client
         };
-        if titlebar.enabled && !drawn {
+        // A floating bar spans the window and holds the buttons itself, like a
+        // toolbar that joins the page. Next to the system's own buttons it
+        // would look like two bars.
+        layout.joined_captions = titlebar.enabled && !drawn && layout.toolbar_overlays;
+        if titlebar.enabled && !drawn && !compact_toolbar {
             let left =
                 (client.x + titlebar.left_inset).clamp(layout.toolbar.x, layout.toolbar.right());
             let right = (client.right() - titlebar.right_inset).clamp(left, layout.toolbar.right());
@@ -266,6 +270,9 @@ pub(super) fn compute_vertical_layout(
         layout.toolbar_controls = beside_captions(layout.toolbar, titlebar);
         layout.toolbar_controls
     } else {
+        if layout.joined_captions {
+            layout.toolbar_controls = layout.toolbar;
+        }
         layout.toolbar
     };
     if has_toolbar && !layout.sidebar_on_right && (sidebar_reserved || layout.sidebar_icon_only) {

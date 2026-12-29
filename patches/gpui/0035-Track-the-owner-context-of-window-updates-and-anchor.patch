@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 11:26:00 +0530
-Subject: [PATCH 35/71] Track the owner context of window updates and anchored
+Subject: [PATCH 35/99] Track the owner context of window updates and anchored
  popups
 
 ---
@@ -10,7 +10,7 @@ Subject: [PATCH 35/71] Track the owner context of window updates and anchored
  2 files changed, 69 insertions(+), 5 deletions(-)
 
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index 9b27c2914..706f139e8 100644
+index 3413942f8..4f6267ba8 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
 @@ -1112,6 +1112,7 @@ pub struct App {
@@ -109,7 +109,7 @@ index 9b27c2914..706f139e8 100644
                      if let Some(started) = initial_draw_started {
                          initial_draw =
                              Some((window.frame_presented_callback.clone(), started.elapsed()));
-@@ -3614,6 +3664,7 @@ impl App {
+@@ -3618,6 +3668,7 @@ impl App {
              cx.window_update_stack.push(WindowUpdateEntry {
                  window_id: window.handle.id,
                  display_id: window.display_id(),

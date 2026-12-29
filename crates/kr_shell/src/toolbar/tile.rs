@@ -182,7 +182,7 @@ impl ActionTile {
                 .left(inset)
                 .top(inset)
                 .size(BOOST_TOOLS.indicator_size)
-                .child(sprite)
+                .child(SpriteIcon::placed(sprite, BOOST_TOOLS.indicator_size))
                 .into_any_element(),
         )
     }

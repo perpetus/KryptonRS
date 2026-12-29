@@ -1,16 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 19:03:58 +0530
-Subject: [PATCH 06/71] windows: attach GPUI to a host-owned STA message loop
+Subject: [PATCH 06/99] windows: attach GPUI to a host-owned STA message loop
 
 ---
  crates/gpui_platform/src/gpui_platform.rs     |  8 +++
  .../src/fast/app_borrow.rs                    | 10 ++++
  .../src/fast/attached.rs                      | 39 +++++++++++++
- .../src/fast/frame_schedule.rs                |  6 +-
+ .../src/fast/frame_schedule.rs                |  8 ++-
  crates/gpui_platform_windows/src/fast/mod.rs  |  1 +
  crates/gpui_platform_windows/src/platform.rs  | 57 +++++++++++++++----
- 6 files changed, 106 insertions(+), 15 deletions(-)
+ 6 files changed, 109 insertions(+), 14 deletions(-)
  create mode 100644 crates/gpui_platform_windows/src/fast/attached.rs
 
 diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
@@ -99,25 +99,27 @@ index 000000000..2e0d1be05
 +    Ok(())
 +}
 diff --git a/crates/gpui_platform_windows/src/fast/frame_schedule.rs b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
-index edd38991e..cc8a3ebf4 100644
+index bac7c22aa..3a0110317 100644
 --- a/crates/gpui_platform_windows/src/fast/frame_schedule.rs
 +++ b/crates/gpui_platform_windows/src/fast/frame_schedule.rs
-@@ -212,11 +212,9 @@ impl Worker {
-         }
+@@ -248,10 +248,12 @@ impl Worker {
+         Self { wake, device_wake }
      }
  
--    pub(crate) fn wait(&self, stopped: &AtomicBool) -> Option<bool> {
-+    pub(crate) fn wait(&self, stopped: &AtomicBool, allow_device_poll: bool) -> Option<bool> {
+-    pub(crate) fn wait(&self, stopped: &AtomicBool) -> bool {
++    pub(crate) fn wait(&self, stopped: &AtomicBool, allow_device_poll: bool) -> bool {
          // Keep device recovery available if Windows cannot register device notification.
--        let timeout = self
--            .device_wake
--            .is_none()
-+        let timeout = (allow_device_poll && self.device_wake.is_none())
-             .then_some(NO_DEVICE_NOTIFICATION_POLL);
-         self.wake.wait_for_work(stopped, timeout)
+-        self.wake
+-            .wait_inner(stopped, self.device_wake.borrow().is_some())
++        self.wake.wait_inner(
++            stopped,
++            !allow_device_poll || self.device_wake.borrow().is_some(),
++        )
      }
+ 
+     /// Registers for removal of the device that replaced a lost one.
 diff --git a/crates/gpui_platform_windows/src/fast/mod.rs b/crates/gpui_platform_windows/src/fast/mod.rs
-index 0719a0dc1..fb0c37334 100644
+index 39cf18ee8..c1fd09a56 100644
 --- a/crates/gpui_platform_windows/src/fast/mod.rs
 +++ b/crates/gpui_platform_windows/src/fast/mod.rs
 @@ -8,6 +8,7 @@
@@ -129,7 +131,7 @@ index 0719a0dc1..fb0c37334 100644
  pub(crate) mod caption_buttons;
  pub(crate) mod class_names;
 diff --git a/crates/gpui_platform_windows/src/platform.rs b/crates/gpui_platform_windows/src/platform.rs
-index 8fc11371a..23978d6c4 100644
+index dd8924c74..1c0c3e582 100644
 --- a/crates/gpui_platform_windows/src/platform.rs
 +++ b/crates/gpui_platform_windows/src/platform.rs
 @@ -65,6 +65,7 @@ pub struct WindowsPlatform {
@@ -147,7 +149,7 @@ index 8fc11371a..23978d6c4 100644
 +    fast_attached: bool,
      pub(crate) popup_focus: crate::window::anchored_popup::PopupFocusTracker,
      state: WindowsPlatformState,
-     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+     pub(crate) raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
 @@ -186,13 +188,17 @@ impl Drop for PowerRequest {
  
  impl WindowsPlatform {
@@ -194,7 +196,7 @@ index 8fc11371a..23978d6c4 100644
          Ok(platform)
      }
  
-@@ -482,6 +493,7 @@ impl WindowsPlatform {
+@@ -484,6 +495,7 @@ impl WindowsPlatform {
          let stop = Arc::new(AtomicBool::new(false));
          *self.vsync_stop.borrow_mut() = Some(stop.clone());
          let validation_number = self.inner.validation_number;
@@ -202,16 +204,16 @@ index 8fc11371a..23978d6c4 100644
          let all_windows = Arc::downgrade(&self.raw_window_handles);
          let fast_frame_wake =
              crate::fast::frame_schedule::frame_wake(&self.inner.state.draw_coordinator);
-@@ -496,7 +508,7 @@ impl WindowsPlatform {
+@@ -498,7 +510,7 @@ impl WindowsPlatform {
                      fast_frame_wake,
                      &crate::fast::frame_schedule::WatchedDevice::device(&fast_device),
                  );
--                while let Some(parked) = fast_worker.wait(&stop) {
-+                while let Some(parked) = fast_worker.wait(&stop, !fast_attached) {
-                     let signal_source = fast_worker.next(&vsync_provider, parked);
+-                while crate::fast::frame_schedule::Worker::wait(&fast_worker, &stop) {
++                while fast_worker.wait(&stop, !fast_attached) {
+                     let signal_source =
+                         crate::fast::frame_schedule::next(&fast_worker, &vsync_provider);
                      let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
-                     if stop.load(Ordering::Acquire) {
-@@ -640,6 +652,10 @@ impl Platform for WindowsPlatform {
+@@ -645,6 +657,10 @@ impl Platform for WindowsPlatform {
      }
  
      fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
@@ -222,7 +224,7 @@ index 8fc11371a..23978d6c4 100644
          if !self.headless {
              self.connect_initially();
          }
-@@ -667,6 +683,9 @@ impl Platform for WindowsPlatform {
+@@ -672,6 +688,9 @@ impl Platform for WindowsPlatform {
      }
  
      fn quit(&self) {
@@ -232,7 +234,7 @@ index 8fc11371a..23978d6c4 100644
          self.foreground_executor()
              .spawn(async { unsafe { PostQuitMessage(0) } })
              .detach();
-@@ -701,6 +720,9 @@ impl Platform for WindowsPlatform {
+@@ -706,6 +725,9 @@ impl Platform for WindowsPlatform {
      }
  
      fn restart(&self, binary_path: Option<PathBuf>, arguments: Vec<OsString>) {
@@ -242,7 +244,7 @@ index 8fc11371a..23978d6c4 100644
          let pid = std::process::id();
          let Some(app_path) = binary_path.or(self.app_path().log_err()) else {
              return;
-@@ -1221,6 +1243,7 @@ impl WindowsPlatformInner {
+@@ -1226,6 +1248,7 @@ impl WindowsPlatformInner {
          let state = WindowsPlatformState::new();
          Ok(Rc::new(Self {
              state,
@@ -250,7 +252,7 @@ index 8fc11371a..23978d6c4 100644
              popup_focus: Default::default(),
              raw_window_handles: context.raw_window_handles.clone(),
              foreground_executor: ForegroundExecutor::new(dispatcher.clone()),
-@@ -1347,6 +1370,9 @@ impl WindowsPlatformInner {
+@@ -1352,6 +1375,9 @@ impl WindowsPlatformInner {
      }
  
      fn handle_end_session(&self) -> Option<isize> {
@@ -260,7 +262,7 @@ index 8fc11371a..23978d6c4 100644
          let mut shutdown_completed = false;
          self.with_callback(
              |callbacks| &callbacks.quit,
-@@ -1391,12 +1417,12 @@ impl WindowsPlatformInner {
+@@ -1396,12 +1422,12 @@ impl WindowsPlatformInner {
  
      #[inline]
      fn run_foreground_task(&self) -> Option<isize> {
@@ -275,7 +277,7 @@ index 8fc11371a..23978d6c4 100644
                      log::debug!("foreground task timeout reached");
                      // we spent our budget on gpui tasks, we likely have a lot of work queued so drain system events first to stay responsive
                      // then quit out of foreground work to allow us to process other gpui events first before returning back to foreground task work
-@@ -1413,11 +1439,13 @@ impl WindowsPlatformInner {
+@@ -1418,11 +1444,13 @@ impl WindowsPlatformInner {
                      };
                      // We need to process a paint message here as otherwise we will re-enter `run_foreground_task` before painting if we have work remaining.
                      // The reason for this is that windows prefers custom application message processing over system messages.
@@ -294,7 +296,7 @@ index 8fc11371a..23978d6c4 100644
                      }
                      // Allow the main loop to process other gpui events before going back into `run_foreground_task`
                      unsafe {
-@@ -1576,6 +1604,10 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
+@@ -1583,6 +1611,10 @@ unsafe fn power_saving_status(lparam: LPARAM) -> Option<bool> {
  impl Drop for WindowsPlatform {
      fn drop(&mut self) {
          self.cloak_hook.take();
@@ -305,7 +307,7 @@ index 8fc11371a..23978d6c4 100644
          if let Some(stop) = self.vsync_stop.borrow_mut().take() {
              crate::fast::frame_schedule::stop_vsync(stop, &self.inner.state.draw_coordinator);
          }
-@@ -1590,7 +1622,9 @@ impl Drop for WindowsPlatform {
+@@ -1597,7 +1629,9 @@ impl Drop for WindowsPlatform {
              DestroyWindow(self.handle)
                  .context("Destroying platform window")
                  .log_err();
@@ -316,7 +318,7 @@ index 8fc11371a..23978d6c4 100644
          }
      }
  }
-@@ -1612,6 +1646,7 @@ pub(crate) struct WindowCreationInfo {
+@@ -1619,6 +1653,7 @@ pub(crate) struct WindowCreationInfo {
  }
  
  struct PlatformWindowCreateContext {

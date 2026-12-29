@@ -19,7 +19,7 @@ embed-spike = ["embed-shell"]
 embed-shell = [
     "dep:gpui", "dep:gpui_platform", "dep:kr_abi_types", "dep:kr_core",
     "dep:kr_i18n", "dep:kr_platform_win", "dep:kr_shell", "dep:kr_ui",
-    "dep:log", "dep:raw-window-handle", "dep:windows",
+    "dep:log", "dep:mimalloc", "dep:raw-window-handle", "dep:windows",
 ]
 
 [target.'cfg(all(any(windows, target_os = "linux", target_os = "macos"), target_pointer_width = "64"))'.dependencies]
@@ -30,10 +30,15 @@ kr_i18n = { workspace = true, optional = true }
 kr_shell = { workspace = true, optional = true }
 kr_ui = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
+mimalloc = { workspace = true, optional = true }
 raw-window-handle = { workspace = true, optional = true }
 
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland"], optional = true }
+# The browser loads this library while it runs, so its thread-local memory
+# can't be part of what the process set aside at its start.
+mimalloc = { workspace = true, features = ["local_dynamic_tls"], optional = true }
+
 [target.'cfg(all(windows, target_pointer_width = "64"))'.dependencies]
 gpui_platform = { workspace = true, features = ["windows-manifest-provided-by-host"], optional = true }
 kr_platform_win = { workspace = true, optional = true }

@@ -75,7 +75,9 @@ use crate::{
     },
     drag_threshold_px,
     header::render_single_sidebar_header,
+    session::TabDetails,
     sidebar::{
+        clear_tabs::ClearTabsRow,
         drop_publication::Destination,
         favorites_grid::FavoritesGridState,
         folder_guides::folder_guide_lines,
@@ -137,15 +139,17 @@ pub(crate) struct SidebarChrome {
     row_motion_space: Option<SpaceId>,
     space_slide: SpaceSlide,
     /// The divider over the unpinned tabs as it is drawn.
+    clear_tabs: Entity<ClearTabsRow>,
     divider_shown: Rc<Cell<StillDivider>>,
     swipe: WorkspaceSwipeController,
     list_scroll: UniformListScrollHandle,
+    /// The rows the list last drew.
+    drawn_rows: Range<usize>,
     shown_selection: selection::ShownSelection,
     list_keys: ListKeys,
     space_strip: Entity<SpaceStrip>,
     library_sprite: Entity<SpriteIcon>,
     library_hovered: bool,
-    sidebar_hovered: bool,
     hover_width: f32,
     last_sprite_style: Option<([u8; 4], u32, bool, bool)>,
     title_fade: FadeTextCache,
@@ -156,6 +160,7 @@ pub(crate) struct SidebarChrome {
     /// The New Tab row's menu button, measured for its anchor.
     tab_menu_bounds: Rc<Cell<Bounds<Pixels>>>,
     _signal_subscription: Subscription,
+    _details_subscription: Subscription,
     _editors_subscription: Subscription,
 }
 
@@ -169,9 +174,8 @@ impl SidebarChrome {
         caption_controls: Rc<RefCell<CaptionControlsCollector>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let sprite_px: f32 = LIBRARY.button_sprite_size.into();
-        let sprite_size = px(sprite_px * LIBRARY.button_sprite_scale);
-        let library_sprite = cx.new(|_| SpriteIcon::new(Sprite::Library, sprite_size));
+        let library_sprite =
+            cx.new(|_| SpriteIcon::new(Sprite::Library, LIBRARY.button_sprite_tile));
         let space_creation =
             cx.new(|cx| SidebarSpaceCreation::new(session.clone(), Rc::clone(&browser), host, cx));
         let space_creation_release = space_creation.clone();
@@ -181,9 +185,17 @@ impl SidebarChrome {
         .detach();
         let space_strip =
             cx.new(|cx| SpaceStrip::new(session.clone(), Rc::clone(&browser), signal, cx));
+        let divider_shown = Rc::<Cell<StillDivider>>::default();
+        let clear_tabs =
+            cx.new(|cx| ClearTabsRow::new(session.clone(), Rc::clone(&divider_shown), signal, cx));
         let signal_subscription = cx.observe(signal, |this, _, cx| {
             this.sync_from_store(cx);
             cx.notify();
+        });
+        let details_subscription = cx.subscribe(signal, |this, _, TabDetails(tab), cx| {
+            if this.draws_tab(*tab, cx) {
+                cx.notify();
+            }
         });
         let editors_subscription = cx.observe(editors_signal, |this, _, cx| {
             this.space_creation
@@ -212,15 +224,16 @@ impl SidebarChrome {
             transfer: None,
             row_motion_space: None,
             space_slide: SpaceSlide::default(),
-            divider_shown: Rc::default(),
+            clear_tabs,
+            divider_shown,
             swipe: WorkspaceSwipeController::default(),
             list_scroll: UniformListScrollHandle::new(),
+            drawn_rows: 0..0,
             shown_selection: selection::ShownSelection::default(),
             list_keys: ListKeys::new(cx),
             space_strip,
             library_sprite,
             library_hovered: false,
-            sidebar_hovered: false,
             hover_width: -1.0,
             last_sprite_style: None,
             title_fade: FadeTextCache::with_capacity(64),
@@ -230,6 +243,7 @@ impl SidebarChrome {
             caption_controls,
             tab_menu_bounds: Rc::default(),
             _signal_subscription: signal_subscription,
+            _details_subscription: details_subscription,
             _editors_subscription: editors_subscription,
         }
     }
@@ -242,6 +256,23 @@ impl SidebarChrome {
     pub(crate) fn leave_space_creation_text(&self, cx: &mut Context<Self>) {
         self.space_creation
             .update(cx, SidebarSpaceCreation::leave_typing);
+    }
+
+    /// Whether something this view last drew shows `tab`.
+    fn draws_tab(&self, tab: TabId, cx: &App) -> bool {
+        self.favorite_ids.contains(&tab)
+            || self.drag.is_active()
+            || self.drag.shows_ghost()
+            || self.transfer.is_some()
+            || self
+                .displayed_rows
+                .get(self.drawn_rows.clone())
+                .is_none_or(|rows| rows.iter().any(|row| row.tab_id() == Some(tab)))
+            // A row of a split shows every tab in it.
+            || self.session.upgrade().is_some_and(|session| {
+                let store = session.read(cx).store();
+                store.multi_page().split_for_tab(tab).is_some()
+            })
     }
 
     fn request(&self, cx: &mut Context<Self>, call: impl FnOnce(&dyn Browser, &mut App) + 'static) {
@@ -1526,6 +1557,7 @@ impl SidebarChrome {
         let Some(session_entity) = self.session.upgrade() else {
             return Vec::new();
         };
+        self.drawn_rows = range.clone();
         let session = session_entity.read(cx);
         let store = session.store();
         let tabs_state = store.tabs();
@@ -2170,12 +2202,7 @@ impl SidebarChrome {
                             .h(slot_h)
                             .pb(theme.spacing.tab_gap)
                             .child(probe)
-                            .child(super::clear_tabs::Divider {
-                                sidebar_hovered: self.sidebar_hovered,
-                                icon_only,
-                                session: self.session.clone(),
-                                shown: Rc::clone(&self.divider_shown),
-                            })
+                            .child(ClearTabsRow::placed(self.clear_tabs.clone()))
                             .into_any_element(),
                     );
                 }
@@ -2505,7 +2532,12 @@ impl SidebarChrome {
                     sprite_hover(event, window, cx);
                     hover(event, window, cx);
                 }),
-                None => el.child(self.library_sprite.clone()).on_hover(sprite_hover),
+                None => el
+                    .child(SpriteIcon::placed(
+                        self.library_sprite.clone(),
+                        LIBRARY.button_sprite_tile,
+                    ))
+                    .on_hover(sprite_hover),
             });
         let library_button = FocusStop::new(library_button, button_radius);
         let shelf = session.map(|session| session.read(cx).download_shelf());
@@ -2572,7 +2604,7 @@ impl SidebarChrome {
             .flex()
             .items_center()
             .child(library_button)
-            .child(self.space_strip.clone())
+            .child(SpaceStrip::placed(self.space_strip.clone()))
             .child(create_button)
             .when(!creating_space, |el| {
                 el.children(shelf.map(|shelf| {
@@ -2887,10 +2919,8 @@ impl SidebarChrome {
             .flex_col()
             .px(pad)
             .on_hover(cx.listener(|this, &hovered, _, cx| {
-                if this.sidebar_hovered != hovered {
-                    this.sidebar_hovered = hovered;
-                    cx.notify();
-                }
+                this.clear_tabs
+                    .update(cx, |row, cx| row.sidebar_hover(hovered, cx));
             }))
             .on_scroll(cx.listener(Self::on_scroll_wheel))
             .on_mouse_down(
@@ -2951,12 +2981,7 @@ impl SidebarChrome {
                         div()
                             .h(height)
                             .flex_none()
-                            .child(super::clear_tabs::Divider {
-                                sidebar_hovered: self.sidebar_hovered,
-                                icon_only: self.layout.sidebar_icon_only,
-                                session: self.session.clone(),
-                                shown: Rc::clone(&self.divider_shown),
-                            }),
+                            .child(ClearTabsRow::placed(self.clear_tabs.clone())),
                     )
                 },
             )
@@ -3042,7 +3067,7 @@ impl SidebarChrome {
             .children(
                 self.session
                     .upgrade()
-                    .map(|session| session.read(cx).media_deck()),
+                    .map(|session| crate::media::sidebar_stack(session.read(cx))),
             )
             .child(self.render_footer(false, cx))
             .children(transfer)

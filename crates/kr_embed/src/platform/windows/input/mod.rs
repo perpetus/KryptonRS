@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::rc::Weak;
+use std::time::{Duration, Instant};
 use std::{io, mem::ManuallyDrop};
 
 pub(crate) use surface::{SurfaceRegistration, trace_boost_popup};
@@ -45,6 +46,7 @@ mod glance_prompt;
 mod hooks;
 mod popup_follow;
 mod surface;
+mod surface_hook;
 mod wake;
 
 pub(crate) const FRAME_SUBCLASS: usize = 1;
@@ -52,6 +54,7 @@ pub(crate) const FRAME_SUBCLASS: usize = 1;
 thread_local! {
     // Native hook ownership is released when the last frame unregisters.
     static ROUTER: RefCell<ManuallyDrop<Router>> = RefCell::new(ManuallyDrop::new(Router::default()));
+    static MOVED_OVER: RefCell<Option<MovedOver>> = const { RefCell::new(None) };
     static DRAIN_WAKE_PENDING: Cell<bool> = const { Cell::new(false) };
     static DRAIN_TIMER_FRAME: Cell<Option<HWND>> = const { Cell::new(None) };
 }
@@ -283,6 +286,48 @@ fn registered_route(hwnd: HWND) -> RegisteredRoute {
                 .map(|owner| Route { owner, surface }),
         ),
     })
+}
+
+/// A window that got a move and is no registered one, such as a page.
+struct MovedOver {
+    hwnd: HWND,
+    owner: Option<(Weak<InputState>, Option<SurfaceKind>)>,
+    found: Instant,
+}
+
+/// The route of a pointer move. Moves come in bursts to one page, so the walk
+/// up from it is made ten times a second at most. A press or a key always
+/// walks, because a page can change its browser window.
+fn route_move(hwnd: HWND) -> Option<Route> {
+    const HOLDS_FOR: Duration = Duration::from_millis(100);
+    if let RegisteredRoute::Claimed(route) = registered_route(hwnd) {
+        return route;
+    }
+    let known = MOVED_OVER.with_borrow(|moved| {
+        moved
+            .as_ref()
+            .filter(|moved| moved.hwnd == hwnd && moved.found.elapsed() < HOLDS_FOR)
+            .map(|moved| {
+                let (owner, surface) = moved.owner.as_ref()?;
+                let owner = owner.upgrade().filter(|owner| owner.presented.get())?;
+                Some(Route {
+                    owner,
+                    surface: *surface,
+                })
+            })
+    });
+    if let Some(route) = known {
+        return route;
+    }
+    let route = route(hwnd);
+    MOVED_OVER.replace(Some(MovedOver {
+        hwnd,
+        owner: route
+            .as_ref()
+            .map(|route| (Rc::downgrade(&route.owner), route.surface)),
+        found: Instant::now(),
+    }));
+    route
 }
 
 fn route(mut hwnd: HWND) -> Option<Route> {

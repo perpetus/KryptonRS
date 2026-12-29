@@ -27,6 +27,11 @@ use crate::{
     url_drop_target,
 };
 
+/// How long a window that the layout has no use for is kept, in case the
+/// layout changes back.
+#[cfg(windows)]
+const UNUSED_KEPT: std::time::Duration = std::time::Duration::from_secs(30);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SurfaceVisibility {
     Hide,
@@ -67,6 +72,8 @@ pub(super) struct SurfacePlacement {
     library_panel: Rect,
     /// First-run setup covers the whole client while it is open.
     onboarding: bool,
+    #[cfg(windows)]
+    fullscreen: bool,
     client: Rect,
 }
 
@@ -101,6 +108,8 @@ impl SurfacePlacement {
             #[cfg(target_os = "linux")]
             library_panel: snapshot.library_panel,
             onboarding: snapshot.onboarding.is_some(),
+            #[cfg(windows)]
+            fullscreen: snapshot.fullscreen(),
             client: snapshot.window.client,
         }
     }
@@ -108,6 +117,26 @@ impl SurfacePlacement {
     /// Whether this window's sidebar is sliding out and hides after that.
     fn leaves(&self, window: ChromeSurface) -> bool {
         self.presented && self.sidebar_leaving == Some(window)
+    }
+
+    /// Whether this layout has no use for a window: the docked sidebar's in a
+    /// layout that floats it, and the other way round. Leaving full screen
+    /// brings the docked ones back at once, so none counts there.
+    #[cfg(windows)]
+    fn unused(&self, window: ChromeSurface) -> bool {
+        if !self.presented || self.fullscreen || self.leaves(window) {
+            return false;
+        }
+        match window {
+            ChromeSurface::Sidebar => self.sidebar_overlays,
+            ChromeSurface::SidebarReveal => !self.sidebar_overlays,
+            ChromeSurface::Toolbar => self.toolbar_overlays,
+            ChromeSurface::ToolbarReveal => {
+                !self.toolbar_overlays && !self.caption_bar && !self.caption_bar_overlay
+            }
+            // The panel reports its own idling, and setup closes at its end.
+            ChromeSurface::Library | ChromeSurface::Onboarding => false,
+        }
     }
 
     /// Leaves a window where it is. Its own region is already gone.
@@ -139,6 +168,9 @@ struct SurfaceWindow {
     desired_visible: Rc<Cell<bool>>,
     show_serial: Rc<Cell<u64>>,
     show_task: RefCell<Option<gpui::Task<()>>>,
+    /// Closes the window while the layout has no use for it.
+    #[cfg(windows)]
+    idle: RefCell<Option<gpui::Task<()>>>,
 }
 
 impl SurfaceWindow {
@@ -158,6 +190,8 @@ impl SurfaceWindow {
             desired_visible: Rc::new(Cell::new(false)),
             show_serial: Rc::new(Cell::new(0)),
             show_task: RefCell::new(None),
+            #[cfg(windows)]
+            idle: RefCell::new(None),
         }
     }
 
@@ -623,6 +657,50 @@ impl SteadySurfaces {
         }
     }
 
+    /// Starts or calls off the wait after which windows that `layout` has no
+    /// use for close. Each holds drawing buffers of its own.
+    #[cfg(windows)]
+    fn follow_unused(self: &Rc<Self>, layout: SurfacePlacement, mut cx: Option<&mut App>) {
+        for window in [
+            &self.sidebar,
+            &self.toolbar,
+            &self.sidebar_reveal,
+            &self.toolbar_reveal,
+        ] {
+            if window.window.get().is_none() || !layout.unused(window.kind) {
+                window.idle.take();
+            } else if window.idle.borrow().is_none()
+                && let Some(cx) = cx.as_deref_mut()
+            {
+                let owner = Rc::downgrade(self);
+                let kind = window.kind;
+                let wait = cx.spawn(async move |cx: &mut AsyncApp| {
+                    cx.background_executor().timer(UNUSED_KEPT).await;
+                    cx.update(|cx| {
+                        if let Some(surfaces) = owner.upgrade() {
+                            surfaces.close_unused(kind, cx);
+                        }
+                    });
+                });
+                window.idle.replace(Some(wait));
+            }
+        }
+    }
+
+    /// Closes a window the layout still has no use for.
+    #[cfg(windows)]
+    fn close_unused(&self, kind: ChromeSurface, cx: &mut App) {
+        let window = self.surface(kind);
+        if let Some(wait) = window.idle.take() {
+            // This is that task, which ends here by itself.
+            wait.detach();
+        }
+        let layout = SurfacePlacement::from_snapshot(&self.snapshot.borrow());
+        if layout.unused(kind) && !window.desired_visible.get() && !window.placed.get().visible {
+            window.close(cx);
+        }
+    }
+
     /// Leaves the pointer beside the Library's panel to the page, which shows
     /// there (`beside_library` on Windows).
     #[cfg(target_os = "linux")]
@@ -747,6 +825,8 @@ impl SteadySurfaces {
         if let Some(cx) = cx.as_deref_mut() {
             self.shape_library(layout, cx);
         }
+        #[cfg(windows)]
+        self.follow_unused(layout, cx.as_deref_mut());
         // Setup runs once, so its window goes with it.
         if !layout.onboarding
             && self.onboarding.window.get().is_some()
@@ -754,7 +834,7 @@ impl SteadySurfaces {
         {
             self.onboarding.close(cx);
         }
-        self.restack();
+        self.keep_stacked();
     }
 
     /// Keeps the SDK caption windows at `HWND_TOP` and every chrome surface
@@ -767,18 +847,37 @@ impl SteadySurfaces {
     /// surfaces. Raising the SDK caption windows first and then placing the
     /// reveals and steady surfaces directly below them restores the full top
     /// prefix while issuing zero `SetWindowPos` calls when already in order.
+    ///
+    /// Every page adds windows below the chrome, so this looks no further than
+    /// the last caption window it knows and the last surface. A caption window
+    /// that isn't known and sits deeper takes [`Self::restack_all`].
     pub(super) fn restack(&self) {
         #[cfg(not(target_os = "linux"))]
         {
+            // Nothing is open before the frame shows, and showing it restacks.
+            if !self.frame_shown.get() {
+                return;
+            }
+            let known = self.caption_windows.get().unwrap_or_default();
+            let knows_captions = known.iter().any(Option::is_some);
+            let mut awaited = self.stack_order(known).count();
             let mut sdk = [None; 4];
             let mut sdk_len = 0usize;
             let mut child = platform::first_child(self.frame);
             while let Some(current) = child.filter(|current| !platform::window_invalid(*current)) {
-                if platform::native_titlebar::is_sdk_caption_window(current)
-                    && let Some(slot) = sdk.get_mut(sdk_len)
-                {
-                    *slot = Some(current);
-                    sdk_len += 1;
+                if self.stack_order([None; 4]).any(|own| own == current) {
+                    awaited = awaited.saturating_sub(1);
+                } else if platform::native_titlebar::is_sdk_caption_window(current) {
+                    if known.contains(&Some(current)) {
+                        awaited = awaited.saturating_sub(1);
+                    }
+                    if let Some(slot) = sdk.get_mut(sdk_len) {
+                        *slot = Some(current);
+                        sdk_len += 1;
+                    }
+                }
+                if knows_captions && awaited == 0 {
+                    break;
                 }
                 child = platform::next_sibling(current);
             }
@@ -791,6 +890,24 @@ impl SteadySurfaces {
                 Level::Error,
                 &format!("embed: stacking the chrome surfaces failed: {error}"),
             );
+        }
+    }
+
+    /// Restacks after looking for the SDK's caption windows among every window
+    /// in the frame.
+    #[cfg(windows)]
+    pub(super) fn restack_all(&self) {
+        self.caption_windows.set(None);
+        self.restack();
+    }
+
+    /// Restores the order after a layout, where only the page or a surface
+    /// that just opened can have disturbed it.
+    pub(super) fn keep_stacked(&self) {
+        if cfg!(target_os = "linux") {
+            self.restack();
+        } else {
+            self.restack_if_needed();
         }
     }
 

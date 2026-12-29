@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 01:14:56 +0530
-Subject: [PATCH 10/71] windows: support hiding and re-showing retained
+Subject: [PATCH 10/99] windows: support hiding and re-showing retained
  AnchoredPopups
 
 ---
@@ -59,10 +59,10 @@ index ab3a46368..077465598 100644
      pub fn is_fullscreen(&self) -> bool {
          self.platform_window.is_fullscreen()
 diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
-index 9963d3bde..58b31b1ef 100644
+index fbf245c6d..2fe23c0bb 100644
 --- a/crates/gpui_platform_windows/src/events.rs
 +++ b/crates/gpui_platform_windows/src/events.rs
-@@ -111,7 +111,7 @@ impl WindowsWindowInner {
+@@ -113,7 +113,7 @@ impl WindowsWindowInner {
                      || self
                          .anchored_popup
                          .as_ref()
@@ -71,7 +71,7 @@ index 9963d3bde..58b31b1ef 100644
                  Some(if passive { MA_NOACTIVATE } else { MA_ACTIVATE } as isize)
              }
              WM_NCACTIVATE => self.handle_ncactivate_msg(handle, wparam, lparam),
-@@ -898,7 +898,11 @@ impl WindowsWindowInner {
+@@ -901,7 +901,11 @@ impl WindowsWindowInner {
          let focus = &platform.popup_focus;
          if activated {
              let generation = focus.bump_focus_generation();
@@ -84,7 +84,7 @@ index 9963d3bde..58b31b1ef 100644
                  popup.activated_generation.set(Some(generation));
                  popup.focus_returned.set(false);
                  if let Some(owner) = focus.root_popup_owner(&platform, self.hwnd) {
-@@ -917,7 +921,11 @@ impl WindowsWindowInner {
+@@ -920,7 +924,11 @@ impl WindowsWindowInner {
          if !self.is_anchored_popup() && focus.is_grabbing_popup_of(&platform, other, self.hwnd) {
              return false;
          }
@@ -98,10 +98,10 @@ index 9963d3bde..58b31b1ef 100644
                  && other != owner
                  && !focus.is_owned_popup_of(&platform, other, owner)
 diff --git a/crates/gpui_platform_windows/src/window.rs b/crates/gpui_platform_windows/src/window.rs
-index 564348cf5..624beef4b 100644
+index 9846d5738..67e3fb5d0 100644
 --- a/crates/gpui_platform_windows/src/window.rs
 +++ b/crates/gpui_platform_windows/src/window.rs
-@@ -96,6 +96,7 @@ pub(crate) struct WindowsWindowState {
+@@ -97,6 +97,7 @@ pub(crate) struct WindowsWindowState {
      pub(crate) draw_coordinator: Rc<DrawCoordinator>,
      fullscreen: Cell<Option<StyleAndBounds>>,
      pending_show: Cell<Option<SHOW_WINDOW_CMD>>,
@@ -109,7 +109,7 @@ index 564348cf5..624beef4b 100644
      hwnd: HWND,
      pub(crate) a11y: RefCell<Option<A11yState>>,
      pub(crate) mouse_position: Cell<Point<Pixels>>,
-@@ -215,6 +216,7 @@ impl WindowsWindowState {
+@@ -217,6 +218,7 @@ impl WindowsWindowState {
              display: Cell::new(display),
              fullscreen: Cell::new(fullscreen),
              pending_show: Cell::new(None),
@@ -117,7 +117,7 @@ index 564348cf5..624beef4b 100644
              hwnd,
              draw_coordinator,
              direct_manipulation,
-@@ -347,11 +349,15 @@ impl WindowsWindowInner {
+@@ -349,11 +351,15 @@ impl WindowsWindowInner {
      }
  
      pub(crate) fn is_grabbing_popup(&self) -> bool {
@@ -135,7 +135,7 @@ index 564348cf5..624beef4b 100644
      }
  
      /// Hands focus back to the popup's owner at most once, only if no newer
-@@ -361,7 +367,7 @@ impl WindowsWindowInner {
+@@ -363,7 +369,7 @@ impl WindowsWindowInner {
          let Some(popup) = self.anchored_popup.as_ref() else {
              return;
          };
@@ -144,7 +144,7 @@ index 564348cf5..624beef4b 100644
              return;
          }
          let Some(generation) = popup.activated_generation.get() else {
-@@ -380,8 +386,9 @@ impl WindowsWindowInner {
+@@ -382,8 +388,9 @@ impl WindowsWindowInner {
              return;
          }
  
@@ -156,7 +156,7 @@ index 564348cf5..624beef4b 100644
          } else {
              platform
                  .popup_focus
-@@ -475,6 +482,42 @@ impl WindowsWindowInner {
+@@ -477,6 +484,42 @@ impl WindowsWindowInner {
          let Some(show) = self.state.pending_show.take() else {
              return;
          };
@@ -199,7 +199,7 @@ index 564348cf5..624beef4b 100644
          if let Some(mut request_frame) = self.state.callbacks.request_frame.take() {
              request_frame(RequestFrameOptions {
                  require_presentation: true,
-@@ -695,68 +738,29 @@ impl WindowsWindow {
+@@ -697,68 +740,29 @@ impl WindowsWindow {
                  None,
              )
          } else if let Some(options) = popup_options {
@@ -283,7 +283,7 @@ index 564348cf5..624beef4b 100644
              )
          } else {
              let display = if let Some(display_id) = params.display_id {
-@@ -810,7 +814,7 @@ impl WindowsWindow {
+@@ -812,7 +816,7 @@ impl WindowsWindow {
          };
          let owner_hwnd = anchored_popup
              .as_ref()
@@ -292,7 +292,7 @@ index 564348cf5..624beef4b 100644
              .or(parent_hwnd)
              .or(child_parent);
          let is_fullscreen = fullscreen.is_some();
-@@ -1149,6 +1153,7 @@ impl PlatformWindow for WindowsWindow {
+@@ -1152,6 +1156,7 @@ impl PlatformWindow for WindowsWindow {
              .executor
              .spawn(async move {
                  this.show_initially();
@@ -300,7 +300,7 @@ index 564348cf5..624beef4b 100644
  
                  unsafe {
                      // If the window is minimized, restore it.
-@@ -1387,6 +1392,59 @@ impl PlatformWindow for WindowsWindow {
+@@ -1390,6 +1395,59 @@ impl PlatformWindow for WindowsWindow {
          crate::fast::popup_host::host(self)
      }
  
@@ -360,7 +360,7 @@ index 564348cf5..624beef4b 100644
      #[cfg(feature = "test-support")]
      fn render_to_image(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
          self.state
-@@ -1826,6 +1884,79 @@ const FRAME_STYLE: WINDOW_STYLE = WINDOW_STYLE(
+@@ -1829,6 +1887,79 @@ const FRAME_STYLE: WINDOW_STYLE = WINDOW_STYLE(
  /// Saved when a window becomes fullscreen and put back when it leaves.
  const WINDOWED_STYLE: WINDOW_STYLE = WINDOW_STYLE(FRAME_STYLE.0 | WS_POPUP.0);
  

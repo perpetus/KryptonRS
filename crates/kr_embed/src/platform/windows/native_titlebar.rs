@@ -15,9 +15,10 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
-use gpui::{App, Rgba};
+use gpui::{App, AsyncApp, Rgba, Task};
 use kr_core::{
     core::{
         color::Color,
@@ -71,6 +72,7 @@ use crate::{
         set_sdk_move_size_by_frame,
     },
     registry::ShellId,
+    shell::chrome::{on_caption_areas_due, on_caption_block_due},
     snapshot::ShellSnapshot,
 };
 
@@ -96,6 +98,16 @@ enum AppliedPalette {
     },
 }
 
+/// How long after a panel opens or closes over the chrome the bars stop or
+/// start moving the window. Windows takes milliseconds to change those areas,
+/// which would hold back the panel's first picture.
+const BLOCK_DELAY: Duration = Duration::from_millis(50);
+
+/// How long the bars' areas may lag behind a drag that resizes the window or
+/// the sidebar. Nothing can press them meanwhile, and they catch up as soon as
+/// the drag ends.
+const DRAG_DELAY: Duration = Duration::from_millis(250);
+
 struct NativeTitleBarInner {
     parent: HWND,
     callback_alive: Arc<AtomicBool>,
@@ -120,6 +132,18 @@ struct NativeTitleBarInner {
     applied_passthrough: Vec<RegionRectPx>,
     applied_buttons: [Vec<RegionRectPx>; 3],
     input_regions_verified: bool,
+    /// Whether the areas in place leave the bars unable to move the window,
+    /// because a panel is open over them.
+    blocked: bool,
+    /// The change of `blocked` that waits for [`BLOCK_DELAY`].
+    block_change: Option<Task<()>>,
+    /// Whether a drag is resizing the window or the sidebar.
+    dragged: bool,
+    /// The areas changed during that drag, and whether they need checking
+    /// against the ones in place.
+    missed_areas: Option<bool>,
+    /// The areas catch up when this ends, if the drag hasn't by then.
+    catch_up: Option<Task<()>>,
     region_pixels: Vec<RegionRectPx>,
     caption_partition: DragRegions,
     passthrough_partition: DragRegions,
@@ -258,6 +282,11 @@ impl NativeTitleBar {
             applied_passthrough: Vec::new(),
             applied_buttons: Default::default(),
             input_regions_verified: false,
+            blocked: false,
+            block_change: None,
+            dragged: false,
+            missed_areas: None,
+            catch_up: None,
             region_pixels: Vec::new(),
             caption_partition: DragRegions::default(),
             passthrough_partition: DragRegions::default(),
@@ -315,6 +344,82 @@ impl NativeTitleBar {
         self.inner
             .try_borrow()
             .is_ok_and(|inner| inner.awaiting_reveal)
+    }
+
+    /// Follows a panel that opened or closed over the bars, shortly after it
+    /// did, or at once before the window has shown.
+    pub(crate) fn follow_block(&self, id: ShellId, snap: &ShellSnapshot, cx: &App) {
+        let Ok(mut inner) = self.inner.try_borrow_mut() else {
+            return;
+        };
+        if !snap.presented || snap.caption_blocked() == inner.blocked {
+            inner.blocked = snap.caption_blocked();
+            inner.block_change = None;
+        } else if inner.block_change.is_none() {
+            inner.block_change = Some(cx.spawn(async move |cx: &mut AsyncApp| {
+                cx.background_executor().timer(BLOCK_DELAY).await;
+                on_caption_block_due(id);
+            }));
+        }
+    }
+
+    /// The wait [`follow_block`](Self::follow_block) started is over.
+    pub(crate) fn settle_block(&self, snap: &ShellSnapshot) {
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.blocked = snap.caption_blocked();
+            if let Some(change) = inner.block_change.take() {
+                // This runs inside that task, which ends here by itself.
+                change.detach();
+            }
+        }
+    }
+
+    /// Says whether a drag is resizing the window or the sidebar. Windows takes
+    /// about a millisecond to change the bars' areas, which every step of the
+    /// drag would pay for.
+    pub(crate) fn set_dragged(&self, dragged: bool) {
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.dragged = dragged;
+        }
+    }
+
+    /// Whether a drag left the bars' areas behind.
+    #[must_use]
+    pub(crate) fn missed_areas(&self) -> bool {
+        self.inner
+            .try_borrow()
+            .is_ok_and(|inner| inner.missed_areas.is_some())
+    }
+
+    /// Lets areas that a drag left behind catch up soon, however it ends.
+    pub(crate) fn follow_drag(&self, id: ShellId, cx: &App) {
+        let Ok(mut inner) = self.inner.try_borrow_mut() else {
+            return;
+        };
+        if inner.missed_areas.is_none() {
+            inner.catch_up = None;
+        } else if inner.catch_up.is_none() {
+            inner.catch_up = Some(cx.spawn(async move |cx: &mut AsyncApp| {
+                cx.background_executor().timer(DRAG_DELAY).await;
+                on_caption_areas_due(id);
+            }));
+        }
+    }
+
+    /// The wait [`follow_drag`](Self::follow_drag) started is over.
+    pub(crate) fn settle_areas(&self) {
+        let Ok(mut inner) = self.inner.try_borrow_mut() else {
+            return;
+        };
+        if let Some(wait) = inner.catch_up.take() {
+            // This runs inside that task, which ends here by itself.
+            wait.detach();
+        }
+        if let Some(verify) = inner.missed_areas {
+            let dragged = std::mem::replace(&mut inner.dragged, false);
+            inner.apply_input_regions(verify);
+            inner.dragged = dragged;
+        }
     }
 
     /// Synchronizes scale, caption visibility, theme, and non-client regions
@@ -453,11 +558,14 @@ impl NativeTitleBar {
         metrics
     }
 
-    pub(crate) fn refresh_from_frame(&self) -> Option<NativeTitleBarMetrics> {
+    /// Follows a change of the frame window. `dragged` as in
+    /// [`set_dragged`](Self::set_dragged).
+    pub(crate) fn refresh_from_frame(&self, dragged: bool) -> Option<NativeTitleBarMetrics> {
         let Ok(mut inner) = self.inner.try_borrow_mut() else {
             return None;
         };
         inner.backend.as_ref()?;
+        inner.dragged = dragged;
         // SAFETY: `GetDpiForWindow` reads a live UI-thread frame HWND.
         let dpi = unsafe { GetDpiForWindow(inner.parent) };
         if dpi != 0 {
@@ -703,7 +811,7 @@ impl NativeTitleBarInner {
             return;
         }
 
-        let caption_input = !snap.caption_blocked() && snap.caption_controls().is_some();
+        let caption_input = !self.blocked && snap.caption_controls().is_some();
         self.button_regions = snap.window_buttons();
         let inside =
             frame_inside_resize_border(self.parent, snap.window.client, snap.joined_captions());
@@ -772,6 +880,12 @@ impl NativeTitleBarInner {
         let Some(backend) = self.backend.as_ref() else {
             return;
         };
+        let verify = verify || self.missed_areas == Some(true);
+        if self.dragged {
+            self.missed_areas = Some(verify);
+            return;
+        }
+        self.missed_areas = None;
         self.input_regions_verified = true;
         let scale = if self.scale.is_finite() && self.scale > 0.0 {
             self.scale
@@ -875,6 +989,9 @@ impl NativeTitleBarInner {
             self.previous_border = None;
             self.non_rude_marker = None;
         }
+        self.dragged = false;
+        self.missed_areas = None;
+        self.catch_up = None;
         self.applied_dark = None;
         self.applied_border = None;
         self.applied_palette = None;

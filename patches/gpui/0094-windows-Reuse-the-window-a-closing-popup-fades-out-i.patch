@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 12:23:01 +0530
+Subject: [PATCH 94/99] windows: Reuse the window a closing popup fades out in
+
+---
+ .../src/fast/popup_exit.rs                    | 38 ++++++++++++++++---
+ 1 file changed, 33 insertions(+), 5 deletions(-)
+
+diff --git a/crates/gpui_platform_windows/src/fast/popup_exit.rs b/crates/gpui_platform_windows/src/fast/popup_exit.rs
+index 36e629e00..d0f5820e2 100644
+--- a/crates/gpui_platform_windows/src/fast/popup_exit.rs
++++ b/crates/gpui_platform_windows/src/fast/popup_exit.rs
+@@ -28,6 +28,8 @@ use crate::{WindowsWindow, platform::WindowsPlatformInner};
+ pub(crate) struct PopupExits {
+     active: RefCell<Option<Rc<Proxy>>>,
+     prepared: RefCell<Option<(HWND, ExitWindow)>>,
++    /// The hidden window the last exit played in, kept for the next one.
++    idle: RefCell<Option<ExitWindow>>,
+ }
+ 
+ struct Proxy {
+@@ -37,6 +39,7 @@ struct Proxy {
+     platform: Weak<WindowsPlatformInner>,
+     closed: Cell<bool>,
+     hooked: Cell<bool>,
++    played: Cell<bool>,
+     visuals: RefCell<Option<(PopupExit, Option<Box<dyn gpui::PopupExitBackdrop>>)>>,
+     deadline: RefCell<Option<Task<()>>>,
+ }
+@@ -81,12 +84,20 @@ unsafe extern "system" fn exit_proc(
+         // The owning ExitWindow lives through DestroyWindow, or through its
+         // owner's destruction when Windows destroys owned HWNDs directly.
+         unsafe { &*(data as *const Cell<bool>) }.set(false);
+-        unsafe { RemoveWindowSubclass(hwnd, Some(exit_proc), data) }.ok();
++        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(exit_proc), data) };
+     }
+     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+ }
+ 
+ impl PopupExits {
++    /// Reuses the hidden window when it still belongs to `owner`.
++    fn window(&self, owner: HWND) -> Result<ExitWindow> {
++        match self.idle.take() {
++            Some(window) if window.owner == owner && window.alive.get() => Ok(window),
++            _ => ExitWindow::new(owner),
++        }
++    }
++
+     pub(crate) fn cancel(&self) {
+         let active = self.active.take();
+         if let Some(active) = active {
+@@ -101,13 +112,22 @@ impl PopupExits {
+             .as_ref()
+             .is_some_and(|(source_hwnd, _)| *source_hwnd == source)
+         {
+-            drop(self.prepared.take());
++            let prepared = self.prepared.take();
++            self.keep(prepared.map(|(_, window)| window));
+         }
+         if self.has_source(source) {
+             self.cancel();
+         }
+     }
+ 
++    /// Keeps one hidden window, so closing a popup does not create and destroy
++    /// a window every time.
++    fn keep(&self, window: Option<ExitWindow>) {
++        if let Some(window) = window.filter(|window| window.alive.get()) {
++            drop(self.idle.replace(Some(window)));
++        }
++    }
++
+     pub(crate) fn has_source(&self, source: HWND) -> bool {
+         self.active
+             .borrow()
+@@ -140,7 +160,7 @@ pub(crate) fn prepare(window: &WindowsWindow) {
+     {
+         return;
+     }
+-    if let Ok(window) = ExitWindow::new(owner) {
++    if let Ok(window) = platform.popup_exits.window(owner) {
+         drop(
+             platform
+                 .popup_exits
+@@ -210,7 +230,7 @@ pub(crate) fn play(
+         .take_if(|(source, _)| *source == inner.hwnd);
+     let exit_window = exit_window
+         .and_then(|(_, window)| (window.owner == owner && window.alive.get()).then_some(window))
+-        .map_or_else(|| ExitWindow::new(owner), Ok)?;
++        .map_or_else(|| platform.popup_exits.window(owner), Ok)?;
+     let hwnd = exit_window.hwnd;
+     let proxy = Rc::new(Proxy {
+         window: RefCell::new(Some(exit_window)),
+@@ -219,6 +239,7 @@ pub(crate) fn play(
+         platform: Rc::downgrade(&platform),
+         closed: Cell::new(false),
+         hooked: Cell::new(false),
++        played: Cell::new(false),
+         visuals: RefCell::new(None),
+         deadline: RefCell::new(None),
+     });
+@@ -254,6 +275,7 @@ pub(crate) fn play(
+         )
+     }
+     .inspect_err(|_| platform.popup_exits.cancel())?;
++    proxy.played.set(true);
+     if !proxy.closed.get() {
+         proxy.schedule_expiry(&platform, window, motion.duration);
+     }
+@@ -325,7 +347,13 @@ impl Proxy {
+             let _ = unsafe { ShowWindow(window.hwnd, SW_HIDE) };
+         }
+         drop(self.visuals.take());
+-        drop(window);
++        // A window whose picture never appeared may be the reason, so only one
++        // that worked is used again.
++        if self.played.get()
++            && let Some(platform) = self.platform.upgrade()
++        {
++            platform.popup_exits.keep(window);
++        }
+     }
+ }
+ 
