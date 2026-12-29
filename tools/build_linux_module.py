@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -78,6 +79,20 @@ def sysroot(cpu, folder):
     return ready
 
 
+def c_compiler(cpu, files):
+    """The environment in which crates compile C code against the Debian headers.
+
+    Newer headers ask for functions that older systems don't have.
+    """
+    target = f'{cpu}_unknown_linux_gnu'
+    return {
+        **os.environ,
+        f'CC_{target}': 'clang',
+        f'CFLAGS_{target}': shlex.quote(f'--sysroot={files}'),
+        'CC_SHELL_ESCAPED_FLAGS': '1',
+    }
+
+
 def newest_glibc(module):
     symbols = run('objdump', '-T', module, stdout=subprocess.PIPE).stdout
     return max(tuple(map(int, version.split('.')))
@@ -108,7 +123,7 @@ def main():
     jobs = ['--jobs', args.jobs] if args.jobs else []
     run('cargo', 'rustc', '--locked', '-p', 'kr_embed', '--lib', '--profile', args.profile,
         '--features', 'embed-shell', *jobs, '--', '-C', 'linker-flavor=gcc',
-        '-C', f'linker={linker}')
+        '-C', f'linker={linker}', env=c_compiler(cpu, files))
     built = target / {'dev': 'debug'}.get(args.profile, args.profile) / 'libui.so'
     glibc = newest_glibc(built)
     if glibc > NEWEST_GLIBC:

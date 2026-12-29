@@ -117,7 +117,11 @@ library-more-options = More options
 # Toast after a page was opened without leaving the Library.
 library-opened-in-background = Opened tab in a new tab
 library-download-cancel = Cancel download
-library-download-show = Show in File Explorer
+library-download-show = { SYSTEM() ->
+    [windows] Show in File Explorer
+    [macos] Show in Finder
+   *[other] Show in folder
+}
 library-download-retry = Retry download
 library-route-new-title = New route
 library-route-edit-title = Edit route

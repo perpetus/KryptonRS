@@ -533,7 +533,10 @@ pub(super) fn act(
 impl Render for DialogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus_requested) {
-            window.activate_window();
+            if let Some(session) = self.session.upgrade() {
+                let host = Rc::clone(session.read(cx).host());
+                host.focus_resting_popup(window);
+            }
             self.focus(window, cx);
         }
         let theme = cx.theme().clone();

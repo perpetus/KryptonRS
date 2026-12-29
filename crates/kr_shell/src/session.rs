@@ -3476,6 +3476,11 @@ impl ShellSession {
                 RevealMeasureState::AwaitingSettledPrepaint
             };
         }
+        // A bar that holds only the window buttons isn't measured, so nothing
+        // else reports them.
+        if prev.captions != next.captions {
+            self.schedule_deferred_caption_publish(cx);
+        }
 
         self.sync_theme_ink_and_backdrops(cx);
 

@@ -9,7 +9,7 @@ use kr_core::model::focus_ownership::FocusOwner;
 
 use crate::{
     input::{InputState, PendingMenuDismiss, SurfaceKind},
-    platform::backend::{NativeWindow, pointer, runtime, window_drag},
+    platform::backend::{NativeWindow, pointer, window_drag},
     shell::input_actions,
 };
 
@@ -92,6 +92,7 @@ fn press(
 ) -> bool {
     let drags_window =
         press.surface == Some(SurfaceKind::Chrome) && window_drag::moves_window(owner, press);
+    let on_chrome = press.surface == Some(SurfaceKind::Chrome);
     let window_press;
     let press = if drags_window {
         // The bar's empty part belongs to the window, as on Windows.
@@ -106,6 +107,12 @@ fn press(
     };
     if owner.has_visible_grabbing_popup() && flyout_press::dismiss(owner, press) {
         return true;
+    }
+    // An extension's popup closes on any press on the chrome.
+    let popup = owner.extension_popup().filter(|_| on_chrome);
+    owner.extension_popup_press.set(popup);
+    if popup.is_some() {
+        input_actions::dismiss_extension_popup_from_input(owner.id);
     }
     let over_popup = press.surface == Some(SurfaceKind::GrabbingPopup);
     if !over_popup {
@@ -141,7 +148,9 @@ fn press(
         Some(SurfaceKind::GrabbingPopup) => {
             owner.note_interaction();
             owner.pointer_down.set(true);
-            if !owner.has_keyboard(press.window) {
+            if owner.popup_rests(press.window) {
+                owner.focus_resting_popup(press.window);
+            } else if !owner.has_keyboard(press.window) {
                 owner.give_keyboard(press.window, owner.holds_popup_text(press.window));
             }
             owner.queue_hover_refresh();
@@ -192,7 +201,7 @@ fn press_page(owner: &InputState) {
     owner.focus.borrow_mut().enter(FocusOwner::Page);
     owner.pending.set(None);
     owner.page_target.set(Some(owner.frame));
-    runtime::keyboard(owner.frame, None, false);
+    owner.give_page_keyboard();
     owner.note_keyboard_left_chrome();
     owner.queue_hover_refresh();
 }

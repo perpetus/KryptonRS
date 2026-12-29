@@ -176,8 +176,16 @@ pub trait ShellHost: 'static {
     /// Like opening through [`Self::popup_visibility_changed`], for a popup that
     /// stays open while the user works elsewhere. It holds back hover, previews
     /// and typing in the page only while it has the keyboard.
-    fn resting_popup_opened(&self, window: &Window) {
+    ///
+    /// `_focus` says whether it opened to take the keyboard.
+    fn resting_popup_opened(&self, window: &Window, _focus: bool) {
         self.popup_visibility_changed(window, true);
+    }
+
+    /// Gives the keyboard to an open popup that stays open while the user works
+    /// elsewhere.
+    fn focus_resting_popup(&self, window: &Window) {
+        window.activate_window();
     }
 
     /// Associates an embedded popup's native lifecycle events with its Boost draft.

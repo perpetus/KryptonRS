@@ -104,7 +104,7 @@ impl EmbedHost {
     pub(super) fn hide_popup_anchor(&self) {
         self.popup_anchor.borrow_mut().pending.clear();
         let has_open_menu = self.snapshot.borrow().menu_id.is_some();
-        if self.input.has_grabbing_popup() || has_open_menu {
+        if self.input.needs_popup_anchor() || has_open_menu {
             // Keep the 1x1 popup owner live until the menu/popup finishes hiding
             // (`menu_source_` / `HideMenuSource`, `shell_view.cpp:2596-2631`).
             self.popup_anchor.borrow_mut().pending_hide = true;
@@ -122,7 +122,7 @@ impl EmbedHost {
     }
 
     pub(super) fn release_popup_anchor_if_idle(&self) {
-        if self.input.has_grabbing_popup() || self.snapshot.borrow().menu_id.is_some() {
+        if self.input.needs_popup_anchor() || self.snapshot.borrow().menu_id.is_some() {
             return;
         }
         let (visible, pending_hide, hwnd) = {
@@ -539,8 +539,19 @@ impl ShellHost for EmbedHost {
         self.on_popup_visibility_changed(window, open, false);
     }
 
-    fn resting_popup_opened(&self, window: &Window) {
+    fn resting_popup_opened(&self, window: &Window, focus: bool) {
         self.on_popup_visibility_changed(window, true, true);
+        // Elsewhere the system gives a popup the keyboard as it shows it.
+        if focus && cfg!(target_os = "linux") {
+            self.focus_resting_popup(window);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn focus_resting_popup(&self, window: &Window) {
+        if let Some(window) = native_handle(window) {
+            self.input.focus_resting_popup(window);
+        }
     }
 
     fn glance_prompt_visibility_changed(&self, window: &Window, open: bool) {

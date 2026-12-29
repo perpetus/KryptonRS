@@ -31,13 +31,21 @@ impl InputState {
     pub(super) fn give_keyboard(&self, window: NativeWindow, text: bool) {
         if let NativeWindow::Wayland(surface) = window {
             runtime::keyboard(self.frame, Some(surface), text);
+            self.settle_resting_popups();
         }
     }
 
-    /// Whether `window` is the popup whose editor is active.
+    pub(super) fn give_page_keyboard(&self) {
+        runtime::keyboard(self.frame, None, false);
+        self.settle_resting_popups();
+    }
+
+    /// Whether `window` is a popup with an active editor. One that rests beside
+    /// the page is there to type in.
     pub(super) fn holds_popup_text(&self, window: NativeWindow) -> bool {
-        self.text_input_active.get()
-            && with_frame(self.id, |frame| frame.text_popup) == Some(Some(window))
+        self.popup_rests(window)
+            || (self.text_input_active.get()
+                && with_frame(self.id, |frame| frame.text_popup) == Some(Some(window)))
     }
 
     /// An open popup takes the keyboard. The window's own focus doesn't change,
@@ -205,7 +213,7 @@ impl InputState {
 
     /// Completes the hand-back after the shared generations are checked.
     pub(crate) fn restore_focus(&self, _target: NativeWindow) {
-        runtime::keyboard(self.frame, None, false);
+        self.give_page_keyboard();
         self.note_keyboard_left_chrome();
     }
 

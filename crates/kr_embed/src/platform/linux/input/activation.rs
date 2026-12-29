@@ -1,6 +1,6 @@
 //! The browser window becoming active, or another window taking over.
 
-use crate::{input::InputState, platform::backend::runtime, shell::input_actions};
+use crate::{input::InputState, shell::input_actions};
 
 impl InputState {
     /// Follows the activation that the browser reports for this shell's window.
@@ -21,7 +21,7 @@ impl InputState {
             self.reset_focus();
             // The compositor has taken the keyboard from the window. The page
             // has it when the window is active again.
-            runtime::keyboard(self.frame, None, false);
+            self.give_page_keyboard();
             self.note_keyboard_left_chrome();
             if self.switcher_keys.replace(false) {
                 input_actions::dismiss_tab_switcher_from_input(self.id);

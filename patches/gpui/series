@@ -99,3 +99,5 @@
 0097-gpui-Keep-a-resized-window-s-buffers.patch
 0098-gpui_windows-Remember-the-cursor-between-mouse-moves.patch
 0099-gpui-Compare-only-the-last-id-of-a-cached-path.patch
+0100-wayland-Let-the-host-move-the-keyboard-past-open-pop.patch
+0101-wayland-Report-the-pointer-only-to-the-window-it-is-.patch

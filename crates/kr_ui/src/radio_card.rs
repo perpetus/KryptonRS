@@ -385,7 +385,8 @@ impl RenderOnce for SegmentedChoice {
                             .items_center()
                             .px(style.segments.padding)
                             .rounded(theme.resolve_radius(style.segments.item_radius))
-                            .text_color(text)
+                            // `text_color` is for the accent, which looks don't fill with.
+                            .text_color(theme.settings.foreground)
                             .when(active, |el| match active_outline {
                                 Some(outline) => el
                                     .bg(theme.row_selection().0)

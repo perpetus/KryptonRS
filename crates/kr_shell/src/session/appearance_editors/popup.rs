@@ -282,12 +282,8 @@ impl AppearanceHost {
             crate::settings::dropdown::install(window, session.clone(), cx);
             popup.set_text_input_active(true);
             let view = focus.clone();
-            window.on_next_frame(move |window, cx| {
-                if window.is_window_active()
-                    && let Some(view) = view.upgrade()
-                {
-                    view.update(cx, |view, cx| view.focus(window, cx));
-                }
+            popup.focus_when_active(window, cx, move |window, cx| {
+                drop(view.update(cx, |view, cx| view.focus(window, cx)));
             });
         });
         let session = self.session.clone();
@@ -451,10 +447,8 @@ impl AppearanceHost {
             if let Some(view) = &focus_theme {
                 // The native editor fades its content in and focuses the board.
                 let view = view.clone();
-                window.on_next_frame(move |window, cx| {
-                    if window.is_window_active()
-                        && let Some(view) = view.upgrade()
-                    {
+                popup.focus_when_active(window, cx, move |window, cx| {
+                    if let Some(view) = view.upgrade() {
                         let board = view.read(cx).board_focus();
                         board.focus(window, cx);
                     }
@@ -471,12 +465,8 @@ impl AppearanceHost {
                 popup.set_solid_fill(boost::surface_fill);
                 popup.set_text_input_active(true);
                 let close = view.clone();
-                window.on_next_frame(move |window, cx| {
-                    if window.is_window_active()
-                        && let Some(view) = close.upgrade()
-                    {
-                        view.update(cx, |view, cx| view.focus_close(window, cx));
-                    }
+                popup.focus_when_active(window, cx, move |window, cx| {
+                    drop(close.update(cx, |view, cx| view.focus_close(window, cx)));
                 });
                 let view = view.clone();
                 popup.set_on_escape(Some(Rc::new(move |cx| {

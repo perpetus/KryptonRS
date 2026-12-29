@@ -115,13 +115,72 @@ impl InputState {
             })
     }
 
-    /// Claims input for a popup that opens. Only Windows tells a popup that
-    /// rests on the page from one that takes it over.
-    pub(crate) fn open_popup(&self, window: NativeWindow, _rests: bool) {
-        self.set_popup_visible(window, true);
+    /// Counts a popup that opens. One that `rests` counts from when it gets the
+    /// keyboard, and only until it loses it.
+    pub(crate) fn open_popup(&self, window: NativeWindow, rests: bool) {
+        ROUTER.with_borrow_mut(|router| router.surfaces.set_rests(window, rests));
+        if !rests {
+            self.count_popup(window, true);
+        }
     }
 
     pub(crate) fn set_popup_visible(&self, window: NativeWindow, visible: bool) {
+        if !visible {
+            ROUTER.with_borrow_mut(|router| router.surfaces.set_rests(window, false));
+        }
+        self.count_popup(window, visible);
+    }
+
+    /// Gives the keyboard to an open popup that rests beside the page.
+    pub(crate) fn focus_resting_popup(&self, window: NativeWindow) {
+        // The switcher's keys go through the page.
+        if !self.has_keyboard(window) && !self.switcher_keys.get() {
+            self.count_popup(window, true);
+        }
+    }
+
+    pub(super) fn popup_rests(&self, window: NativeWindow) -> bool {
+        ROUTER.with_borrow(|router| router.surfaces.rests(window))
+    }
+
+    pub(crate) fn has_resting_popup(&self) -> bool {
+        ROUTER.with_borrow(|router| {
+            router
+                .surfaces
+                .iter()
+                .any(|(_, surface)| surface.rests && self.owns(surface))
+        })
+    }
+
+    /// Stops counting the resting popups that lost the keyboard.
+    pub(crate) fn settle_resting_popups(&self) {
+        let holder = runtime::keyboard_window(self.frame);
+        let left: Vec<_> = ROUTER.with_borrow(|router| {
+            router
+                .surfaces
+                .iter()
+                .filter(|(window, surface)| {
+                    surface.rests
+                        && surface.visible
+                        && Some(**window) != holder
+                        && self.owns(surface)
+                })
+                .map(|(window, _)| *window)
+                .collect()
+        });
+        for window in left {
+            self.count_popup(window, false);
+        }
+    }
+
+    fn owns(&self, surface: &Surface) -> bool {
+        surface
+            .owner
+            .upgrade()
+            .is_some_and(|state| state.id == self.id)
+    }
+
+    fn count_popup(&self, window: NativeWindow, visible: bool) {
         let changed =
             ROUTER.with_borrow_mut(|router| router.surfaces.set_popup_visible(window, visible));
         if !changed {

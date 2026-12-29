@@ -182,7 +182,7 @@ impl InputState {
             frame.text_popup = None;
             frame.before_popups = None;
         });
-        runtime::keyboard(self.frame, None, false);
+        self.give_page_keyboard();
     }
 
     pub(crate) fn cancel_download_drag(&self) {}

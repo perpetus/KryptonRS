@@ -389,12 +389,8 @@ fn after_open(
         drop(view.update(cx, |view, _| view.appear()));
         if takes_focus {
             let view = view.clone();
-            window.on_next_frame(move |window, cx| {
-                if window.is_window_active()
-                    && let Some(view) = view.upgrade()
-                {
-                    view.update(cx, |view, cx| view.focus(window, cx));
-                }
+            popup.focus_when_active(window, cx, move |window, cx| {
+                drop(view.update(cx, |view, cx| view.focus(window, cx)));
             });
         }
     })

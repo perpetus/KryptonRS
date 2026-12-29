@@ -235,6 +235,8 @@ pub(crate) struct AnchoredCardPopup {
     arrow_entrance: kr_ui::popup_entrance::AnchoredEntrance,
     dialog: Option<DialogPresence>,
     was_window_active: bool,
+    /// Runs when the keyboard arrives after the first frame.
+    focus_when_active: Option<FocusCallback>,
     boost_serial: Option<u32>,
     dismiss_on_deactivation: bool,
     /// Whether a press outside the card closes it.
@@ -252,6 +254,9 @@ pub(crate) struct AnchoredCardPopup {
 
 pub(crate) type FlyoutAfterOpenHook =
     Rc<dyn Fn(&mut AnchoredCardPopup, &mut Window, &mut Context<AnchoredCardPopup>)>;
+
+/// Moves the focus inside a window that has the keyboard.
+type FocusCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 impl AnchoredCardPopup {
     pub(crate) fn new(
@@ -282,6 +287,9 @@ impl AnchoredCardPopup {
             }
             if active {
                 this.was_window_active = true;
+                if let Some(focus) = this.focus_when_active.take() {
+                    focus(window, cx);
+                }
                 return;
             }
             if !this.hidden
@@ -310,6 +318,7 @@ impl AnchoredCardPopup {
             arrow_entrance: kr_ui::popup_entrance::AnchoredEntrance::default(),
             dialog: geometry.covers.then(|| DialogPresence::new(window)),
             was_window_active: false,
+            focus_when_active: None,
             boost_serial: None,
             dismiss_on_deactivation: !geometry.covers,
             light_dismiss: !geometry.covers,
@@ -324,6 +333,30 @@ impl AnchoredCardPopup {
 
     pub(crate) fn set_on_escape(&mut self, on_escape: Option<FlyoutDismissCallback>) {
         self.on_escape = on_escape;
+    }
+
+    /// Runs `focus` on the next frame if the window has the keyboard by then.
+    /// On Linux the browser may hand the keyboard over later, and `focus` waits
+    /// for it.
+    pub(crate) fn focus_when_active(
+        &mut self,
+        window: &Window,
+        cx: &Context<Self>,
+        focus: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        self.focus_when_active = None;
+        let popup = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            if window.is_window_active() {
+                focus(window, cx);
+            } else if cfg!(target_os = "linux") {
+                drop(popup.update(cx, |popup, _| {
+                    if !popup.hidden {
+                        popup.focus_when_active = Some(Box::new(focus));
+                    }
+                }));
+            }
+        });
     }
 
     /// Uses an explicit host outside-press notification for light dismissal.
@@ -427,6 +460,7 @@ impl AnchoredCardPopup {
             backdrop.stop_anchor_entrance();
         }
         self.was_window_active = false;
+        self.focus_when_active = None;
         window.set_anchored_popup_hit_bounds(None);
     }
 
@@ -1054,7 +1088,7 @@ fn present_flyout(
                     cx,
                 );
                 if view.rests {
-                    host.resting_popup_opened(window);
+                    host.resting_popup_opened(window, focus);
                 } else {
                     host.popup_visibility_changed(window, true);
                 }

@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 18:10:47 +0530
+Subject: [PATCH 100/101] wayland: Let the host move the keyboard past open
+ popups
+
+The latest popup that takes the keyboard kept it over whatever the host chose
+afterwards. A host whose popups can stay open while the user works elsewhere
+then couldn't give the keyboard to another popup or back to the page. The
+host's choice now decides: a popup it names comes to the front, and the page
+sets the open ones aside until the host names one of them again.
+---
+ .../src/linux/wayland/hosted.rs               | 56 ++++++++++++++++---
+ 1 file changed, 48 insertions(+), 8 deletions(-)
+
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/hosted.rs b/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
+index 9526258f3..c95dfba96 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/hosted.rs
+@@ -237,6 +237,7 @@ impl WaylandHost {
+                 marker: RefCell::new(None),
+                 keyboard: Cell::new(WaylandKeyboardOwner::Page),
+                 grabs: RefCell::new(Vec::new()),
++                resting: RefCell::new(Vec::new()),
+                 children: RefCell::new(Vec::new()),
+                 pointer: Cell::default(),
+                 focus_changed: Rc::clone(&self.focus_changed),
+@@ -367,14 +368,24 @@ impl WaylandHost {
+     }
+ 
+     /// Changes the host's requested keyboard routing while preserving native focus.
++    ///
++    /// An open popup that the host picks has the keyboard before the popups that
++    /// opened after it, until another one opens. The page takes the keyboard from
++    /// every open popup if the host closes them itself because it follows the
++    /// pointer.
+     pub fn set_keyboard_owner(&self, key: NonZeroIsize, owner: WaylandKeyboardOwner) -> Result<()> {
+         let toplevel = self.toplevel(key)?;
+-        if toplevel.keyboard.replace(owner) != owner {
+-            if owner == WaylandKeyboardOwner::Page
+-                && let Some(client) = self.client.borrow().clone()
+-            {
+-                client.release_hosted_ime(&toplevel);
++        let changed = toplevel.keyboard.replace(owner) != owner;
++        let moved = match owner {
++            WaylandKeyboardOwner::Page => {
++                if changed && let Some(client) = self.client.borrow().clone() {
++                    client.release_hosted_ime(&toplevel);
++                }
++                self.pointer.is_followed() && toplevel.rest_grabs()
+             }
++            WaylandKeyboardOwner::Chrome { window, .. } => toplevel.prefer_grab(window),
++        };
++        if changed || moved {
+             toplevel.focus_changed();
+         }
+         Ok(())
+@@ -494,7 +505,10 @@ pub(super) struct HostToplevel {
+     pub(super) units_per_dip: Cell<f32>,
+     marker: RefCell<Option<ObjectId>>,
+     keyboard: Cell<WaylandKeyboardOwner>,
++    /// The popups that take the keyboard, the latest one last.
+     grabs: RefCell<Vec<AnyWindowHandle>>,
++    /// The popups that stay open without the keyboard.
++    resting: RefCell<Vec<AnyWindowHandle>>,
+     pub(super) children: RefCell<Vec<(WlSubsurface, WlSurface)>>,
+     pub(super) pointer: Cell<super::host_pointer::WaylandPointer>,
+     focus_changed: FocusChanged,
+@@ -536,6 +550,7 @@ impl HostToplevel {
+ 
+     pub(super) fn release_window(&self, window: AnyWindowHandle) {
+         self.grabs.borrow_mut().retain(|id| *id != window);
++        self.resting.borrow_mut().retain(|id| *id != window);
+         if matches!(self.keyboard.get(), WaylandKeyboardOwner::Chrome { window: owner, .. } if owner == window)
+         {
+             self.keyboard.set(WaylandKeyboardOwner::Page);
+@@ -545,13 +560,38 @@ impl HostToplevel {
+ 
+     /// Takes the keyboard from every popup and leaves them open.
+     pub(super) fn release_grabs(&self) {
+-        let grabs = self.grabs.take();
+-        for window in grabs {
+-            self.release_window(window);
++        let owner = self.keyboard.get();
++        if matches!(owner, WaylandKeyboardOwner::Chrome { window, .. } if self.grabs.borrow().contains(&window))
++        {
++            self.keyboard.set(WaylandKeyboardOwner::Page);
+         }
++        self.rest_grabs();
+         self.focus_changed();
+     }
+ 
++    /// Like [`Self::release_grabs`], without telling anyone. Returns whether a
++    /// popup had the keyboard.
++    fn rest_grabs(&self) -> bool {
++        let mut grabs = self.grabs.borrow_mut();
++        let had = !grabs.is_empty();
++        self.resting.borrow_mut().append(&mut grabs);
++        had
++    }
++
++    /// Puts an open popup before the others. Returns whether that changed anything.
++    fn prefer_grab(&self, window: AnyWindowHandle) -> bool {
++        let mut grabs = self.grabs.borrow_mut();
++        let mut resting = self.resting.borrow_mut();
++        if grabs.last() == Some(&window) || !(grabs.contains(&window) || resting.contains(&window))
++        {
++            return false;
++        }
++        grabs.retain(|id| *id != window);
++        resting.retain(|id| *id != window);
++        grabs.push(window);
++        true
++    }
++
+     fn focus_changed(&self) {
+         if let Some(notify) = &*self.focus_changed.borrow() {
+             notify();

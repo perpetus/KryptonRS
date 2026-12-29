@@ -294,6 +294,7 @@ extern "C" fn linux_keyboard_taken(handle: *mut c_void, generation: u64) {
             input.clear_text_input();
             input.reset_focus();
             input.note_keyboard_left_chrome();
+            input.settle_resting_popups();
             input.queue_hover_refresh();
             address_abi::dismiss_address(handle);
         }

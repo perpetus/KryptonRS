@@ -1,6 +1,8 @@
 //! What the find bar shows: the text with its options, the count, and the
 //! buttons.
 
+use std::rc::Rc;
+
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight, KeyDownEvent, Role,
@@ -541,7 +543,10 @@ fn option_mark(option: FindOption, ink: gpui::Rgba, theme: &Theme) -> AnyElement
 impl Render for FindBarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus_requested) {
-            window.activate_window();
+            if let Some(session) = self.session.upgrade() {
+                let host = Rc::clone(session.read(cx).host());
+                host.focus_resting_popup(window);
+            }
             self.focus_text(window, cx);
         }
         let theme = cx.theme().clone();

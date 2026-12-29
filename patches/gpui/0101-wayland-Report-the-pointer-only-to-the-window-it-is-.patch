@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 18:41:37 +0530
+Subject: [PATCH 101/101] wayland: Report the pointer only to the window it is
+ in
+
+A window asked for the pointer position got the position in whichever window
+the pointer was, so a new or resized window hovered the element at that spot.
+---
+ .../src/linux/wayland/client.rs                |  2 +-
+ .../src/linux/wayland/window.rs                | 18 +++++++++++-------
+ 2 files changed, 12 insertions(+), 8 deletions(-)
+
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/client.rs b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+index 583a21c42..6bf311766 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -438,7 +438,7 @@ pub(crate) struct WaylandClientState {
+     pub(crate) scroll_event_received: bool,
+     enter_token: Option<()>,
+     button_pressed: Option<MouseButton>,
+-    mouse_focused_window: Option<WaylandWindowStatePtr>,
++    pub(super) mouse_focused_window: Option<WaylandWindowStatePtr>,
+     keyboard_focused_window: Option<WaylandWindowStatePtr>,
+     loop_handle: LoopHandle<'static, ()>,
+     cursor_style: Option<CursorStyle>,
+diff --git a/crates/gpui_platform_linux/src/linux/wayland/window.rs b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+index 2b6c1b530..fce0618a0 100644
+--- a/crates/gpui_platform_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+@@ -50,7 +50,7 @@ use gpui::{
+     WindowKind, WindowParams, WindowVisibility,
+     layer_shell::{Anchor, LayerShellNotSupportedError},
+     popup::PopupOptions,
+-    px, size,
++    point, px, size,
+ };
+ use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
+ 
+@@ -2282,12 +2282,16 @@ impl PlatformWindow for WaylandWindow {
+     }
+ 
+     fn mouse_position(&self) -> Point<Pixels> {
+-        self.borrow()
+-            .client
+-            .get_client()
+-            .borrow()
+-            .mouse_location
+-            .unwrap_or_default()
++        let client = self.borrow().client.get_client();
++        let client = client.borrow();
++        // The client's position belongs to the window the pointer is in. Any
++        // other window gets one outside itself, or it would hover there.
++        client
++            .mouse_focused_window
++            .as_ref()
++            .filter(|window| window.ptr_eq(&self.0))
++            .and(client.mouse_location)
++            .unwrap_or(point(px(-1.0), px(-1.0)))
+     }
+ 
+     fn modifiers(&self) -> Modifiers {

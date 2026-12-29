@@ -251,6 +251,16 @@ impl InputState {
         self.grabbing_popups.get() != 0
     }
 
+    /// Whether an open popup may hang from the popup anchor window. On Wayland a
+    /// popup closes with the window that it hangs from.
+    pub(crate) fn needs_popup_anchor(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.has_resting_popup() {
+            return true;
+        }
+        self.has_grabbing_popup()
+    }
+
     pub(crate) fn download_drag_active(&self) -> bool {
         self.download_drag.borrow().is_some()
     }
