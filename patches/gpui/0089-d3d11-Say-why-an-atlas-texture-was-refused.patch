@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 10:48:49 +0530
+Subject: [PATCH 83/85] d3d11: Say why an atlas texture was refused
+
+A refused texture leaves out all text and images, and the log only said "failed
+to allocate". Pass on the system's error with the texture's size and kind.
+---
+ .../gpui_renderer_d3d11/src/directx_atlas.rs  | 27 ++++++++++---------
+ 1 file changed, 15 insertions(+), 12 deletions(-)
+
+diff --git a/crates/gpui_renderer_d3d11/src/directx_atlas.rs b/crates/gpui_renderer_d3d11/src/directx_atlas.rs
+index 6c72c6593..9b5853f6a 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_atlas.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_atlas.rs
+@@ -1,3 +1,4 @@
++use anyhow::Context as _;
+ use etagere::AtlasAllocator;
+ use parking_lot::Mutex;
+ use windows::Win32::Graphics::{
+@@ -155,9 +156,7 @@ impl AtlasBackend for DirectXAtlasTextures {
+         size: Size<DevicePixels>,
+         bytes: &[u8],
+     ) -> anyhow::Result<AtlasTile> {
+-        let tile = self
+-            .allocate(size, kind, is_image)
+-            .ok_or_else(|| anyhow::anyhow!("failed to allocate"))?;
++        let tile = self.allocate(size, kind, is_image)?;
+         let texture = self
+             .texture(tile.texture_id)
+             .ok_or_else(|| anyhow::anyhow!("allocated tile refers to a missing texture"))?;
+@@ -209,13 +208,13 @@ impl DirectXAtlasTextures {
+         size: Size<DevicePixels>,
+         texture_kind: AtlasTextureKind,
+         is_image: bool,
+-    ) -> Option<AtlasTile> {
++    ) -> anyhow::Result<AtlasTile> {
+         if size.width.0 <= 0
+             || size.height.0 <= 0
+             || size.width > MAX_ATLAS_SIZE.width
+             || size.height > MAX_ATLAS_SIZE.height
+         {
+-            return None;
++            anyhow::bail!("no atlas texture holds a {size:?} tile");
+         }
+         let dedicated = is_dedicated_size(size);
+         if !dedicated {
+@@ -231,12 +230,14 @@ impl DirectXAtlasTextures {
+                 .filter(|texture| !texture.dedicated && texture.is_image == is_image)
+                 .find_map(|texture| texture.allocate(size))
+             {
+-                return Some(tile);
++                return Ok(tile);
+             }
+         }
+ 
+         let texture = self.push_texture(size, texture_kind, dedicated, is_image)?;
+-        texture.allocate(size)
++        texture
++            .allocate(size)
++            .context("a new atlas texture has no room for its tile")
+     }
+ 
+     fn push_texture(
+@@ -245,7 +246,7 @@ impl DirectXAtlasTextures {
+         kind: AtlasTextureKind,
+         dedicated: bool,
+         is_image: bool,
+-    ) -> Option<&mut DirectXAtlasTexture> {
++    ) -> anyhow::Result<&mut DirectXAtlasTexture> {
+         let size = if dedicated {
+             min_size.min(&MAX_ATLAS_SIZE)
+         } else {
+@@ -288,11 +289,12 @@ impl DirectXAtlasTextures {
+         };
+         let mut texture: Option<ID3D11Texture2D> = None;
+         unsafe {
+-            // This only returns None if the device is lost, which we will recreate later.
+-            // So it's ok to return None here.
++            // This usually means the device is lost, and is recreated later. The code tells
++            // that apart from a device that refuses the texture for good, which would leave
++            // all text and images out.
+             self.device
+                 .CreateTexture2D(&texture_desc, None, Some(&mut texture))
+-                .ok()?;
++                .with_context(|| format!("creating a {size:?} {kind:?} atlas texture"))?;
+         }
+         let texture = texture.unwrap();
+ 
+@@ -306,7 +308,7 @@ impl DirectXAtlasTextures {
+             let mut view = None;
+             self.device
+                 .CreateShaderResourceView(&texture, None, Some(&mut view))
+-                .ok()?;
++                .with_context(|| format!("viewing a {kind:?} atlas texture"))?;
+             [view]
+         };
+         let byte_size = (size.width.0 as usize)
+@@ -333,6 +335,7 @@ impl DirectXAtlasTextures {
+             texture_list.textures.push(Some(atlas_texture));
+             texture_list.textures.last_mut().unwrap().as_mut()
+         }
++        .context("the atlas lost the texture it just added")
+     }
+ 
+     fn texture(&self, id: AtlasTextureId) -> Option<&DirectXAtlasTexture> {

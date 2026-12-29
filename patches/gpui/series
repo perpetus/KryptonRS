@@ -87,3 +87,7 @@
 0085-wayland-Keep-a-popup-size-asked-for-before-the-first.patch
 0086-wayland-Keep-WSL-s-graphics-driver-loaded-until-the-.patch
 0087-wayland-Move-a-kept-popup-to-another-parent-window.patch
+0088-app-Close-an-update-that-a-panic-unwinds-through.patch
+0089-d3d11-Say-why-an-atlas-texture-was-refused.patch
+0090-window-Glide-mouse-wheel-notches.patch
+0091-windows-Show-a-picture-with-explicit-file-drags.patch
