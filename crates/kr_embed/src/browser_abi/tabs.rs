@@ -6,7 +6,13 @@ use std::ffi::c_void;
 
 use gpui::App;
 use kr_abi_types::{KrBrowser, KrProfileId, KrResult, KrResult_KR_OK, KrSpaceId, KrStr, KrTabId};
-use kr_core::core::ids::{ProfileId, SpaceId, TabId};
+use kr_core::{
+    core::{
+        ids::TabId,
+        result::{Error, ErrorCode, Result},
+    },
+    model::containers::ContainerChoice,
+};
 
 use crate::{
     abi_input::{Record, field},
@@ -22,6 +28,7 @@ pub(super) struct TabCalls {
     sleep: Option<Tab>,
     reset_pinned: Option<Tab>,
     open_in_container: Option<OpenInContainer>,
+    choose_container: Option<OpenInContainer>,
 }
 
 impl TabCalls {
@@ -30,6 +37,7 @@ impl TabCalls {
             sleep: field!(record, KrBrowser, sleep_tab).flatten(),
             reset_pinned: field!(record, KrBrowser, reset_pinned_tab).flatten(),
             open_in_container: field!(record, KrBrowser, new_tab_in_container).flatten(),
+            choose_container: field!(record, KrBrowser, set_next_tab_container).flatten(),
         }
     }
 }
@@ -47,6 +55,10 @@ impl BrowserCallbacks {
         self.tabs.open_in_container.is_some()
     }
 
+    pub(crate) const fn can_choose_container(&self) -> bool {
+        self.tabs.choose_container.is_some()
+    }
+
     pub(crate) fn sleep_tab(&self, cx: &mut App, tab: TabId) {
         self.run_on_tab(cx, self.tabs.sleep, tab);
     }
@@ -55,28 +67,43 @@ impl BrowserCallbacks {
         self.run_on_tab(cx, self.tabs.reset_pinned, tab);
     }
 
-    pub(crate) fn new_tab_in_container(
+    pub(crate) fn new_tab_in_container(&self, cx: &mut App, choice: &ContainerChoice) {
+        if let Err(error) = self.with_container(cx, self.tabs.open_in_container, choice) {
+            log::warn!("containers: the browser refused a new tab: {error:?}");
+        }
+    }
+
+    pub(crate) fn choose_container(&self, cx: &mut App, choice: &ContainerChoice) -> Result {
+        self.with_container(cx, self.tabs.choose_container, choice)
+    }
+
+    fn with_container(
         &self,
         cx: &mut App,
-        space: SpaceId,
-        profile: ProfileId,
-        container: &str,
-    ) {
-        if let Some(callback) = self.tabs.open_in_container {
-            let result = host_call(cx, || {
-                // SAFETY: The host context is live here and borrows the text for the call.
-                unsafe {
-                    callback(
-                        self.context,
-                        space.get(),
-                        profile.get(),
-                        borrow_str(container),
-                    )
-                }
-            });
-            if result != KrResult_KR_OK {
-                log::warn!("containers: the browser refused a new tab with {result}");
+        callback: Option<OpenInContainer>,
+        choice: &ContainerChoice,
+    ) -> Result {
+        let Some(callback) = callback else {
+            return Err(Error::new(
+                ErrorCode::Unsupported,
+                "Container tabs unavailable",
+            ));
+        };
+        let result = host_call(cx, || {
+            // SAFETY: The host context is live here and borrows the text for the call.
+            unsafe {
+                callback(
+                    self.context,
+                    choice.space.get(),
+                    choice.container.profile.get(),
+                    borrow_str(&choice.container.id),
+                )
             }
+        });
+        if result == KrResult_KR_OK {
+            Ok(())
+        } else {
+            Err(Error::new(ErrorCode::Platform, "Container tab refused"))
         }
     }
 

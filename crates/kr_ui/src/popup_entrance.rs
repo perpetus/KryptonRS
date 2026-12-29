@@ -6,35 +6,51 @@
 
 use std::{sync::Once, time::Instant};
 
+use crate::{
+    ActiveTheme as _,
+    composition_layer::system_composition_enabled,
+    tokens::motion::{
+        ANCHORED_POPUP_OFFSET, ANCHORED_POPUP_SCALE, ARROW_PANEL_ENTER_MS, ARROW_PANEL_EXIT_SCALE,
+        ARROW_PANEL_EXIT_TRAVEL, DROPDOWN_ENTER_MS, PopupEntranceCurve, PopupEntranceMotion,
+        curves,
+    },
+};
 use gpui::{
     App, Bounds, CompositorMotion, CompositorMotionKey, Pixels, Point, SubtreeTransform, Window,
     point, px, size,
-};
-use kr_ui::{
-    ActiveTheme as _,
-    tokens::motion::{
-        ANCHORED_POPUP_OFFSET, ANCHORED_POPUP_SCALE, ARROW_PANEL_ENTER_MS, ARROW_PANEL_EXIT_SCALE,
-        ARROW_PANEL_EXIT_TRAVEL, PopupEntranceCurve, PopupEntranceMotion, curves,
-    },
 };
 
 /// Intervals between the keys that stand in for an entrance's curve.
 const INTERVALS: u16 = 32;
 
+/// A popup's entrance, from its first frame until it is in place.
 #[derive(Default)]
-pub(crate) struct AnchoredEntrance {
+pub struct AnchoredEntrance {
     motion: Option<PopupEntranceMotion>,
     /// Whether the compositor runs `motion`, once its first frame decided.
     native: Option<bool>,
 }
 
-pub(crate) struct PopupSample {
-    pub(crate) transform: SubtreeTransform,
+/// Where the entrance has the popup in one frame.
+pub struct PopupSample {
+    pub transform: SubtreeTransform,
     pivot: Point<Pixels>,
 }
 
 impl AnchoredEntrance {
-    pub(crate) fn start(
+    /// The entrance of a window that has drawn nothing yet, which lets the
+    /// compositor run it.
+    #[must_use]
+    pub fn on_new_window(window: &Window) -> Self {
+        if system_composition_enabled() {
+            // Without it the entrance is drawn frame by frame.
+            drop(window.enable_system_composition());
+        }
+        Self::default()
+    }
+
+    /// Grows the popup out of `anchor`, which it opens below, above or `beside`.
+    pub fn start(
         &mut self,
         anchor: Option<Bounds<Pixels>>,
         card: Bounds<Pixels>,
@@ -71,7 +87,57 @@ impl AnchoredEntrance {
         Some(motion)
     }
 
-    pub(crate) fn start_arrow(
+    /// Grows a list out of the field it opens over.
+    pub fn start_over(
+        &mut self,
+        anchor: Option<Bounds<Pixels>>,
+        card: Bounds<Pixels>,
+        cx: &App,
+    ) -> Option<PopupEntranceMotion> {
+        let center = anchor?.center();
+        self.start_in_place(
+            DROPDOWN_ENTER_MS,
+            ANCHORED_POPUP_SCALE,
+            point(
+                center.x.clamp(card.origin.x, card.right()),
+                center.y.clamp(card.origin.y, card.bottom()),
+            ),
+            cx,
+        )
+    }
+
+    /// Fades the popup in where it is.
+    pub fn start_fade(&mut self, ms: f32, cx: &App) -> Option<PopupEntranceMotion> {
+        self.start_in_place(ms, 1.0, Point::default(), cx)
+    }
+
+    fn start_in_place(
+        &mut self,
+        ms: f32,
+        from_scale: f32,
+        pivot: Point<Pixels>,
+        cx: &App,
+    ) -> Option<PopupEntranceMotion> {
+        self.stop();
+        let theme = cx.theme();
+        let duration = theme.duration(ms);
+        if duration.is_zero() || !theme.animations_enabled(cx) {
+            return None;
+        }
+        let motion = PopupEntranceMotion {
+            started: Instant::now(),
+            duration,
+            pivot,
+            from_offset: Point::default(),
+            from_scale,
+            curve: PopupEntranceCurve::Bezier(curves::TAB_DRAG_SHIFT),
+        };
+        self.motion = Some(motion);
+        Some(motion)
+    }
+
+    /// Grows an arrow panel out of its corner next to `anchor`.
+    pub fn start_arrow(
         &mut self,
         anchor: Option<Bounds<Pixels>>,
         card: Bounds<Pixels>,
@@ -107,26 +173,29 @@ impl AnchoredEntrance {
         Some(motion)
     }
 
-    pub(crate) fn set_motion(&mut self, motion: PopupEntranceMotion) {
+    /// Plays an entrance the caller worked out.
+    pub const fn set_motion(&mut self, motion: PopupEntranceMotion) {
         self.stop();
         self.motion = Some(motion);
     }
 
     /// Forgets the entrance. One the compositor runs still ends in place, so a
     /// popup that closes meanwhile needs no more from it.
-    pub(crate) fn stop(&mut self) {
+    pub const fn stop(&mut self) {
         self.motion = None;
         self.native = None;
     }
 
-    pub(crate) fn settle_if_disabled(&mut self, cx: &App) -> bool {
+    /// Puts the popup in place if animations were turned off meanwhile, and
+    /// tells whether that took anything.
+    pub fn settle_if_disabled(&mut self, cx: &App) -> bool {
         self.motion.is_some() && !cx.theme().animations_enabled(cx) && self.motion.take().is_some()
     }
 
     /// How to draw the popup in this frame, or `None` to draw it in place. The
     /// popup has to fill its window and must not be drawn in place by a frame of
     /// its own before the entrance.
-    pub(crate) fn sample(
+    pub fn sample(
         &mut self,
         layer: Bounds<Pixels>,
         window: &Window,
@@ -144,7 +213,7 @@ impl AnchoredEntrance {
     }
 
     /// As [`Self::sample`], for a popup whose content changes along the way.
-    pub(crate) fn sample_in_scene(
+    pub fn sample_in_scene(
         &mut self,
         layer: Bounds<Pixels>,
         window: &Window,
@@ -224,7 +293,9 @@ fn play_on_compositor(motion: PopupEntranceMotion, window: &Window) -> bool {
 }
 
 impl PopupSample {
-    pub(crate) fn input_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    /// The part of the window that takes the pointer in this frame.
+    #[must_use]
+    pub fn input_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
         let origin = self.pivot
             + (bounds.origin - self.pivot) * self.transform.scale
             + self.transform.offset;

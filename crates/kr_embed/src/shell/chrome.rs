@@ -365,6 +365,21 @@ pub(crate) fn open_surfaces_with_frame(id: ShellId) {
     }
 }
 
+/// Opens the chrome of a browser window that appeared without a message this
+/// shell could see.
+#[cfg(windows)]
+pub(crate) fn open_surfaces_if_missed(id: ShellId) {
+    let shell = SHELLS.with_borrow(|shells| {
+        shells
+            .get(id)
+            .filter(|shell| shell.surfaces.missed_frame())
+            .map(|shell| (Rc::clone(&shell.surfaces), Rc::clone(&shell.app)))
+    });
+    if let Some((surfaces, app)) = shell {
+        surfaces.open_with_frame(&app);
+    }
+}
+
 pub(crate) fn refresh_titlebar_from_frame(id: ShellId) {
     let Some((app, metrics)) = SHELLS.with_borrow(|shells| {
         shells.get(id).map(|shell| {

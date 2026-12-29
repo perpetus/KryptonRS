@@ -16,6 +16,7 @@ use kr_core::{
 };
 use kr_ui::{
     ActiveTheme as _, ControlPaint, Icon, IconButton, IconRole, IconView, PaintedControl as _,
+    popup_entrance::AnchoredEntrance,
     tokens::{menus::APP_MENU, settings::BROWSER_TOOLS},
 };
 
@@ -23,7 +24,6 @@ use crate::{
     Browser, ShellHost, ShellSession,
     browser_tools::icons::permission_icon_role,
     chrome::{
-        anchored_entrance::AnchoredEntrance,
         content_fade::ContentFade,
         popup_backdrop::{
             PopupBackdropHandle, PopupBackdropRectPx, PopupBackdropSpec, attach_popup_backdrop,

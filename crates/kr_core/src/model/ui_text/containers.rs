@@ -1,6 +1,6 @@
 /// Messages for containers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContainersText<'a> {
+pub enum ContainersText {
     ContainerSettingsDescription,
     ContainerAdd,
     ContainerEdit,
@@ -14,7 +14,7 @@ pub enum ContainersText<'a> {
     ContainerMoveUp,
     ContainerMoveDown,
     ContainerDefaultMarkers,
-    ContainerNewTabIn { name: &'a str },
+    ContainerManage,
     ContainerError,
     ContainerBlue,
     ContainerTurquoise,
@@ -37,7 +37,7 @@ pub enum ContainersText<'a> {
     ContainerMessaging,
 }
 
-impl ContainersText<'_> {
+impl ContainersText {
     /// The stable Fluent message identifier.
     #[must_use]
     pub const fn fluent_id(self) -> &'static str {
@@ -55,7 +55,7 @@ impl ContainersText<'_> {
             Self::ContainerMoveUp => "containers-container-move-up",
             Self::ContainerMoveDown => "containers-container-move-down",
             Self::ContainerDefaultMarkers => "containers-container-default-markers",
-            Self::ContainerNewTabIn { .. } => "containers-container-new-tab-in",
+            Self::ContainerManage => "containers-container-manage",
             Self::ContainerError => "containers-container-error",
             Self::ContainerBlue => "containers-container-blue",
             Self::ContainerTurquoise => "containers-container-turquoise",

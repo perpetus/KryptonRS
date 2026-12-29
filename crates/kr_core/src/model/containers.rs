@@ -1,4 +1,7 @@
-use crate::core::{color::Color, ids::ProfileId};
+use crate::core::{
+    color::Color,
+    ids::{ProfileId, SpaceId},
+};
 
 /// Icon chosen for a site-data container.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,4 +52,12 @@ pub struct ContainerCatalog {
 pub struct ContainerKey {
     pub profile: ProfileId,
     pub id: String,
+}
+
+/// The container that the user picked for one new tab. An empty id is a tab
+/// without a container, even in a Space that has a default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContainerChoice {
+    pub space: SpaceId,
+    pub container: ContainerKey,
 }

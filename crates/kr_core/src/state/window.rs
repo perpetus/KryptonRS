@@ -1,7 +1,4 @@
-use crate::core::{
-    color::Color,
-    flags::{Flag, Flags},
-};
+use crate::core::flags::{Flag, Flags};
 use crate::model::{
     actions::Action,
     layout::{LayoutFlag, LayoutPrefs, TabLayout, ToolbarLayout, browser_layout_of, tab_layout_of},
@@ -18,7 +15,6 @@ pub struct WindowChromeState {
     prefs: LayoutPrefs,
     quick_window: Option<QuickWindowInfo>,
     pub window_transparency: bool,
-    pub system_accent: Color,
     pub native_titlebar: NativeTitleBarMetrics,
     pub workspace_swipe: WorkspaceSwipeState,
     pub sidebar_revealed: bool,

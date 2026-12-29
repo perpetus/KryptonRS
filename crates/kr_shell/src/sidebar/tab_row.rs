@@ -16,16 +16,17 @@ use gpui::{
 use kr_core::{
     core::{geometry::Rect, ids::TabId},
     model::{menu::MenuKind, multi_page::split::MAX_SPLIT_MEMBERS},
+    presentation::folder_guides::FolderGuides,
 };
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, ChromeInk, ContainerMarker, ContainerMarkerOrientation, FadeText, FocusStop,
-    Icon, IconButton, IconRole, IconSurface, IconView,
+    HoverFill, HoverLink, Icon, IconButton, IconRole, IconSurface, IconView,
     tokens::{
         chrome::{ICON_PACKS, SLEEPING_TAB_OPACITY},
         inbox::{ROW_DETAIL_OPACITY, ROW_DETAIL_SIZE},
         menus::MENU_LINE_HEIGHT,
-        tabs::SPLIT_VIEW,
+        tabs::{SPLIT_VIEW, TAB_HOVER},
     },
 };
 
@@ -34,14 +35,15 @@ use crate::{
     chrome::tooltip::{tooltip_dismiss, tooltip_hover, tooltip_leave},
     header::seamless_motion::SeamlessBandMotion,
     sidebar::{
+        folder_guides::folder_guide_lines,
         pinned_reset::{self, ResetHover},
+        split_box::SplitBox,
         tab_audio::TabAudio,
         tab_drag::{DragSlotKey, DragSlotRecorder, gpui_bounds_to_rect},
     },
 };
 
-/// Hover group shared by a row and its close button.
-const GROUP: &str = "tab-row";
+/// Hover group shared by a split row and its close buttons.
 const SPLIT_GROUP: &str = "split-tab-row";
 
 #[derive(Default)]
@@ -152,6 +154,7 @@ pub(crate) struct TabRow {
     icon_only: bool,
     narrow_rail: bool,
     depth_inset: f32,
+    folder_guides: FolderGuides,
     container_color: Option<Rgba>,
     position: usize,
     count: usize,
@@ -194,6 +197,7 @@ impl TabRow {
             icon_only: false,
             narrow_rail: false,
             depth_inset: 0.0,
+            folder_guides: FolderGuides::default(),
             container_color: None,
             position: 1,
             count: 1,
@@ -275,6 +279,12 @@ impl TabRow {
         self
     }
 
+    /// The lines of the folders around the row.
+    pub(super) const fn folder_guides(mut self, guides: FolderGuides) -> Self {
+        self.folder_guides = guides;
+        self
+    }
+
     pub(crate) const fn container_color(mut self, color: Option<Rgba>) -> Self {
         self.container_color = color;
         self
@@ -338,6 +348,7 @@ impl TabRow {
             .attention(self.attention)
             .icon_only(self.icon_only, self.narrow_rail)
             .depth_inset(self.depth_inset)
+            .folder_guides(self.folder_guides)
             .container_color(self.container_color)
         }
     }
@@ -454,6 +465,10 @@ impl RenderOnce for TabRow {
                 let progress = ResetHover::progress(&hover, window, cx);
                 (handler, hover, progress)
             });
+        // The close button comes and goes with the highlight.
+        let close_link =
+            (!self.active && !self.icon_only && !self.decorative && self.split_panes.is_empty())
+                .then(|| HoverLink::keyed(("tab-hover", self.id.get()), window, cx));
         let theme = cx.theme();
         let hover = theme.palette.tab_hover;
         let raw_id = self.id.get();
@@ -465,6 +480,12 @@ impl RenderOnce for TabRow {
         } else {
             theme.resolve_row_height(theme.spacing.tab_height)
         };
+        let guides = folder_guide_lines(
+            self.folder_guides,
+            row_height,
+            self.split_panes.is_empty(),
+            theme,
+        );
         let radius = theme.resolve_radius(theme.radii.tab);
         let ink = self.chrome_ink.unwrap_or(theme.chrome_ink);
         let text_color = if self.active {
@@ -541,11 +562,7 @@ impl RenderOnce for TabRow {
             let count = f32::from(u8::try_from(pane_count).unwrap_or(1));
             let pane_width = (row_width - 2.0 * split_padding - split_indent) / count;
             let close_visible = !self.icon_only && pane_width >= SPLIT_VIEW.member_close_min_width;
-            let separator = if theme.appearance == kr_ui::Appearance::Dark {
-                SPLIT_VIEW.member_separator_dark
-            } else {
-                SPLIT_VIEW.member_separator_light
-            };
+            let tab_box = SplitBox::tab(self.active, theme);
             let pane_elements: Vec<_> = self
                 .split_panes
                 .into_iter()
@@ -705,6 +722,7 @@ impl RenderOnce for TabRow {
                             })
                         })
                         .when_some(pane.on_activate, |el, handler| el.on_click(handler))
+                        .child(tab_box.element(theme))
                         .when(interactive, |el| el.child(pane_probe))
                         .when_some(pane.container_color, |el, color| {
                             el.child(
@@ -768,17 +786,6 @@ impl RenderOnce for TabRow {
                                     ),
                             )
                         })
-                        .when(!self.active && pane_idx + 1 < pane_count, |pane| {
-                            pane.child(
-                                div()
-                                    .absolute()
-                                    .right(-SPLIT_VIEW.member_separator_width / 2.0)
-                                    .top((row_height - SPLIT_VIEW.member_separator_height) / 2.0)
-                                    .w(SPLIT_VIEW.member_separator_width)
-                                    .h(SPLIT_VIEW.member_separator_height)
-                                    .bg(separator),
-                            )
-                        })
                         .when(focus_visible, |pane| {
                             pane.child(
                                 div()
@@ -806,7 +813,7 @@ impl RenderOnce for TabRow {
                     base
                 };
                 let duration = if theme.animations_enabled(cx) && !attached {
-                    theme.duration(theme.motion.fast_ms)
+                    theme.duration(TAB_HOVER.highlight_ms)
                 } else {
                     std::time::Duration::ZERO
                 };
@@ -881,7 +888,7 @@ impl RenderOnce for TabRow {
                 .rounded(radius)
                 .when(self.active, |el| el.bg(theme.palette.tab_active))
                 .when(interactive && !self.active, |el| {
-                    el.hover(move |style| style.bg(hover))
+                    el.child(HoverFill::new(hover, radius))
                 })
                 .when_some(self.on_hover, move |el, handler| {
                     el.on_hover(move |hovered, window, cx| {
@@ -938,7 +945,7 @@ impl RenderOnce for TabRow {
                     .size(theme.spacing.close_button_size)
                     .icon_size(ICON_PACKS.tab_close_size)
                     .color(icon_color)
-                    .when(!self.active, |button| button.revealed_by(GROUP))
+                    .when_some(close_link.clone(), IconButton::revealed_by)
                     .when(self.active, IconButton::tab_stop)
                     .when_some(self.on_close, |button, handler| {
                         // A close must not also activate or start dragging the tab underneath.
@@ -1015,7 +1022,6 @@ impl RenderOnce for TabRow {
                         .aria_position_in_set(self.position)
                         .aria_size_of_set(self.count)
                 })
-                .when(interactive, |el| el.group(GROUP))
                 .relative()
                 .h(row_height)
                 .w_full()
@@ -1028,7 +1034,7 @@ impl RenderOnce for TabRow {
                 .text_size(theme.scale_font(theme.typography.size))
                 .when(self.active, |el| el.bg(theme.palette.tab_active))
                 .when(interactive && !self.active, |el| {
-                    el.hover(move |style| style.bg(hover))
+                    el.child(HoverFill::new(hover, radius).when_some(close_link, HoverFill::link))
                 })
                 .when_some(self.on_hover, move |el, handler| {
                     el.on_hover(move |hovered, window, cx| {
@@ -1120,9 +1126,11 @@ impl RenderOnce for TabRow {
             theme.spacing.tab_gap
         };
         div()
+            .relative()
             .id((if interactive { "tab-slot" } else { "tab-exit" }, raw_id))
             .h(row_height + gap)
             .pb(gap)
             .child(row)
+            .children(guides)
     }
 }

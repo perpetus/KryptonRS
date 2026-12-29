@@ -9,7 +9,6 @@ use kr_core::{
     core::ids::SearchEngineId,
     model::{
         browser_settings::{BrowserSetting, SettingsAction, SettingsControl},
-        local_models::LocalModelsState,
         ui_text::settings::SettingsText,
     },
     presentation::settings::{pages::SettingsPanel, text::SettingsLabel},
@@ -24,7 +23,7 @@ use super::{
     appearance_options::toggle_row,
     browser_rows,
     general::{BrowserSettingHandler, DropdownToggleHandler, SettingsActionHandler},
-    local_models::{LocalModelCommandHandler, render_local_models},
+    local_models::{LocalModelsPage, render_local_models},
     style::SettingsStyle,
 };
 
@@ -292,18 +291,15 @@ pub(crate) fn render_downloads(
     sections
 }
 
-/// Renders the Languages Settings page (`entries.rs:224-235` + `local_models.rs`).
+/// Renders the Languages Settings page: the packs, then the browser's own list.
 pub(crate) fn render_languages(
     panel: &SettingsPanel<'_>,
-    local_models: &LocalModelsState,
-    can_manage_models: bool,
-    on_model_command: &LocalModelCommandHandler,
-    style: SettingsStyle,
+    models: &LocalModelsPage<'_>,
     cb: &BrowserPageCallbacks,
     cx: &App,
 ) -> Vec<AnyElement> {
-    let mut sections =
-        render_local_models(local_models, can_manage_models, style, on_model_command, cx);
+    let style = models.style;
+    let mut sections = render_local_models(models, cx);
     let mut action_rows: Vec<AnyElement> = Vec::new();
     push_action_rows(
         &mut action_rows,

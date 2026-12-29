@@ -382,7 +382,10 @@ impl Render for EditMenuView {
                     }))
                     .into_any_element()
             }));
-        let clear = self.backdrop.as_ref().is_some_and(|backdrop| backdrop(cx));
+        let clear = self
+            .backdrop
+            .as_ref()
+            .is_some_and(|backdrop| backdrop.expected(cx));
         render_dropdown(self.frame, clear, body, window, cx)
     }
 }

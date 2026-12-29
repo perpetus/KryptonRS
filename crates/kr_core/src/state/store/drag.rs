@@ -15,14 +15,14 @@ use crate::{
         library::LibrarySection,
         navigation::Disposition,
         tab_drop::{TabDropSection, TabFlagChange, tab_drop_flags, tab_drop_index},
-        tabs::TabFlag,
+        tabs::{Tab, TabFlag},
         url_drop::is_dropped_web_url,
         workspace_swipe::{WorkspaceSwipeDirection, WorkspaceSwipeInput},
     },
     state::store::{Changes, Dirty, Store},
 };
 
-pub use split::SplitDropCommand;
+pub use split::{SplitDropCommand, SplitSide};
 
 /// A drop between tab rows. Neighbours exclude the dragged tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,7 +123,7 @@ impl Store {
         let space = drop
             .displayed_space
             .or_else(|| {
-                (section != TabDropSection::Keep)
+                (section != TabDropSection::Keep || self.is_from_another_space(source))
                     .then(|| self.workspaces.active())
                     .flatten()
             })
@@ -149,11 +149,15 @@ impl Store {
     /// Rereads the tab after the preceding folder and flag callbacks return.
     #[must_use]
     pub fn finish_tab_drop(&self, plan: TabDropPlan) -> Option<TabMove> {
-        let index = plan.index?;
         let current = self.tabs.index_of(plan.tab)?;
         let tab = self.tabs.tabs().get(current)?;
+        let changes_space = plan.space == self.workspaces.active()
+            && !plan.flags.values.has(TabFlag::Favorite)
+            && self.is_from_another_space(tab);
+        // An empty Space has no neighbour that gives the tab a place.
+        let index = plan.index.or_else(|| changes_space.then_some(current))?;
         if (plan.flags.values.has(TabFlag::Favorite) && !tab.flags.has(TabFlag::Favorite))
-            || current == index
+            || (current == index && !changes_space)
         {
             return None;
         }
@@ -162,6 +166,22 @@ impl Store {
             space: plan.space,
             index,
         })
+    }
+
+    /// Whether a drop in the shown Space brings `tab` over from another one.
+    #[must_use]
+    pub fn drop_changes_space(&self, tab: TabId) -> bool {
+        self.tabs
+            .find(tab)
+            .is_some_and(|tab| self.is_from_another_space(tab))
+    }
+
+    /// Essentials are in every Space.
+    fn is_from_another_space(&self, tab: &Tab) -> bool {
+        self.workspaces.active().is_some()
+            && tab.space.is_some()
+            && tab.space != self.workspaces.active()
+            && !tab.flags.has(TabFlag::Favorite)
     }
 
     /// Forms a tab-into-folder drop. A split pane must detach successfully

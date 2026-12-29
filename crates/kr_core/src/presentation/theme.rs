@@ -39,8 +39,6 @@ pub struct ThemePresentation<'a> {
     pub gradient_start: Color,
     pub gradient_end: Color,
     pub accent: Color,
-    pub system_accent: Color,
-    pub control_accent: Color,
     pub customization: AppearanceControls,
 }
 
@@ -89,12 +87,6 @@ pub fn present_theme<'a>(
             mix(base, accent, tokens::GRADIENT_MIX_BOTTOM),
         )
     };
-    let control_accent =
-        if prefs.flags.has(AppearanceFlag::WindowsAccent) && chrome.system_accent.a() != 0 {
-            chrome.system_accent
-        } else {
-            accent
-        };
     ThemePresentation {
         menu_material: prefs.menu_material,
         icon_pack: prefs.icon_pack,
@@ -109,8 +101,6 @@ pub fn present_theme<'a>(
         gradient_start,
         gradient_end,
         accent,
-        system_accent: theme.accent,
-        control_accent,
         customization: prefs.customization,
     }
 }

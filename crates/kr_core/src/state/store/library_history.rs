@@ -51,6 +51,7 @@ pub enum LibraryFilterChange {
     HistorySource(HistorySource),
     /// Adds or removes one file type.
     DownloadGroup(DownloadFileGroup),
+    /// Adds or removes one folder.
     MediaFolder(String),
     ClearSite,
 }
@@ -186,7 +187,7 @@ impl Store {
                 if section != LibrarySection::Media {
                     return Changes::EMPTY;
                 }
-                library.media_folder = key;
+                library.media_folders.toggle(key);
             }
             LibraryFilterChange::ClearSite => {
                 if !history {

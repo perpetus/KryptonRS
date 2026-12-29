@@ -5,6 +5,7 @@
 //! (`horizontal = true`) (ported from `tab_list.cpp`, `tab_list.hpp`,
 //! `tab_list_folders.cpp`, `tab_list_split.cpp`, and `tab_list_drag.cpp`).
 
+mod drag_page;
 mod keyboard;
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Instant};
@@ -13,8 +14,8 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, Context, Corners, DispatchPhase, Div, Entity, Font, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point as GpuiPoint, Render,
-    Rgba, Role, SharedString, Stateful, Subscription, WeakEntity, Window, WindowId, canvas, div,
-    px,
+    Rgba, Role, SharedString, Stateful, Subscription, Task, WeakEntity, Window, WindowId, canvas,
+    div, px,
 };
 use kr_core::{
     core::{
@@ -39,6 +40,7 @@ use kr_core::{
     },
     presentation::{
         folders::FolderRowKind,
+        multi_page::SplitDrop,
         tabs::{TabSections, gray_sleeping_tabs},
     },
     state::store::drag::TabDrop,
@@ -46,9 +48,10 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, ContainerMarker, ContainerMarkerOrientation, EllipsisCache, FadeText,
-    FadeTextCache, FocusStop, Icon, IconButton,
+    FadeTextCache, FocusStop, HoverFill, HoverLink, Icon, IconButton,
     tokens::{
         chrome::{ICON_PACKS, SLEEPING_TAB_OPACITY},
+        motion::SIDEBAR_DROP_PUBLICATION_MS,
         tabs::HORIZONTAL_TABS,
     },
 };
@@ -77,13 +80,11 @@ use crate::{
         tab_drag::{
             DisplayedRow, DragPhase, DragPressInfo, DragSlotKey, DragSource, DropTarget,
             TabDragState, list_target, neighbours_at, render_drag_overlay, section_at,
+            split_preview::{PreviewLook, SplitPreviews},
         },
         tab_row::{SplitPaneView, TabRow, middle_only},
     },
 };
-
-/// Hover group shared by a horizontal tab pill and its close button.
-const H_TAB_GROUP: &str = "horizontal-tab";
 
 /// Strip container group membership (`StripGroup` in `tab_list.hpp`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +126,10 @@ pub(crate) struct HorizontalTabStrip {
     pinned_end: usize,
     keys: StripKeys,
     drag: TabDragState,
+    split: SplitPreviews,
+    /// The split a drop asked for: the dragged tab, its new neighbour, and the
+    /// end of the wait for the browser.
+    awaited_split: Option<(TabId, TabId, Task<()>)>,
     escape_subscription: Option<Subscription>,
     activation_subscription: Option<(WindowId, Subscription)>,
     tab_ellipsis: EllipsisCache,
@@ -133,6 +138,8 @@ pub(crate) struct HorizontalTabStrip {
     closing_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     width_motion: TabWidthAnimator,
     icon_anims: TabIconAnimations,
+    /// Tells each close button when its tab lights up.
+    close_links: HashMap<TabId, HoverLink>,
     last_widths: HorizontalTabWidths,
     last_regular_count: usize,
     last_regular_available: f32,
@@ -174,6 +181,8 @@ impl HorizontalTabStrip {
             pinned_end: 0,
             keys: StripKeys::new(cx),
             drag: TabDragState::new(true),
+            split: SplitPreviews::default(),
+            awaited_split: None,
             escape_subscription: None,
             activation_subscription: None,
             tab_ellipsis: EllipsisCache::with_capacity(64),
@@ -182,6 +191,7 @@ impl HorizontalTabStrip {
             closing_bounds: Rc::new(RefCell::new(None)),
             width_motion: TabWidthAnimator::default(),
             icon_anims: TabIconAnimations::default(),
+            close_links: HashMap::new(),
             last_widths: HorizontalTabWidths::default(),
             last_regular_count: 0,
             last_regular_available: 0.0,
@@ -331,7 +341,9 @@ impl HorizontalTabStrip {
             return;
         }
         self.escape_subscription = None;
+        self.drag.leave_page(&self.browser, cx);
         self.drag.clear();
+        self.follow_split(cx);
         cx.notify();
     }
 
@@ -496,6 +508,20 @@ impl HorizontalTabStrip {
         }
         self.last_rtl = rtl;
 
+        let made = self
+            .awaited_split
+            .as_ref()
+            .is_some_and(|(dragged, beside, _)| {
+                let pages = session_entity.read(cx).store().multi_page();
+                pages
+                    .split_for_tab(*beside)
+                    .is_some_and(|group| group.tabs().contains(dragged))
+            });
+        if made {
+            self.awaited_split = None;
+            self.split.clear();
+        }
+
         self.drag
             .recorder
             .borrow_mut()
@@ -535,8 +561,10 @@ impl HorizontalTabStrip {
                 drop(weak.update(cx, |this, cx| {
                     this.escape_subscription = None;
                     let animate = cx.theme().animations_enabled(cx);
+                    this.drag.leave_page(&this.browser, cx);
                     this.drag
                         .return_ghost(animate, window, cx, |this| &mut this.drag);
+                    this.follow_split(cx);
                     cx.notify();
                 }));
             }
@@ -563,21 +591,85 @@ impl HorizontalTabStrip {
             self.begin_drag(event.position, cx);
         }
 
-        let previous = (self.drag.target, self.drag.show_tile);
+        let previous = (self.drag.target, self.drag.shape);
         self.drag.pointer = event.position;
-        self.update_target(cx);
+        self.update_target(window, cx);
+        self.offer_to_page(window, cx);
         let retained = self.drag.move_ghost(window, cx);
-        if starting || !retained || previous != (self.drag.target, self.drag.show_tile) {
+        if starting || !retained || previous != (self.drag.target, self.drag.shape) {
             cx.notify();
         }
     }
 
-    fn update_target(&mut self, cx: &Context<Self>) {
+    fn update_target(&mut self, window: &Window, cx: &Context<Self>) {
         let Some(source) = self.drag.source else {
             return;
         };
-        let Some(session_entity) = self.session.upgrade() else {
+        let mut target = self.target_at_pointer(source, true, cx);
+        let row = match target {
+            DropTarget::Split { row, .. } => Some(row),
+            DropTarget::None
+            | DropTarget::Essentials { .. }
+            | DropTarget::List { .. }
+            | DropTarget::Folder { .. }
+            | DropTarget::SplitBlocked { .. } => None,
+        };
+        let rests = self.drag.rests_on(
+            row,
+            window,
+            cx,
+            |this| &mut this.drag,
+            |this, window, cx| {
+                this.update_target(window, cx);
+                this.drag.move_ghost(window, cx);
+                cx.notify();
+            },
+        );
+        if row.is_some() && !rests {
+            target = self.target_at_pointer(source, false, cx);
+        }
+        self.drag.target = target;
+        self.drag
+            .reshape(cx.theme().animations_enabled(cx), Instant::now());
+        self.follow_split(cx);
+    }
+
+    /// Opens the tab under the drag for a split, or closes it again.
+    fn follow_split(&mut self, cx: &App) {
+        let theme = cx.theme();
+        let animate = theme.animations_enabled(cx);
+        self.split.follow(
+            &self.drag,
+            &self.displayed_rows,
+            animate,
+            theme,
+            Instant::now(),
+        );
+    }
+
+    /// Keeps the tab open for a dropped one until the browser made the split.
+    fn await_split(&mut self, dragged: TabId, beside: TabId, window: &Window, cx: &Context<Self>) {
+        let theme = cx.theme();
+        if !theme.animations_enabled(cx) {
+            self.split.clear();
             return;
+        }
+        let wait = theme.duration(SIDEBAR_DROP_PUBLICATION_MS);
+        let timeout = cx.spawn_in(window, async move |weak, cx| {
+            cx.background_executor().timer(wait).await;
+            drop(weak.update(cx, |this, cx| {
+                this.awaited_split = None;
+                this.follow_split(cx);
+                cx.notify();
+            }));
+        });
+        self.awaited_split = Some((dragged, beside, timeout));
+    }
+
+    /// What a drop at the pointer would do, with splits among it or not.
+    fn target_at_pointer(&self, source: DragSource, splits: bool, cx: &App) -> DropTarget {
+        let Some(session_entity) = self.session.upgrade() else {
+            return DropTarget::None;
         };
         let pointer = self.drag.pointer;
         let mut recorder = self.drag.recorder.borrow_mut();
@@ -588,14 +680,13 @@ impl HorizontalTabStrip {
                 && pointer.y < b.origin.y + b.size.height
         });
         if !in_surface {
-            self.drag.target = DropTarget::None;
-            return;
+            return DropTarget::None;
         }
         let slots = recorder.measured_slots(&self.displayed_rows, None);
         let session = session_entity.read(cx);
         let store = session.store();
         let rtl = store.window().right_to_left;
-        self.drag.target = list_target(
+        list_target(
             Point {
                 x: f32::from(pointer.x),
                 y: f32::from(pointer.y),
@@ -608,9 +699,14 @@ impl HorizontalTabStrip {
             &self.displayed_rows,
             slots,
             store.folders(),
-            |dragged, target_tab| session.split_drop_at(dragged, target_tab),
-        );
-        self.drag.show_tile = false;
+            |dragged, beside| {
+                if splits {
+                    session.split_drop_at(dragged, beside)
+                } else {
+                    SplitDrop::Reorder
+                }
+            },
+        )
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &Window, cx: &mut Context<Self>) {
@@ -627,7 +723,10 @@ impl HorizontalTabStrip {
         }
 
         self.drag.pointer = event.position;
-        self.update_target(cx);
+        self.update_target(window, cx);
+        if self.drop_on_page(window, cx) {
+            return;
+        }
 
         let dragged_tab = self.drag.dragged_tab();
         let pane = self.drag.pane;
@@ -674,6 +773,9 @@ impl HorizontalTabStrip {
         } else {
             self.drag.clear();
         }
+        if !matches!(target, DropTarget::Split { .. }) {
+            self.follow_split(cx);
+        }
         cx.notify();
 
         let Some(tab) = pane.or(dragged_tab) else {
@@ -684,10 +786,11 @@ impl HorizontalTabStrip {
         };
 
         if let DropTarget::Split {
-            pane: target_pane, ..
+            pane: beside, side, ..
         } = target
         {
-            session_entity.update(cx, |s, cx| s.drop_tab_to_split(tab, target_pane, cx));
+            self.await_split(tab, beside, window, cx);
+            session_entity.update(cx, |s, cx| s.drop_tab_to_split(tab, beside, side, cx));
             return;
         }
 
@@ -925,6 +1028,8 @@ impl Render for HorizontalTabStrip {
             .sync_targets(&width_targets, animate_widths, now);
         self.icon_anims
             .retain_tabs(|tid| tabs_state.find(tid).is_some());
+        self.close_links
+            .retain(|tid, _| tabs_state.find(*tid).is_some());
 
         let strip_h = row_height.max(0.0);
         let base_tab_h = horizontal_tab_height(strip_h, layout.look.metrics());
@@ -938,6 +1043,7 @@ impl Render for HorizontalTabStrip {
         let ellipsis = &mut self.tab_ellipsis;
         let title_fade_cache = &mut self.title_fade_cache;
         let icon_anims = &mut self.icon_anims;
+        let close_links = &mut self.close_links;
         let width_motion = &self.width_motion;
         let flare_cache = Rc::clone(&self.flare_cache);
         let browser_for_mute = Rc::clone(&self.browser);
@@ -1168,10 +1274,51 @@ impl Render for HorizontalTabStrip {
                         let attached_flares = attached
                             .then(|| render_attached_flares(Rc::clone(&flare_cache), shape_fill));
 
+                        let split_width = px((width - 2.0 * side_margin).max(0.0));
+                        let look = PreviewLook {
+                            height: px(pill_h),
+                            indent: px(0.0),
+                            icon_only: false,
+                            horizontal: true,
+                            fills: !attached,
+                            ink: theme.chrome_ink,
+                        };
+                        if let Some(opening) =
+                            self.split
+                                .render(row, session, look, &theme, Instant::now())
+                        {
+                            let cap = Rc::clone(&caption_collector);
+                            let probe = canvas(
+                                move |bounds, window, _| {
+                                    cap.borrow_mut()
+                                        .push_horizontal_tab(window.visual_bounds(bounds));
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0();
+                            return Some(
+                                div()
+                                    .relative()
+                                    .flex_none()
+                                    .ml(outer_ml)
+                                    .mr(outer_mr)
+                                    .w(px(width))
+                                    .h(px(strip_h))
+                                    .flex()
+                                    .items_center()
+                                    .children(group_fill)
+                                    .children(attached_shape)
+                                    .children(attached_flares)
+                                    .child(probe)
+                                    .child(div().w(split_width).mx(px(side_margin)).child(opening))
+                                    .into_any_element(),
+                            );
+                        }
+
                         if let Some(group) = pages.split_for_tab(id) {
                             let drag_owner = cx.weak_entity();
                             let drag_session = self.session.clone();
-                            let split_width = px((width - 2.0 * side_margin).max(0.0));
                             let split_panes = group
                                 .tabs()
                                 .iter()
@@ -1343,6 +1490,8 @@ impl Render for HorizontalTabStrip {
                                     cx,
                                 )
                             });
+                        let close_link =
+                            (!is_active).then(|| close_links.entry(id).or_default().clone());
                         let close = content.close.then(|| {
                             div()
                                 .flex_none()
@@ -1356,7 +1505,7 @@ impl Render for HorizontalTabStrip {
                                     .size(theme.spacing.close_button_size)
                                     .icon_size(ICON_PACKS.tab_close_size)
                                     .color(icon_color)
-                                    .when(!is_active, |btn| btn.revealed_by(H_TAB_GROUP))
+                                    .when_some(close_link.clone(), IconButton::revealed_by)
                                     .when(is_active, IconButton::tab_stop)
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
@@ -1394,7 +1543,6 @@ impl Render for HorizontalTabStrip {
                             .aria_selected(is_active)
                             .aria_position_in_set(slot_index + 1)
                             .aria_size_of_set(total)
-                            .group(H_TAB_GROUP)
                             .relative()
                             .flex_none()
                             .ml(outer_ml)
@@ -1419,7 +1567,18 @@ impl Render for HorizontalTabStrip {
                                             .border_color(pill_border)
                                     })
                                     .bg(pill_bg)
-                                    .when(!is_active, |el| el.hover(move |s| s.bg(hover)))
+                                    .when(!is_active, |el| {
+                                        let border = if is_essential {
+                                            theme.spacing.favorite_active_border_width
+                                        } else {
+                                            px(0.0)
+                                        };
+                                        el.child(
+                                            HoverFill::new(hover, tab_radius)
+                                                .border(border, pill_border)
+                                                .when_some(close_link, HoverFill::link),
+                                        )
+                                    })
                                     .flex()
                                     .items_center()
                                     .when(content.centered, Styled::justify_center)
@@ -1638,6 +1797,10 @@ impl Render for HorizontalTabStrip {
             .tick_ghost_return(theme.animations_enabled(cx), window, cx, |this| {
                 &mut this.drag
             });
+        let now = Instant::now();
+        if self.split.advance(now) | self.drag.is_reshaping(now, &theme) {
+            window.request_animation_frame();
+        }
         let drag_overlay = if self.drag.shows_ghost() {
             let mut recorder = self.drag.recorder.borrow_mut();
             let origin = recorder

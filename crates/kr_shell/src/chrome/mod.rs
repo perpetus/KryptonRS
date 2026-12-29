@@ -3,13 +3,13 @@
 //! handles.
 
 pub(crate) mod accent;
-pub(crate) mod anchored_entrance;
 pub(crate) mod anchored_exit;
 pub(crate) mod backdrop;
 pub(crate) mod caption_controls;
 pub(crate) mod content_dialog;
 pub(crate) mod content_fade;
 mod dialog_motion;
+pub(crate) mod drag_picture;
 pub(crate) mod dropdown;
 pub(crate) mod editor_palette;
 pub(crate) mod floating;
@@ -25,6 +25,8 @@ pub(crate) mod popup_backdrop;
 pub(crate) mod reveal;
 pub(crate) mod reveal_slide;
 pub(crate) mod roving_focus;
+pub(crate) mod text_box;
+pub(crate) mod text_measure;
 pub(crate) mod text_menu;
 pub(crate) mod tooltip;
 pub(crate) mod window_corners;

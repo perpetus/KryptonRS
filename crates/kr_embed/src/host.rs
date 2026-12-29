@@ -149,7 +149,7 @@ impl EmbedHost {
         }
     }
 
-    fn on_popup_visibility_changed(&self, window: &Window, open: bool) {
+    fn on_popup_visibility_changed(&self, window: &Window, open: bool, rests: bool) {
         let Some(hwnd) = native_handle(window) else {
             return;
         };
@@ -174,8 +174,12 @@ impl EmbedHost {
                 }
             }
             self.popup_anchor.borrow_mut().pending_hide = false;
-            self.active_popup.set(Some(hwnd));
-            self.input.set_popup_visible(hwnd, true);
+            // An editor that asks for the keyboard means the popup it's in, and
+            // not one that rests beside it.
+            if !rests {
+                self.active_popup.set(Some(hwnd));
+            }
+            self.input.open_popup(hwnd, rests);
         } else {
             if self.active_popup.get() == Some(hwnd) {
                 self.active_popup.set(None);
@@ -328,6 +332,11 @@ impl ShellHost for EmbedHost {
             platform::popup_parent_origin(window, hwnd, frame)
         })
         .ok()?
+    }
+
+    #[cfg(windows)]
+    fn browser_layer_owner(&self, window: &Window) -> Option<usize> {
+        native_handle(window).map(|hwnd| hwnd.0 as usize)
     }
 
     fn download_file_drag(&self, window: &Window) -> Option<gpui::ExternalFileDrag> {
@@ -527,7 +536,11 @@ impl ShellHost for EmbedHost {
     }
 
     fn popup_visibility_changed(&self, window: &Window, open: bool) {
-        self.on_popup_visibility_changed(window, open);
+        self.on_popup_visibility_changed(window, open, false);
+    }
+
+    fn resting_popup_opened(&self, window: &Window) {
+        self.on_popup_visibility_changed(window, true, true);
     }
 
     fn glance_prompt_visibility_changed(&self, window: &Window, open: bool) {

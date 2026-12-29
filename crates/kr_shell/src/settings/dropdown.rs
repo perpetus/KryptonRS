@@ -56,7 +56,7 @@ pub(crate) fn install(owner: &Window, session: WeakEntity<ShellSession>, cx: &mu
             handle.set_on_change(Box::new(move |cx| {
                 let _updated = cx.update_window(popup, |_, window, _| window.refresh());
             }));
-            Some(Box::new(move |cx| handle.expects_backdrop(cx)))
+            Some(Box::new(handle))
         }),
         cx,
     );

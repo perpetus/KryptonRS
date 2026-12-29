@@ -20,13 +20,13 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, Icon, IconRole, IconSurface, IconView, PopupShadowCache, PopupShadowDepth,
-    PopupShadowInsets, PopupShadowSpec, Theme, tokens::inbox::INBOX_PANEL,
+    PopupShadowInsets, PopupShadowSpec, Theme, popup_entrance::AnchoredEntrance,
+    tokens::inbox::INBOX_PANEL,
 };
 
 use crate::{
     ShellHost, ShellSession,
     chrome::{
-        anchored_entrance::AnchoredEntrance,
         popup_backdrop::{
             PopupBackdropHandle, PopupBackdropRectPx, PopupBackdropSpec, attach_popup_backdrop,
         },

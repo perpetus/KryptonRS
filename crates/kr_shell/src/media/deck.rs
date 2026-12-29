@@ -19,7 +19,7 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::popup_card::{DropdownFrame, open_dropdown, render_dropdown};
 use kr_ui::{
-    ActiveTheme as _, IconRole, IconView,
+    ActiveTheme as _, HoverFill, IconRole, IconView,
     tokens::{library::MEDIA_CONTROLS, motion::CubicBezier},
 };
 
@@ -169,7 +169,7 @@ impl MediaDeck {
         };
         let model = session.read(cx);
         let store = model.store();
-        let layout = model.layout();
+        let layout = model.sidebar_layout();
         let horizontal = layout.tabs != TabLayout::Vertical;
         let presented = model.presented();
         let now = Instant::now();
@@ -523,7 +523,7 @@ impl Render for MediaDeck {
             return div().into_any_element();
         };
         let model = session.read(cx);
-        let layout = model.layout();
+        let layout = model.sidebar_layout();
         let reserved = self.sidebar_reserved_height(&layout);
         let mounted = model.presented()
             && (layout.sidebar_visible || layout.sidebar_overlays)
@@ -757,6 +757,7 @@ pub(crate) fn toolbar_button(model: &ShellSession, cx: &App) -> Option<AnyElemen
     let hover_anchor = anchor.clone();
     let click_anchor = anchor.clone();
     let click_deck = deck.clone();
+    let radius = theme.resolve_radius(theme.radii.button);
     Some(
         div()
             .id("toolbar-media")
@@ -771,8 +772,8 @@ pub(crate) fn toolbar_button(model: &ShellSession, cx: &App) -> Option<AnyElemen
             .flex()
             .items_center()
             .justify_center()
-            .rounded(theme.resolve_radius(theme.radii.button))
-            .hover(|el| el.bg(theme.palette.button_hover))
+            .rounded(radius)
+            .child(HoverFill::button(theme.palette.button_hover, radius))
             .on_hover(move |hovered, window, cx| {
                 let parent = window.window_handle();
                 let scale = window.scale_factor();

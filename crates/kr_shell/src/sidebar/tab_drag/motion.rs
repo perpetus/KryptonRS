@@ -84,7 +84,7 @@ impl TabDragState {
                     self.ghost.offset = None;
                     self.ghost.surface = None;
                     drop(composition.remove_surface(surface));
-                    super::report_ghost_fallback(&error);
+                    super::ghost::report_ghost_fallback(&error);
                 }
             }
         } else {

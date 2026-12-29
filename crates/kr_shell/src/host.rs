@@ -173,6 +173,13 @@ pub trait ShellHost: 'static {
     /// destroy).
     fn popup_visibility_changed(&self, _window: &Window, _open: bool) {}
 
+    /// Like opening through [`Self::popup_visibility_changed`], for a popup that
+    /// stays open while the user works elsewhere. It holds back hover, previews
+    /// and typing in the page only while it has the keyboard.
+    fn resting_popup_opened(&self, window: &Window) {
+        self.popup_visibility_changed(window, true);
+    }
+
     /// Associates an embedded popup's native lifecycle events with its Boost draft.
     fn trace_boost_popup(&self, _window: &Window, _serial: Option<u32>) {}
 
@@ -183,11 +190,18 @@ pub trait ShellHost: 'static {
     /// click-through and non-activating on platforms that support it.
     fn configure_passive_popup(&self, _window: &Window) {}
 
+    /// The handle of the interface's own window that the browser can place
+    /// one of its windows above, or none when it can't.
+    fn browser_layer_owner(&self, _window: &Window) -> Option<usize> {
+        None
+    }
+
     /// Prepares a download file-drag lifecycle for a measured source window.
     /// Embedded hosts can reject a gesture superseded by a newer input owner.
     fn download_file_drag(&self, _window: &Window) -> Option<ExternalFileDrag> {
         Some(ExternalFileDrag {
             cancel: ExternalFileDragCancel::default(),
+            picture: None,
             begin: Box::new(|| true),
             end: Box::new(|_| {}),
         })

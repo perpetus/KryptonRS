@@ -5,9 +5,12 @@
 use std::rc::Rc;
 
 use gpui::{App, Context, WeakEntity};
-use kr_core::state::store::{
-    AddressEffects, AddressFocusEffects, AddressSelectionEffect, AddressSubmitAction,
-    AutomaticAddressFocus, FocusAddressPlan, LauncherAction,
+use kr_core::{
+    model::containers::ContainerChoice,
+    state::store::{
+        AddressEffects, AddressFocusEffects, AddressSelectionEffect, AddressSubmitAction,
+        AutomaticAddressFocus, FocusAddressPlan, LauncherAction,
+    },
 };
 
 use crate::ShellSession;
@@ -49,7 +52,18 @@ pub(crate) fn dispatch_address_effects(
         // Accept before cancelling and before reporting the closed bar: the
         // host drops its suggestion snapshots once it sees the bar closed, so
         // a later accept finds nothing (`shell.cpp:1052-1063`).
-        match effects.submit {
+        let submit = match effects
+            .container
+            .map(|choice| browser.choose_container(&choice, cx))
+        {
+            // Outside its container, the page would get at other site data.
+            Some(Err(error)) => {
+                log::warn!("containers: the new tab did not open: {error:?}");
+                AddressSubmitAction::None
+            }
+            Some(Ok(())) | None => effects.submit,
+        };
+        match submit {
             AddressSubmitAction::None => {}
             AddressSubmitAction::Navigate { text, disposition } => {
                 browser.navigate(&text, disposition, cx);
@@ -190,10 +204,17 @@ fn finish_deferred_address_focus(
     }));
 }
 
-/// Handles [`ShellSession::open_launcher`] (`shell.cpp:522-546`).
-pub(crate) fn run_open_launcher(session: &mut ShellSession, cx: &mut Context<ShellSession>) {
+/// Handles [`ShellSession::open_launcher`] (`shell.cpp:522-546`), for a tab in
+/// `container` if the user picked one.
+pub(crate) fn run_open_launcher(
+    session: &mut ShellSession,
+    container: Option<ContainerChoice>,
+    cx: &mut Context<ShellSession>,
+) {
     let supports_snapshots = session.browser().supports_suggestion_snapshots();
-    let outcome = session.store_mut().open_launcher(supports_snapshots);
+    let outcome = session
+        .store_mut()
+        .open_launcher(container.clone(), supports_snapshots);
     let changes = outcome.address.changes;
     session.apply_address_changes(changes, cx);
     dispatch_address_effects(session, outcome.address, cx);
@@ -203,6 +224,9 @@ pub(crate) fn run_open_launcher(session: &mut ShellSession, cx: &mut Context<She
         LauncherAction::NewTab | LauncherAction::OpenAgentChatOrNewTab
     ) {
         let browser = Rc::clone(session.browser());
-        cx.defer(move |cx| browser.new_tab(cx));
+        cx.defer(move |cx| match container {
+            Some(choice) => browser.new_tab_in_container(&choice, cx),
+            None => browser.new_tab(cx),
+        });
     }
 }

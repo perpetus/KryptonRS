@@ -1,10 +1,14 @@
 use std::num::NonZeroU32;
 
 use crate::{
-    core::result::{Error, ErrorCode, Result},
+    core::{
+        geometry::Rect,
+        result::{Error, ErrorCode, Result},
+    },
     model::{
         address::{AddressSelection, address_text_length},
         appearance::{NewTabBehavior, selected_new_tab_behavior},
+        containers::ContainerChoice,
         layout::{TabLayout, ToolbarLayout, browser_layout_of, tab_layout_of},
         suggestions::Suggestion,
         window::{AnchorTarget, WindowFlag},
@@ -14,8 +18,8 @@ use crate::{
         store::{
             Changes, Dirty, Store, change,
             command_bar::{
-                AddressEffects, AddressQuery, AddressSubmitAction, FocusAddressPlan,
-                LauncherAction, LauncherEffect, NativeFocusEffect,
+                AddressEffects, AddressQuery, FocusAddressPlan, LauncherAction, LauncherEffect,
+                NativeFocusEffect,
             },
         },
     },
@@ -131,6 +135,14 @@ impl Store {
         if !select_all && self.defers_address_focus() {
             return FocusAddressPlan::Defer;
         }
+        FocusAddressPlan::Immediate(self.open_focused_address(select_all, supports_snapshots))
+    }
+
+    fn open_focused_address(
+        &mut self,
+        select_all: bool,
+        supports_snapshots: bool,
+    ) -> AddressEffects {
         let changes = self.dismiss_switcher()
             | self.dismiss_preview()
             | self
@@ -139,7 +151,25 @@ impl Store {
         let text = self.navigation.nav().full_url.clone();
         let mut effects = self.open_command_bar_with_query(text, select_all, supports_snapshots);
         effects.changes |= changes;
-        FocusAddressPlan::Immediate(effects)
+        effects
+    }
+
+    /// Opens the address field over the bar of a page in a split. The browser
+    /// made that page the active one just before, so nothing closes the field
+    /// again and it can open at once.
+    #[must_use]
+    pub fn focus_address_at(
+        &mut self,
+        select_all: bool,
+        supports_snapshots: bool,
+        anchor: Rect,
+    ) -> AddressEffects {
+        if !self.can_focus_address() {
+            return AddressEffects::default();
+        }
+        let effects = self.open_focused_address(select_all, supports_snapshots);
+        self.command_bar.anchor = Some(anchor).filter(|anchor| !anchor.is_empty());
+        effects
     }
 
     /// Replaces the command-bar text and starts a host suggestion query
@@ -156,9 +186,14 @@ impl Store {
     }
 
     /// Opens the launcher search bar or falls back to a host new-tab action
-    /// (`shell.cpp:522-546`).
+    /// (`shell.cpp:522-546`). The tab opens in `container` if the user picked
+    /// one, and in the Space's default otherwise.
     #[must_use]
-    pub fn open_launcher(&mut self, supports_snapshots: bool) -> LauncherEffect {
+    pub fn open_launcher(
+        &mut self,
+        container: Option<ContainerChoice>,
+        supports_snapshots: bool,
+    ) -> LauncherEffect {
         if self.workspace_editor.sidebar_creation.is_some() {
             return LauncherEffect::default();
         }
@@ -173,6 +208,7 @@ impl Store {
             };
         }
         self.command_bar.set_launcher(true);
+        self.command_bar.container = container;
         let mut address =
             self.open_command_bar_with_query(String::new(), false, supports_snapshots);
         address.changes |= editor_changes;
@@ -217,7 +253,7 @@ impl Store {
         {
             return Ok(Changes::EMPTY);
         }
-        bar.set_edit(text, selection, false);
+        bar.show_browser_edit(text, selection);
         Ok(Dirty::CommandBar.into())
     }
 
@@ -334,10 +370,8 @@ impl Store {
             changes: Dirty::CommandBar.into(),
             cancel_suggestions,
             query_suggestions,
-            submit: AddressSubmitAction::None,
             notify_address_state: true,
-            stop_dictation: false,
-            focus_page: false,
+            ..AddressEffects::default()
         }
     }
 }

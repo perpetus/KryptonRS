@@ -126,6 +126,8 @@ fn has_modal(store: &Store) -> bool {
 #[derive(Default)]
 pub(super) struct ShellSnapshot {
     pub(super) layout: ShellLayout,
+    /// The window with the sidebar that is sliding out.
+    pub(super) sidebar_leaving: Option<ChromeSurface>,
     pub(super) window: WindowState,
     pub(super) presented: bool,
     pub(super) command_bar_open: bool,
@@ -143,6 +145,8 @@ pub(super) struct ShellSnapshot {
     pub(super) menu_id: Option<NonZeroU32>,
     pub(super) folder_menu_serial: Option<u32>,
     pub(super) menu_kind: Option<MenuKind>,
+    /// The extension whose popup is open.
+    pub(super) extension_popup: Option<ActionId>,
     pub(super) theme_dark: bool,
     pub(super) theme_high_contrast: bool,
     pub(super) switcher_open: bool,
@@ -225,6 +229,7 @@ impl ShellSnapshot {
         self.menu_kind = store.menu().map(|open| open.request.kind);
         if changes.has(Dirty::Actions) {
             self.record_actions(store.actions());
+            self.extension_popup = store.extension_popup();
         }
         if changes.has(Dirty::Spaces) {
             self.record_spaces(store.workspaces().spaces(), store.workspaces().active());
@@ -238,6 +243,7 @@ impl ShellSnapshot {
         let store = session.store();
         let window_chrome = store.window();
         self.layout = session.layout();
+        self.sidebar_leaving = session.sidebar_leaving();
         self.window = session.window_state();
         self.prefs = *window_chrome.prefs();
         self.native_titlebar = window_chrome.native_titlebar;
@@ -271,6 +277,7 @@ impl ShellSnapshot {
         self.menu_id = session.menu().map(|open| open.request.id);
         self.folder_menu_serial = session.folder_menu_serial();
         self.menu_kind = session.menu().map(|open| open.request.kind);
+        self.extension_popup = store.extension_popup();
         self.refresh_drag_regions();
     }
 

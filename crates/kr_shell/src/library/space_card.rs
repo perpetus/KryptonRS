@@ -4,8 +4,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, FontWeight, ImageSource, MouseButton, ObjectFit, Pixels,
-    Role, SharedString, Window, canvas, div, img, px, uniform_list,
+    AnyElement, App, Bounds, Context, Font, FontWeight, ImageSource, MouseButton, ObjectFit,
+    Pixels, Role, ShapedLine, SharedString, Window, canvas, div, img, px, uniform_list,
 };
 use kr_core::{
     core::ids::{SpaceId, TabId},
@@ -17,7 +17,7 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, ChromeInk, FolderIcon, Icon, IconButton, IconRole,
+    ActiveTheme as _, ChromeInk, FolderIcon, HoverFill, Icon, IconButton, IconRole,
     color::with_opacity,
     tokens::{library::LIBRARY_SPACES, library_panel::LIBRARY_LIST},
 };
@@ -175,6 +175,7 @@ impl SpacesSection {
         let measured = Rc::clone(&icon_bounds);
         let picked = glyph.clone();
         let hover = with_opacity(ink.text, HEADER_ICON_HOVER);
+        let radius = theme.corner(|corners| corners.small, HEADER_ICON_RADIUS);
         let icon = div()
             .id(("library-space-icon", id.get()))
             .role(Role::Button)
@@ -185,7 +186,7 @@ impl SpacesSection {
             .items_center()
             .justify_center()
             .size(LIBRARY_SPACES.header_icon_size)
-            .rounded(theme.corner(|corners| corners.small, HEADER_ICON_RADIUS))
+            .rounded(radius)
             .text_size(theme.scale_font(LIBRARY_SPACES.header_glyph_size))
             .when(!has_icon, |el| {
                 el.border_1()
@@ -193,11 +194,10 @@ impl SpacesSection {
                     .border_color(with_opacity(ink.text, EMPTY_ICON_ALPHA))
             })
             .when(editable, |el| {
-                el.hover(move |style| style.bg(hover)).on_click(cx.listener(
-                    move |this, _, window, cx| {
+                el.child(HoverFill::button(hover, radius))
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_icon_picker(id, &picked, icon_bounds.get(), window, cx);
-                    },
-                ))
+                    }))
             })
             .child(
                 canvas(
@@ -329,8 +329,8 @@ impl SpacesSection {
                 uniform_list(
                     ("library-space-rows", id.get()),
                     count,
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                        this.render_range(id, range, slot, ink, cx)
+                    cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                        this.render_range(id, range, slot, ink, window, cx)
                     }),
                 )
                 .track_scroll(&view.scroll)
@@ -375,6 +375,7 @@ impl SpacesSection {
         range: std::ops::Range<usize>,
         slot: Pixels,
         ink: ChromeInk,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let (Some(session), Some(view)) = (self.session.upgrade(), self.cards.get(&id)) else {
@@ -392,7 +393,7 @@ impl SpacesSection {
                     store.tabs(),
                     store.multi_page(),
                 )?;
-                Some(self.render_row(id, row, place, count, slot, ink, session, cx))
+                Some(self.render_row(id, row, place, count, slot, ink, session, window, cx))
             })
             .collect()
     }
@@ -407,6 +408,7 @@ impl SpacesSection {
         slot: Pixels,
         ink: ChromeInk,
         session: &ShellSession,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -423,19 +425,21 @@ impl SpacesSection {
                         .is_some_and(|folder| folder.collapsed)
                 });
                 let hover = theme.palette.tab_hover;
+                let radius = theme.resolve_radius(theme.radii.tab);
                 div()
                     .id(("library-space-folder", id.get()))
                     .role(Role::Button)
                     .aria_label(title.clone())
                     .aria_expanded(!collapsed)
+                    .relative()
                     .flex()
                     .size_full()
                     .items_center()
                     .gap(theme.spacing.tab_icon_gap)
                     .pl(px(folder_row_inset(row.depth)))
                     .pr(theme.spacing.tab_padding)
-                    .rounded(theme.resolve_radius(theme.radii.tab))
-                    .hover(move |style| style.bg(hover))
+                    .rounded(radius)
+                    .child(HoverFill::new(hover, radius))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(id, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -477,12 +481,17 @@ impl SpacesSection {
             } => self.render_tab(
                 space,
                 id,
-                TabRow::new(id, place, title, None)
-                    .chrome_ink(ink)
-                    .favicon(image.and_then(|image| session.resolve_image(image)))
-                    .active(active)
-                    .depth_inset(folder_row_inset(row.depth))
-                    .position(place + 1, count),
+                TabRow::new(
+                    id,
+                    place,
+                    title.clone(),
+                    self.title_line(&title, window, cx),
+                )
+                .chrome_ink(ink)
+                .favicon(image.and_then(|image| session.resolve_image(image)))
+                .active(active)
+                .depth_inset(folder_row_inset(row.depth))
+                .position(place + 1, count),
                 movable,
                 bounds,
                 cx,
@@ -504,6 +513,22 @@ impl SpacesSection {
             )
             .child(content)
             .into_any_element()
+    }
+
+    /// A tab's title as the row draws it, fading out where it ends.
+    fn title_line(
+        &self,
+        title: &SharedString,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(ShapedLine, f32, f32)> {
+        let typography = &cx.theme().typography;
+        let font = Font {
+            family: typography.family.clone(),
+            ..Font::default()
+        };
+        let size = cx.theme().scale_font(typography.size);
+        (!title.is_empty()).then(|| self.titles.borrow_mut().shape(title, size, &font, window))
     }
 
     fn render_tab(

@@ -155,6 +155,9 @@ impl RevealController {
             guard.library_shown(),
             store.inbox().open().is_some(),
             input.keyboard_holds_chrome(),
+            // Its popup hangs from a control in the chrome. The browser clears
+            // the action's flag once the popup closes.
+            snap.extension_popup.is_some(),
         ]
         .into_iter()
         .enumerate()
@@ -380,7 +383,8 @@ impl RevealController {
     /// With `KR_UI_LOG=debug`, records what holds the toolbar reveal whenever
     /// the keep-open terms or the toolbar target change, never per move.
     /// Bits: size/move, SDK move, menu loop, menu, command bar, tab switcher,
-    /// permission prompt, popup, chrome press, IME, capture, download drag.
+    /// permission prompt, popup, chrome press, IME, capture, download drag,
+    /// Library, inbox, keyboard in the chrome, extension popup.
     fn trace(&self, input: &RevealHoverInput, keep_open: u16, current: bool, next: bool) {
         if !log::log_enabled!(log::Level::Debug) {
             return;

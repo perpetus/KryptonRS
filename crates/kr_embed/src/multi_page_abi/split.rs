@@ -22,7 +22,7 @@ use kr_core::{
         glance::pane_header_bounds,
         split::{
             MAX_SPLIT_DIVIDERS, MAX_SPLIT_MEMBERS, SplitCopyTab, SplitEdit, SplitGroup,
-            SplitLayout, SplitSource, make_split, plan_split_copies, reduce_split,
+            SplitLayout, SplitSide, SplitSource, make_split, plan_split_copies, reduce_split,
         },
         split_layout::{DividerAxis, layout_split},
     },
@@ -57,6 +57,7 @@ pub(super) fn read_layout(raw: KrSplitLayout) -> Option<SplitLayout> {
             SplitLayout::MainRight,
             SplitLayout::MainTop,
             SplitLayout::MainBottom,
+            SplitLayout::Custom,
         ],
     )
 }
@@ -104,6 +105,7 @@ unsafe fn read_group(input: *const KrSplitGroup) -> Option<SplitGroup> {
         SpaceId::from_raw(field!(input, KrSplitGroup, space)?),
         field!(input, KrSplitGroup, revision)?,
         read_layout(field!(input, KrSplitGroup, layout)?)?,
+        field!(input, KrSplitGroup, topology).unwrap_or_default(),
         members.split_at(count).0,
         active,
         weights,
@@ -159,6 +161,8 @@ unsafe fn write_group(output: *mut KrSplitGroup, result: Option<&SplitGroup>) ->
         weights,
         weight_count: MAX_SPLIT_DIVIDERS,
         weight_size: weight_stride,
+        topology: result.map_or(0, |group| group.topology),
+        reserved: 0,
     });
     Some(())
 }
@@ -274,6 +278,7 @@ fn read_edit(edit: &Record<'_, KrSplitEdit>) -> Option<SplitEdit> {
         KrSplitEditKind_KR_SPLIT_DETACH as KR_SPLIT_DETACH,
         KrSplitEditKind_KR_SPLIT_INSERT as KR_SPLIT_INSERT,
         KrSplitEditKind_KR_SPLIT_MOVE as KR_SPLIT_MOVE,
+        KrSplitEditKind_KR_SPLIT_PLACE as KR_SPLIT_PLACE,
         KrSplitEditKind_KR_SPLIT_RESIZE as KR_SPLIT_RESIZE,
         KrSplitEditKind_KR_SPLIT_SET_LAYOUT as KR_SPLIT_SET_LAYOUT,
         KrSplitEditKind_KR_SPLIT_SET_WORKSPACE as KR_SPLIT_SET_WORKSPACE,
@@ -295,6 +300,21 @@ fn read_edit(edit: &Record<'_, KrSplitEdit>) -> Option<SplitEdit> {
         KR_SPLIT_MOVE => SplitEdit::Move {
             tab: tab()?,
             index: index()?,
+        },
+        KR_SPLIT_PLACE => SplitEdit::Place {
+            tab: tab()?,
+            space,
+            target: TabId::from_raw(field!(edit, KrSplitEdit, target)?),
+            side: variant(
+                field!(edit, KrSplitEdit, side)?,
+                &[
+                    SplitSide::Start,
+                    SplitSide::End,
+                    SplitSide::Top,
+                    SplitSide::Bottom,
+                    SplitSide::Center,
+                ],
+            )?,
         },
         KR_SPLIT_RESIZE => SplitEdit::Resize {
             divider: index()?,

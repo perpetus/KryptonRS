@@ -13,8 +13,7 @@ containers-container-icon = Icon
 containers-container-move-up = Move up
 containers-container-move-down = Move down
 containers-container-default-markers = Show container color on tabs in their space's default container
-# The name is the user-supplied container name.
-containers-container-new-tab-in = New tab in { $name }
+containers-container-manage = Manage containers
 containers-container-error = The container could not be saved. Check its name and try again.
 containers-container-blue = Blue
 containers-container-turquoise = Turquoise
@@ -35,3 +34,4 @@ containers-container-travel = Travel
 containers-container-school = School
 containers-container-private = Private
 containers-container-messaging = Messaging
+containers-container-new-tab = Search or open a site in { $container }

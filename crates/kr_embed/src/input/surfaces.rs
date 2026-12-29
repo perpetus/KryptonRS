@@ -19,6 +19,10 @@ pub(crate) struct Surface {
     pub(crate) owner: Weak<InputState>,
     pub(crate) kind: SurfaceKind,
     pub(crate) visible: bool,
+    /// A popup that stays open while the user works elsewhere. It counts as
+    /// visible only while it has the keyboard, so that it doesn't hold back
+    /// reveals, previews or typing in the page.
+    pub(crate) rests: bool,
     pub(crate) boost_serial: Option<u32>,
     pub(crate) flyout: Option<FlyoutTarget>,
     pub(crate) identity: Rc<()>,
@@ -60,6 +64,7 @@ impl SurfaceRegistry {
                 owner: Rc::downgrade(owner),
                 kind,
                 visible,
+                rests: false,
                 boost_serial: None,
                 flyout: None,
                 identity: Rc::clone(identity),
@@ -77,6 +82,16 @@ impl SurfaceRegistry {
             return None;
         }
         self.entries.remove(&key)
+    }
+
+    pub(crate) fn rests(&self, key: WindowKey) -> bool {
+        self.get(key).is_some_and(|surface| surface.rests)
+    }
+
+    pub(crate) fn set_rests(&mut self, key: WindowKey, rests: bool) {
+        if let Some(surface) = self.get_mut(key) {
+            surface.rests = rests;
+        }
     }
 
     /// Reports only open/close transitions on retained grabbing popups.

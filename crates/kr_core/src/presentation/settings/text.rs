@@ -8,7 +8,7 @@ use crate::model::ui_text::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsLabel {
     Settings(SettingsText),
-    Containers(ContainersText<'static>),
+    Containers(ContainersText),
     Layout(LayoutText),
     Tabs(TabsText),
 }

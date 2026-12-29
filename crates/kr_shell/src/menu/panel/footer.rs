@@ -21,7 +21,8 @@ pub(super) fn render_footer(
 
     if ctx.flags.translation {
         // Outlined, right-aligned group without divider; last action is SemiBold
-        // (`app_menu.cpp:952-975`).
+        // (`app_menu.cpp:952-975`). The buttons are plain labels: with icons,
+        // three of them are wider than the panel.
         let mut group = div()
             .w_full()
             .px(theme.sizes.app_menu.row_margin_inline)
@@ -32,8 +33,14 @@ pub(super) fn render_footer(
             .justify_end()
             .gap(SITE_DATA_MENU.gap);
 
-        let last_idx = children.len().saturating_sub(1);
+        let last_idx = children
+            .iter()
+            .rposition(MenuItem::is_visible)
+            .unwrap_or_default();
         for (c_idx, child) in children.iter().enumerate() {
+            if !child.is_visible() {
+                continue;
+            }
             let opts = CommandOptions {
                 compact: true,
                 height_override: Some(SITE_DATA_MENU.tile_height),
@@ -42,6 +49,7 @@ pub(super) fn render_footer(
                 margin_override: Some((px(0.0), px(0.0))),
                 radius_override: Some(SITE_DATA_MENU.radius),
                 outlined: true,
+                label_only: true,
                 semibold_label: c_idx == last_idx,
                 ..CommandOptions::default()
             };

@@ -7,15 +7,17 @@ use std::{
 };
 
 use gpui::prelude::*;
-use gpui::{App, FocusHandle, FontWeight, MouseButton, Role, WeakEntity, Window, div};
+use gpui::{App, FocusHandle, MouseButton, Role, WeakEntity, Window, div};
 use kr_core::presentation::clear_tabs::unpinned_tabs_idle;
 use kr_i18n::t;
-use kr_ui::{ActiveTheme as _, IconRole, IconSurface, IconView, tokens::chrome::CLEAR_TABS};
+use kr_ui::{ActiveTheme as _, tokens::chrome::CLEAR_TABS};
 
 use crate::{
     ShellSession,
     chrome::tooltip::{tooltip_hover, tooltip_leave},
 };
+
+use super::row_faces::{StillDivider, clear_label, line};
 
 struct Interaction {
     focus: FocusHandle,
@@ -49,19 +51,20 @@ pub(super) struct Divider {
     pub(super) sidebar_hovered: bool,
     pub(super) icon_only: bool,
     pub(super) session: WeakEntity<ShellSession>,
+    /// Notes the button as it is drawn, for a copy of the row.
+    pub(super) shown: Rc<Cell<StillDivider>>,
 }
 
 impl RenderOnce for Divider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
         let row = div().relative().flex().items_center().size_full();
-        let line = || {
-            div()
-                .h(theme.spacing.separator_thickness)
-                .bg(theme.palette.separator)
-        };
         if self.icon_only {
-            return row.child(line().w_full().mx(theme.spacing.tab_padding));
+            self.shown.set(StillDivider {
+                clear: None,
+                icon_only: true,
+            });
+            return row.child(line(&theme).w_full().mx(theme.spacing.tab_padding));
         }
         let interaction = window.use_keyed_state("clear-today-tabs", cx, |_, cx| {
             Rc::new(Interaction {
@@ -109,6 +112,10 @@ impl RenderOnce for Divider {
                     store.workspaces().active(),
                 )
             });
+        self.shown.set(StillDivider {
+            clear: revealed.then_some(idle),
+            icon_only: false,
+        });
         let click_session = self.session.clone();
         let hover_session = self.session.clone();
         let key_session = self.session;
@@ -118,12 +125,6 @@ impl RenderOnce for Divider {
             .aria_label(t!("tabs-clear-tabs"))
             .track_focus(&focus)
             .tab_stop(true)
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(CLEAR_TABS.gap)
-            .pl(CLEAR_TABS.padding_start)
-            .pr(CLEAR_TABS.padding_end)
             .opacity(opacity)
             .on_key_down(move |event, _, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -148,22 +149,9 @@ impl RenderOnce for Divider {
                         }
                     })
                     .on_click(move |_, _, cx| clear_tabs(&click_session, cx))
-            })
-            .font_family(theme.typography.family.clone())
-            .font_weight(FontWeight::MEDIUM)
-            .text_size(theme.scale_font(CLEAR_TABS.font_size))
-            .text_color(theme.palette.text)
-            .child(t!("tabs-clear-tabs"))
-            .when(idle, |el| {
-                el.child(
-                    IconView::new(IconRole::ArrowDown)
-                        .size(CLEAR_TABS.icon_size)
-                        .surface(IconSurface::Chrome)
-                        .color(theme.palette.text),
-                )
             });
         row.child(
-            line()
+            line(&theme)
                 .flex_1()
                 .ml(theme.spacing.tab_padding)
                 .mr(CLEAR_TABS.padding_end),
@@ -171,7 +159,7 @@ impl RenderOnce for Divider {
         .child(
             div()
                 .when(!revealed, |el| el.absolute().right_0())
-                .child(button),
+                .child(clear_label(button, idle, &theme)),
         )
     }
 }

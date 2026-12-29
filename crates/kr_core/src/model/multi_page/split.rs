@@ -1,13 +1,17 @@
 use crate::core::ids::{SpaceId, SplitGroupId, TabId};
 use crate::model::tabs::{Tab, TabFlag};
 
-use super::{MultiPageError, split_layout::reset_weights};
+use super::{
+    MultiPageError,
+    split_layout::{decode, reset_weights},
+    split_tree,
+};
 
 /// Maximum number of visible pages per split.
 pub const MAX_SPLIT_MEMBERS: usize = 4;
 /// A split needs one fewer divider than members.
 pub const MAX_SPLIT_DIVIDERS: usize = MAX_SPLIT_MEMBERS - 1;
-const MINIMUM_WEIGHT: f32 = 0.07;
+pub(super) const MINIMUM_WEIGHT: f32 = 0.07;
 
 /// The browser's split arrangement.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,13 +28,16 @@ pub enum SplitLayout {
     MainRight,
     MainTop,
     MainBottom,
+    /// Placing a page made it, and no other layout describes it. The group's
+    /// topology does.
+    Custom,
 }
 
 impl SplitLayout {
     /// Whether this arrangement is available as a snap layout.
     #[must_use]
     pub const fn is_snap(self) -> bool {
-        !matches!(self, Self::Columns | Self::Rows | Self::Grid)
+        !matches!(self, Self::Columns | Self::Rows | Self::Grid | Self::Custom)
     }
 }
 
@@ -41,8 +48,10 @@ pub struct SplitGroup {
     pub space: Option<SpaceId>,
     pub revision: u64,
     pub layout: SplitLayout,
-    count: usize,
-    members: [TabId; MAX_SPLIT_MEMBERS],
+    /// How a custom layout divides the page area, and 0 for the others.
+    pub topology: u32,
+    pub(super) count: usize,
+    pub(super) members: [TabId; MAX_SPLIT_MEMBERS],
     pub active: TabId,
     pub weights: [f32; MAX_SPLIT_DIVIDERS],
 }
@@ -53,6 +62,7 @@ impl PartialEq for SplitGroup {
             && self.space == other.space
             && self.revision == other.revision
             && self.layout == other.layout
+            && self.topology == other.topology
             && self.tabs() == other.tabs()
             && self.active == other.active
             && self.weights == other.weights
@@ -60,12 +70,18 @@ impl PartialEq for SplitGroup {
 }
 
 impl SplitGroup {
-    /// Validates a published revision and preserves its pane weights.
+    /// Validates a published revision and preserves its pane weights. Only a
+    /// custom layout has a topology.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "These are the fields of the published record"
+    )]
     pub fn from_publication(
         id: SplitGroupId,
         space: Option<SpaceId>,
         revision: u64,
         layout: SplitLayout,
+        topology: u32,
         tabs: &[TabId],
         active: TabId,
         weights: [f32; MAX_SPLIT_DIVIDERS],
@@ -80,6 +96,11 @@ impl SplitGroup {
             space,
             revision,
             layout,
+            topology: if layout == SplitLayout::Custom {
+                topology
+            } else {
+                0
+            },
             count: tabs.len(),
             members,
             active,
@@ -112,7 +133,21 @@ impl SplitGroup {
                 .weights
                 .iter()
                 .all(|w| (MINIMUM_WEIGHT..=1.0 - MINIMUM_WEIGHT).contains(w))
+            && (self.layout != SplitLayout::Custom || decode(self.topology, self.count).is_some())
     }
+}
+
+/// Where a tab goes, seen from the page it is placed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum SplitSide {
+    /// Before it in reading order.
+    Start,
+    End,
+    Top,
+    Bottom,
+    /// The place of that page.
+    Center,
 }
 
 /// The mutation submitted by a split control.
@@ -130,6 +165,15 @@ pub enum SplitEdit {
         tab: TabId,
         index: usize,
     },
+    /// Puts a tab on a side of a page, or of the whole split without a target.
+    /// A tab from outside joins the split.
+    Place {
+        tab: TabId,
+        space: Option<SpaceId>,
+        target: Option<TabId>,
+        side: SplitSide,
+    },
+    /// The divider's distance from the start of its row, as a share of the row.
     Resize {
         divider: usize,
         weight: f32,
@@ -151,6 +195,7 @@ pub fn make_split(
         space,
         1,
         layout,
+        0,
         tabs,
         active,
         [0.5; MAX_SPLIT_DIVIDERS],
@@ -189,7 +234,11 @@ pub fn reduce_split(
             next.active = tab;
         }
         SplitEdit::Layout(layout) => {
+            if layout == SplitLayout::Custom {
+                return Err(InvalidGroup);
+            }
             next.layout = layout;
+            next.topology = 0;
             reset_weights(&mut next);
         }
         SplitEdit::Insert { tab, space, index } => {
@@ -208,6 +257,10 @@ pub fn reduce_split(
             next.members.copy_within(index..next.count, index + 1);
             next.members[index] = tab;
             next.count += 1;
+            if next.layout == SplitLayout::Custom {
+                next.layout = SplitLayout::Grid;
+                next.topology = 0;
+            }
             reset_weights(&mut next);
         }
         SplitEdit::Detach(tab) => {
@@ -215,12 +268,13 @@ pub fn reduce_split(
             if next.count == 2 {
                 return Ok(None);
             }
-            next.members.copy_within(index + 1..next.count, index);
-            next.count -= 1;
+            // The other pages stay where they are, and its neighbours share its
+            // place.
+            next = split_tree::remove(group, tab).ok_or(InvalidTab)?;
             if next.active == tab {
-                next.active = next.members[index.min(next.count - 1)];
+                let last = index + 1 == group.count;
+                next.active = group.members[if last { index - 1 } else { index + 1 }];
             }
-            reset_weights(&mut next);
         }
         SplitEdit::Move { tab, index } => {
             let from = position(tab).ok_or(InvalidTab)?;
@@ -237,7 +291,23 @@ pub fn reduce_split(
             if divider >= next.count - 1 || !weight.is_finite() {
                 return Err(InvalidGeometry);
             }
-            next.weights[divider] = weight.clamp(MINIMUM_WEIGHT, 1.0 - MINIMUM_WEIGHT);
+            next = split_tree::resize(group, divider, weight);
+        }
+        SplitEdit::Place {
+            tab,
+            space,
+            target,
+            side,
+        } => {
+            if position(tab).is_none() {
+                if next.count == MAX_SPLIT_MEMBERS {
+                    return Err(Full);
+                }
+                if space != next.space {
+                    return Err(WrongWorkspace);
+                }
+            }
+            next = split_tree::place(group, tab, target, side)?;
         }
         SplitEdit::Unsplit => return Ok(None),
         SplitEdit::Workspace(space) => next.space = Some(space),

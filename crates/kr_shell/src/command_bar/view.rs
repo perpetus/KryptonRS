@@ -27,7 +27,7 @@ use kr_ui::{
     ActiveTheme as _, Icon, IconRole, IconSurface, IconView, TextInput, TextInputPolicy,
     TextInputVariant,
     popup_shadow::{PopupShadowCache, PopupShadowDepth, PopupShadowSpec},
-    tokens::{motion::suggestion_replace as motion_tokens, search::OVERLAY},
+    tokens::search::OVERLAY,
     voice_glow::VoiceGlowPlacement,
 };
 
@@ -47,9 +47,11 @@ use super::{
     launcher_motion::{self, LauncherMotion},
     microphone::Microphone,
     suggestion_list::{
-        SuggestionListState, SuggestionRowSnapshot, render_placeholder_row, render_suggestion_row,
-        render_suggestion_viewport,
+        SuggestionListState, SuggestionRowSnapshot, placeholder_content, pulse, render_leaving_row,
+        render_placeholder_row, render_suggestion_row, render_suggestion_viewport,
+        suggestion_content,
     },
+    suggestion_motion::Before,
     voice_glow::{VoiceGlow, VoiceGlowRequest},
 };
 
@@ -73,6 +75,9 @@ pub(crate) struct CommandBarView {
     edge_shimmer: EdgeShimmer,
     voice_glow: VoiceGlow,
     synced_edit_revision: u64,
+    /// The browser's text likewise syncs on its own, and gives way to an empty
+    /// field while the copied link is highlighted.
+    synced_browser_edit: (u64, bool),
     /// Dictated text leaves the edit revision alone, so it syncs on its own.
     synced_voice_serial: u32,
     synced_open_serial: u32,
@@ -149,7 +154,7 @@ impl CommandBarView {
             }),
         );
         subscriptions.push(cx.observe(&input, |this, _, cx| {
-            this.report_caret_while_dictating(cx);
+            this.report_moved_caret(cx);
         }));
         subscriptions.push(
             cx.observe_global_in::<kr_ui::Theme>(window, |this, window, cx| {
@@ -214,6 +219,7 @@ impl CommandBarView {
             edge_shimmer: EdgeShimmer::default(),
             voice_glow: VoiceGlow::default(),
             synced_edit_revision: 0,
+            synced_browser_edit: (0, false),
             synced_voice_serial: 0,
             synced_open_serial: 0,
             syncing_editor: false,
@@ -419,19 +425,14 @@ impl CommandBarView {
             let bar = guard.store().command_bar();
             let count = bar.suggestions().len();
             let selected = bar.selected();
-            let clipboard = self.clipboard_link.is_some() && bar.text.is_empty();
+            let clipboard = self.clipboard_link.is_some() && bar.nothing_typed();
             let theme = cx.theme();
             let animate = theme.animations_enabled(cx) && !self.geometry.address_only;
             let now = Instant::now();
             self.suggestions.sync_rows(bar, clipboard);
-            self.suggestions.motion.update_rows(
-                bar.suggestion_batch(),
-                clipboard,
-                bar.display_suggestions(),
-                now,
-                theme,
-                animate,
-            );
+            self.suggestions
+                .motion
+                .update_rows(bar, clipboard, now, theme, animate);
             let baseline = self.geometry.input_height_dip + 2.0 * f32::from(OVERLAY.border_width);
             self.suggestions.motion.set_height(
                 (self.geometry.card_bounds.height - baseline).max(0.0),
@@ -532,13 +533,8 @@ impl CommandBarView {
     }
 
     fn queue_suggestion_frame(&mut self, window: &Window, cx: &Context<Self>) {
-        let theme = cx.theme();
-        let duration = theme.duration(motion_tokens::ENTER.as_secs_f32() * 1000.0);
         let running = self.suggestions.motion.height_running()
-            || self
-                .suggestions
-                .motion
-                .rows_running(Instant::now(), duration);
+            || self.suggestions.motion.rows_running(Instant::now());
         if self.hidden || !running || self.suggestion_tick {
             return;
         }
@@ -686,9 +682,11 @@ impl CommandBarView {
         let Some(session_entity) = self.session.upgrade() else {
             return;
         };
+        let clipboard_selected = self.clipboard_link.is_some() && self.clipboard_selected;
         let (
             open_serial,
             edit_revision,
+            browser_edits,
             voice_serial,
             text,
             selection,
@@ -707,26 +705,44 @@ impl CommandBarView {
             );
             let floating_placeholder =
                 !bar.address_only && bar.placement == CommandBarPlacement::Floating;
+            let container = store.command_bar().container.as_ref().and_then(|choice| {
+                let key = &choice.container;
+                store.containers().find(key.profile, &key.id)
+            });
             let placeholder = if bar.tab_search {
                 kr_i18n::t!("tabs-search-placeholder")
+            } else if let Some(container) = container {
+                kr_i18n::t!(
+                    "containers-container-new-tab",
+                    container = container.name.as_str()
+                )
             } else if floating_placeholder {
                 kr_i18n::t!("navigation-command-launcher")
             } else {
                 kr_i18n::t!("address-address")
             };
+            // The copied link's row stands for the empty field it belongs to.
+            let (text, selection) = if clipboard_selected && bar.nothing_typed {
+                (String::new(), AddressSelection::default())
+            } else {
+                (bar.text.to_owned(), bar.selection)
+            };
             (
                 bar.open_serial,
                 bar.edit_revision,
+                bar.browser_edits,
                 bar.voice_serial,
-                bar.text.to_owned(),
-                bar.selection,
+                text,
+                selection,
                 bar.select_all,
                 self.geometry.attached,
                 placeholder,
             )
         };
 
+        let browser_edit = (browser_edits, clipboard_selected);
         let needs_text_sync = self.synced_open_serial != open_serial
+            || self.synced_browser_edit != browser_edit
             || self.synced_edit_revision != edit_revision
             || self.synced_voice_serial != voice_serial;
         let composing = self.input.update(cx, |field, cx| {
@@ -738,15 +754,19 @@ impl CommandBarView {
             field.set_variant(TextInputVariant::CommandBar { attached }, cx);
             field.set_placeholder(placeholder, cx);
             if needs_text_sync && !composing {
-                if field.value() != text {
-                    field.set_value_notifying(text, window, cx);
-                }
-                if select_all {
-                    field.select_all(Some(window), cx);
+                let start = selection.start as usize;
+                let end = (selection.end as usize).max(start);
+                if self.synced_open_serial == open_serial && !select_all {
+                    field.replace_shown(text, start..end, window, cx);
                 } else {
-                    let start = selection.start as usize;
-                    let end = (selection.end as usize).max(start);
-                    field.set_selected_text_range(start..end, window, cx);
+                    if field.value() != text {
+                        field.set_value_notifying(text, window, cx);
+                    }
+                    if select_all {
+                        field.select_all(Some(window), cx);
+                    } else {
+                        field.set_selected_text_range(start..end, window, cx);
+                    }
                 }
             }
         });
@@ -755,6 +775,7 @@ impl CommandBarView {
         if needs_text_sync && !composing {
             self.synced_open_serial = open_serial;
             self.synced_edit_revision = edit_revision;
+            self.synced_browser_edit = browser_edit;
             self.synced_voice_serial = voice_serial;
         }
     }
@@ -786,7 +807,9 @@ impl CommandBarView {
             let effects = session
                 .store_mut()
                 .edit_address(owned, selection, supports_snapshots);
-            self.synced_edit_revision = session.store().command_bar().edit_revision;
+            let bar = session.store().command_bar();
+            self.synced_edit_revision = bar.edit_revision;
+            self.synced_browser_edit = (bar.browser_edits, false);
             session.apply_address_changes(effects.changes, cx);
             dispatch_address_effects(session, effects, cx);
         });
@@ -864,7 +887,7 @@ impl CommandBarView {
         let Some(link) = self
             .clipboard_link
             .take()
-            .filter(|_| self.input.read(cx).value().is_empty())
+            .filter(|_| self.nothing_typed(cx))
         else {
             return false;
         };
@@ -880,7 +903,7 @@ impl CommandBarView {
     }
 
     fn move_clipboard_selection(&mut self, key: AddressKey, cx: &mut Context<Self>) -> bool {
-        if self.clipboard_link.is_none() || !self.input.read(cx).value().is_empty() {
+        if self.clipboard_link.is_none() || !self.nothing_typed(cx) {
             return false;
         }
         let Some(session) = self.session.upgrade() else {
@@ -904,6 +927,13 @@ impl CommandBarView {
             return true;
         }
         false
+    }
+
+    /// Whether the field is empty but for text the browser shows in it.
+    fn nothing_typed(&self, cx: &App) -> bool {
+        self.session
+            .upgrade()
+            .is_some_and(|session| session.read(cx).store().command_bar().nothing_typed())
     }
 
     fn choose_suggestion(&self, index: usize, disposition: Disposition, cx: &mut App) {
@@ -969,13 +999,14 @@ impl CommandBarView {
         session_entity.update(cx, ShellSession::toggle_dictation);
     }
 
-    /// Moving the caret counts as an edit, which ends dictation.
-    fn report_caret_while_dictating(&mut self, cx: &mut Context<Self>) {
-        let dictating = self
-            .session
-            .upgrade()
-            .is_some_and(|session| session.read(cx).dictation_active());
-        if dictating && !self.syncing_editor {
+    /// Moving the caret counts as an edit where it changes something: it ends
+    /// dictation, and it keeps the rest of an address the browser filled in.
+    fn report_moved_caret(&mut self, cx: &mut Context<Self>) {
+        let counts = self.session.upgrade().is_some_and(|session| {
+            let session = session.read(cx);
+            session.dictation_active() || session.store().command_bar().completed()
+        });
+        if counts && !self.syncing_editor {
             self.report_edit(cx);
         }
     }
@@ -1102,7 +1133,10 @@ impl CommandBarView {
                 if route_address_key(key, address_mods) != AddressKeyRoute::Address {
                     return;
                 }
+                // The next Escape restores the text again before it closes the bar.
+                self.escaped_at = None;
                 if self.move_clipboard_selection(key, cx) {
+                    self.sync_editor_from_store(window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -1192,7 +1226,7 @@ impl CommandBarView {
         let guard = session_entity.read(cx);
         let store = guard.store();
         let bar = store.command_bar();
-        let clipboard_link = self.clipboard_link.as_ref().filter(|_| bar.text.is_empty());
+        let clipboard_link = self.clipboard_link.as_ref().filter(|_| bar.nothing_typed());
         let prefix = usize::from(clipboard_link.is_some());
         let clipboard = index == 0 && prefix != 0;
         let host_index = index.saturating_sub(prefix);
@@ -1224,21 +1258,41 @@ impl CommandBarView {
             selected: if clipboard {
                 self.clipboard_selected
             } else {
-                !self.clipboard_selected && bar.selected() == Some(host_index)
+                !self.clipboard_selected && bar.display_selected() == Some(host_index)
             },
             hovered: self.suggestions.hovered_row == Some(index),
             request: if clipboard { None } else { bar.request_id() },
             generation: if clipboard { 0 } else { bar.generation },
-            bitmap: row.icon.and_then(|id| guard.resolve_image(id)),
             can_remove: !clipboard && self.browser.supports_suggestion_snapshots(),
             actionable: clipboard || !bar.suggestions().is_empty(),
             tooltip_host: guard.host(),
             clipboard,
         };
         let blur = launcher_motion::blur_enabled(theme.system);
-        let duration = theme.duration(motion_tokens::ENTER.as_secs_f32() * 1000.0);
+        let frame = entry.and_then(|entry| entry.sample(Instant::now()));
+        let bitmap = |row: &Suggestion| row.icon.and_then(|id| guard.resolve_image(id));
+        let content = suggestion_content(row, bitmap(row), snap.selected, clipboard, cx);
+        let content = content.into_any_element();
+        let content = match (entry, frame.filter(|frame| !frame.rises)) {
+            (Some(entry), Some(frame)) => {
+                let old = match entry.before() {
+                    Before::Nothing => None,
+                    Before::Placeholder => Some(placeholder_content(cx).opacity(pulse(0.0))),
+                    Before::Row(old) => Some(suggestion_content(
+                        old,
+                        bitmap(old),
+                        snap.selected,
+                        false,
+                        cx,
+                    )),
+                };
+                frame.replace(old.map(IntoElement::into_any_element), content, blur)
+            }
+            _ => content,
+        };
         let element = render_suggestion_row(
             &snap,
+            content,
             cx,
             |this, idx, is_hovered, cx| {
                 if this.suggestions.set_hovered(idx, is_hovered) {
@@ -1260,11 +1314,38 @@ impl CommandBarView {
                 this.remove_suggestion(req, generation, host_index, cx);
             },
         );
-        if let Some(row) = entry {
-            row.wrap(element, Instant::now(), duration, blur)
-        } else {
-            element
+        match frame.filter(|frame| frame.rises) {
+            Some(frame) => frame.rise(element, blur),
+            None => element,
         }
+    }
+
+    /// Rows of the last batch that the new one has no place for. They fade
+    /// where they were while the card closes over them.
+    fn render_leaving_rows(&self, session: &ShellSession, cx: &App) -> Option<AnyElement> {
+        let leaving = self.suggestions.motion.leaving(Instant::now())?;
+        let theme = cx.theme();
+        let rows = session
+            .store()
+            .command_bar()
+            .replaced_suggestions()
+            .get(leaving.rows.clone())?
+            .iter()
+            .map(|row| {
+                let bitmap = row.icon.and_then(|id| session.resolve_image(id));
+                render_leaving_row(row, bitmap, cx)
+            });
+        let rows = div().w_full().flex().flex_col().children(rows);
+        let blur = launcher_motion::blur_enabled(theme.system);
+        Some(
+            div()
+                .absolute()
+                .top(self.geometry.results_height)
+                .left(OVERLAY.results_padding)
+                .right(OVERLAY.results_padding)
+                .child(leaving.wrap(rows.into_any_element(), blur))
+                .into_any_element(),
+        )
     }
 }
 
@@ -1310,17 +1391,23 @@ impl Render for CommandBarView {
             } else {
                 bar.microphone.as_ref().map(Microphone::new)
             };
-            let count = result_count(&bar, self.clipboard_link.is_some() && bar.text.is_empty());
+            let count = result_count(&bar, self.clipboard_link.is_some() && bar.nothing_typed);
             (bar.menu_backdrop, bar.address_only, count, mic)
         };
 
         let has_results = suggestion_count > 0 && self.geometry.results_height > px(0.0);
         let results_element = if has_results {
-            render_suggestion_viewport(
-                self.geometry.results_height,
-                self.suggestions.scroll.clone(),
-                cx.processor(Self::render_list_row),
-            )
+            div()
+                .relative()
+                .w_full()
+                .flex_shrink_0()
+                .child(render_suggestion_viewport(
+                    self.geometry.results_height,
+                    self.suggestions.scroll.clone(),
+                    cx.processor(Self::render_list_row),
+                ))
+                .children(self.render_leaving_rows(session_entity.read(cx), cx))
+                .into_any_element()
         } else {
             div().into_any_element()
         };

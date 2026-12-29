@@ -53,7 +53,7 @@ pub struct HostLayout {
 
 /// Values from the `splitView` and `glance` design tokens.
 pub const HOST_LAYOUT: HostLayout = HostLayout {
-    divider_width: 4.0,
+    divider_width: 8.0,
     motion_ms: 160,
     outline_width: 2.0,
     glance_icon_size: 18.0,

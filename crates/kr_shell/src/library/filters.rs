@@ -7,6 +7,7 @@ use kr_core::{
         library_history::{DownloadFileGroup, HistorySort, HistorySource, LibraryWhen},
         ui_text::library::LibraryText,
     },
+    presentation::library::media_files::media_folders,
     state::{
         library::LibraryState,
         store::{LibraryFilterChange, history_sort_allowed},
@@ -151,34 +152,22 @@ fn download_groups(library: &LibraryState) -> Vec<FilterGroup> {
 
 /// The folders media came from. One folder needs no filter.
 fn media_groups(library: &LibraryState) -> Vec<FilterGroup> {
-    let mut folders: Vec<(&str, &str)> = Vec::new();
-    for item in library.items(LibrarySection::Media) {
-        if !item.folder_key.is_empty() && !folders.iter().any(|&(key, _)| key == item.folder_key) {
-            folders.push((&item.folder_key, &item.folder_name));
-        }
-    }
+    let folders = media_folders(library);
     if folders.len() < 2 {
         return Vec::new();
     }
     let options = folders
         .into_iter()
-        .map(|(key, name)| {
-            let active = library.media_folder == key;
-            FilterOption {
-                label: SharedString::from(name.to_owned()),
-                change: LibraryFilterChange::MediaFolder(if active {
-                    String::new()
-                } else {
-                    key.to_owned()
-                }),
-                active,
-                enabled: true,
-            }
+        .map(|(key, name)| FilterOption {
+            label: SharedString::from(name.to_owned()),
+            change: LibraryFilterChange::MediaFolder(key.to_owned()),
+            active: library.media_folders.contains(key),
+            enabled: true,
         })
         .collect();
     vec![FilterGroup {
         title: text(LibraryText::LibraryFolder),
-        exclusive: true,
+        exclusive: false,
         options,
     }]
 }

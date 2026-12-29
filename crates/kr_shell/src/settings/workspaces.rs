@@ -34,6 +34,7 @@ use super::{
     space_order::SpaceOrder,
     style::SettingsStyle,
 };
+use crate::workspace::popup::{glyph_font_family, is_icon_glyph};
 
 pub(crate) type SpaceSwitchHandler = Rc<dyn Fn(SpaceId, &mut Window, &mut App)>;
 pub(crate) type WorkspaceOpenEditorHandler = Rc<dyn Fn(Option<Space>, bool, &mut Window, &mut App)>;
@@ -145,11 +146,6 @@ pub(crate) fn render_workspaces(
         .filter_map(|(idx, space)| {
             let space_id = space.id?;
             let active = active_space == Some(space_id);
-            let label = if space.glyph.is_empty() {
-                SharedString::from(space.name.clone())
-            } else {
-                SharedString::from(format!("{}  {}", space.glyph, space.name))
-            };
             let mut controls = div().flex().flex_row().gap(SETTINGS.row_gap);
             if switchable {
                 let on_switch = Rc::clone(&cb.on_switch_space);
@@ -186,7 +182,11 @@ pub(crate) fn render_workspaces(
                     ));
                 }
             }
-            let row = SettingsRow::new(label, style.foreground, style.secondary)
+            let row = SettingsRow::new(space.name.clone(), style.foreground, style.secondary)
+                .glyph(
+                    space.glyph.clone(),
+                    glyph_font_family(&space.glyph, cx.theme()),
+                )
                 .when(active, |r| {
                     r.description(kr_i18n::t!("settings-active-workspace"))
                 })
@@ -372,6 +372,10 @@ pub(crate) fn render_workspace_dialog(
                             .settings_field(&style)
                             .flex()
                             .items_center()
+                            // Only the icon font has the built-in symbols.
+                            .when(is_icon_glyph(cb.glyph_input.read(cx).value()), |field| {
+                                field.font_family(cx.theme().typography.icon_family.clone())
+                            })
                             .child(cb.glyph_input.clone()),
                     ),
             );

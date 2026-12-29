@@ -4,7 +4,6 @@ use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     mem::ManuallyDrop,
-    panic::{AssertUnwindSafe, catch_unwind},
 };
 
 use gpui::{App, ApplicationHandle};
@@ -13,6 +12,7 @@ use log::Level;
 use crate::{
     logging,
     platform::{NativeWindow, input},
+    problems,
     registry::ShellId,
 };
 
@@ -207,9 +207,7 @@ fn drain_pending_in_lease(cx: &mut App) {
 }
 
 fn run_guarded(owner: Option<ShellId>, cx: &mut App, task: impl FnOnce(&mut App)) {
-    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| task(cx))) {
-        // A custom panic payload can itself panic when dropped.
-        let _payload = ManuallyDrop::new(payload);
+    if problems::contain(owner, || task(cx)).is_none() {
         logging::write(
             Level::Error,
             "embed: panic caught inside deferred shell task",

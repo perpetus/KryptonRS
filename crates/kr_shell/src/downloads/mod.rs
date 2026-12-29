@@ -348,7 +348,7 @@ impl DownloadShelf {
         let media_spacer = session
             .media_deck()
             .read(cx)
-            .sidebar_reserved_height(&session.layout());
+            .sidebar_reserved_height(&session.sidebar_layout());
         (t.padding_top + t.entry_height * count + t.entry_gap * (count - 1.0)
             - media_spacer
             - t.mask_overshoot)

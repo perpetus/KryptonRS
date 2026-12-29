@@ -17,6 +17,12 @@ pub mod suggestion_replace {
     pub const RISE: f32 = 12.0;
     /// Initial Gaussian standard deviation in DIPs.
     pub const BLUR: f32 = 10.0;
+    /// One row's change from its old content to its new content.
+    pub const REPLACE: Duration = Duration::from_millis(180);
+    /// Separation between changing rows in reading order.
+    pub const REPLACE_STAGGER: Duration = Duration::from_millis(12);
+    /// Strongest Gaussian standard deviation of a changing row in DIPs.
+    pub const REPLACE_BLUR: f32 = 4.0;
     /// Disable blur below this threshold.
     pub const BLUR_MIN: f32 = 0.05;
     /// Spring rest tolerance in DIPs.
@@ -67,6 +73,8 @@ pub const ANCHORED_POPUP_OFFSET: gpui::Pixels = gpui::px(4.0);
 pub const ARROW_PANEL_EXIT_MS: f32 = 110.0;
 /// Entry duration of a custom-material arrow panel.
 pub const ARROW_PANEL_ENTER_MS: f32 = 140.0;
+/// Entry duration of a list that opens over its field.
+pub const DROPDOWN_ENTER_MS: f32 = 140.0;
 /// Scale of the final arrow-panel frame.
 pub const ARROW_PANEL_EXIT_SCALE: f32 = 0.6;
 /// Physical layout offset of the final frame, before DPI adjustment.
@@ -122,6 +130,14 @@ impl PopupEntranceCurve {
 
 /// Sidebar neighbour transforms during pointer tracking.
 pub const SIDEBAR_DRAG_SHIFT_MS: f32 = 100.0;
+/// A tab's row opening for a dragged tab, and closing again.
+pub const SPLIT_PREVIEW_MS: f32 = 160.0;
+/// A dragged tab changing between its row and its icon.
+pub const TAB_GHOST_ICON_MS: f32 = 260.0;
+pub const TAB_GHOST_ROW_MS: f32 = 120.0;
+/// Scales the two shapes start from.
+pub const TAB_GHOST_ICON_SCALE: f32 = 0.6;
+pub const TAB_GHOST_ROW_SCALE: f32 = 0.96;
 /// Validity window for a host publication that acknowledges a drag.
 pub const SIDEBAR_DROP_PUBLICATION_MS: f32 = 300.0;
 /// Vertical row entrance and unrelated authoritative reorder durations.
@@ -135,6 +151,10 @@ pub const ESSENTIAL_REFLOW_MS: f32 = 300.0;
 pub const SIDEBAR_PIN_MS: f32 = 280.0;
 /// Workspace backdrop blend duration from the reference workspace-switch preference.
 pub const WORKSPACE_BLEND_MS: f32 = 250.0;
+/// How long one mouse wheel notch glides.
+pub const WHEEL_GLIDE_MS: f32 = 120.0;
+/// How long a text field's caret takes to its new place.
+pub const CARET_GLIDE_MS: f32 = 80.0;
 /// Copy acknowledgement artwork fade from the motion specification.
 pub const COPY_FEEDBACK_MS: f32 = 160.0;
 /// Download completion badge handoff from the motion specification.
@@ -353,7 +373,16 @@ pub mod curves {
     /// Essential reflow (`essentialsGrid.reflowEasing`).
     pub const ESSENTIAL_REFLOW: CubicBezier = CubicBezier::new(0.0, 0.0, 0.58, 1.0);
     pub const SIDEBAR_DRAG_SHIFT: CubicBezier = CubicBezier::new(0.42, 0.0, 0.58, 1.0);
+    /// The tab hover card on its way between tabs, and its fades.
+    pub const TAB_PREVIEW: CubicBezier = CubicBezier::new(0.4, 0.0, 0.2, 1.0);
+    /// A Space's tab list on its way in, over the backdrop's blend.
+    pub const SPACE_SLIDE: CubicBezier = CubicBezier::new(0.22, 1.0, 0.36, 1.0);
+    /// A text field's caret on its way to its new place.
+    pub const CARET_GLIDE: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
     pub const TAB_DRAG_SHIFT: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
+    pub const SPLIT_PREVIEW: CubicBezier = CubicBezier::new(0.2, 0.0, 0.0, 1.0);
+    /// Runs a little past the full size before it settles.
+    pub const TAB_GHOST_ICON: CubicBezier = CubicBezier::new(0.34, 1.56, 0.64, 1.0);
     /// Emphasized easing of a closing arrow panel.
     pub const ARROW_PANEL_EXIT: CubicBezier = CubicBezier::new(0.2, 0.0, 0.0, 1.0);
     pub const COMPACT_EASING: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);

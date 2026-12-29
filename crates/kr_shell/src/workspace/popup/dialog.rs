@@ -1,8 +1,13 @@
 //! The flyout window used as a modal dialog: it covers the whole browser
 //! window, dims it, and centres its card (`WorkspaceEditor::TryOpen`).
 
+use std::{rc::Rc, time::Duration};
+
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Bounds, Context, KeyDownEvent, Pixels, Size, Window, div, px, size};
+use gpui::{
+    AnyElement, AnyWindowHandle, App, Bounds, Context, KeyDownEvent, Pixels, Size, Window, div, px,
+    size,
+};
 use kr_ui::{ActiveTheme as _, PopupShadowInsets};
 
 use super::{
@@ -11,6 +16,21 @@ use super::{
 };
 use crate::chrome::content_dialog::DialogLook;
 use crate::chrome::hidden_popups;
+
+/// What an open dialog covers.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Cover {
+    /// The browser window, which still gets its shortcuts.
+    #[default]
+    Window,
+    /// The browser window, which gets no shortcuts until the dialog closes.
+    Modal,
+    /// A page, which the browser dims itself.
+    Page,
+}
+
+/// How long the closing motion takes that a dialog draws itself.
+pub(super) type DrawnExit = Rc<dyn Fn(&App) -> Duration>;
 
 impl FlyoutGeometry {
     /// A window over all of `client`. The dialog draws its own card inside.
@@ -45,10 +65,23 @@ impl FlyoutGeometry {
 }
 
 impl AnchoredCardPopup {
+    pub(crate) const fn set_cover(&mut self, cover: Cover) {
+        self.cover = cover;
+    }
+
+    /// Leaves the shade behind the card and all motion to the content. `exit`
+    /// tells how long it takes to close, from the moment the window hides.
+    pub(crate) fn draw_own_motion(&mut self, exit: DrawnExit) {
+        self.drawn_exit = Some(exit);
+    }
+
     /// Starts the dialog's opening motion once its window shows.
     pub(super) fn enter_dialog(&mut self, window: &Window, cx: &App) {
-        if let Some(dialog) = &mut self.dialog {
-            dialog.enter(window, cx.theme(), cx);
+        let drawn = self.drawn_exit.is_some();
+        match &mut self.dialog {
+            Some(dialog) if drawn => dialog.enter_drawn(window),
+            Some(dialog) => dialog.enter(window, cx.theme(), cx),
+            None => {}
         }
     }
 
@@ -57,16 +90,14 @@ impl AnchoredCardPopup {
     pub(super) fn leave_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let theme = cx.theme().clone();
         let view = cx.weak_entity();
-        self.dialog.as_mut().is_some_and(|dialog| {
-            dialog.leave(
-                window,
-                &theme,
-                move |window, cx| {
-                    drop(view.update(cx, |view, _| view.prepare_hidden(window)));
-                    hidden_popups::hide(window, cx);
-                },
-                cx,
-            )
+        let finish = move |window: &mut Window, cx: &mut App| {
+            drop(view.update(cx, |view, _| view.prepare_hidden(window)));
+            hidden_popups::hide(window, cx);
+        };
+        let drawn = self.drawn_exit.as_ref().map(|exit| exit(cx));
+        self.dialog.as_mut().is_some_and(|dialog| match drawn {
+            Some(duration) => dialog.leave_drawn(duration, window, finish, cx),
+            None => dialog.leave(window, &theme, finish, cx),
         })
     }
 
@@ -77,7 +108,13 @@ impl AnchoredCardPopup {
     }
 
     /// Follows the browser window's size while the dialog is open.
-    fn cover(&mut self, area: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn cover(
+        &mut self,
+        parent: AnyWindowHandle,
+        area: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.hidden || self.dialog_leaving() {
             return;
         }
@@ -85,6 +122,7 @@ impl AnchoredCardPopup {
             return;
         };
         self.geometry = FlyoutGeometry::covering(area.size, window.scale_factor());
+        placement.parent = parent;
         placement.anchor_rect = area;
         window.show_anchored_popup(placement, area.size, false);
         cx.notify();
@@ -108,10 +146,12 @@ impl AnchoredCardPopup {
                 cx.stop_propagation();
             }
             // The focused button clicks when the key comes up.
-            "enter" | "space" if plain => cx.stop_propagation(),
+            "enter" if plain => cx.stop_propagation(),
+            _ if self.cover == Cover::Modal => {}
+            // An editor receives a character only while its key is unhandled.
             _ => {
                 if let Some(session) = self.session.upgrade() {
-                    let host = std::rc::Rc::clone(session.read(cx).host());
+                    let host = Rc::clone(session.read(cx).host());
                     forward_unhandled_root_key(&*host, event, self.text_input_active, false, cx);
                 }
             }
@@ -125,9 +165,10 @@ impl AnchoredCardPopup {
     ) -> AnyElement {
         let card = (self.builder)(window, cx);
         let theme = cx.theme().clone();
+        let drawn = self.drawn_exit.is_some();
         let (opacity, card) = match &mut self.dialog {
-            Some(dialog) => dialog.render(card, &theme, window, cx),
-            None => (1.0, card),
+            Some(dialog) if !drawn => dialog.render(card, &theme, window, cx),
+            _ => (1.0, card),
         };
         div()
             .id("dialog-popup-root")
@@ -144,7 +185,9 @@ impl AnchoredCardPopup {
             .font_family(theme.typography.family.clone())
             .text_size(theme.typography.size)
             .text_color(theme.palette.text)
-            .child(DialogLook::new(&theme).smoke(opacity))
+            .when(!drawn && self.cover != Cover::Page, |root| {
+                root.child(DialogLook::new(&theme).smoke(opacity))
+            })
             .child(card)
             .into_any_element()
     }
@@ -156,13 +199,13 @@ impl FlyoutWindowController {
         self.state.shown.get()
     }
 
-    /// Fits the open dialog's window to `area` in its parent's coordinates.
-    pub(crate) fn cover(&self, area: Bounds<Pixels>, cx: &mut App) {
+    /// Fits the open dialog's window to `area` in the coordinates of `parent`.
+    pub(crate) fn cover(&self, parent: AnyWindowHandle, area: Bounds<Pixels>, cx: &mut App) {
         if !self.is_shown() {
             return;
         }
         if let Some(popup) = self.state.popup.get() {
-            drop(popup.update(cx, |view, window, cx| view.cover(area, window, cx)));
+            drop(popup.update(cx, |view, window, cx| view.cover(parent, area, window, cx)));
         }
     }
 }

@@ -6,12 +6,16 @@
 
 pub mod appearance_editors;
 pub mod boost_editor;
+pub mod browser_dialog;
 pub mod chrome;
+pub mod file_drag;
+pub mod find_bar;
 pub mod inbox;
 pub mod library;
 pub mod library_panel;
 pub mod look_preview;
 pub mod looks;
+pub mod media_preview;
 pub mod menus;
 pub mod motion;
 pub mod multi_page;

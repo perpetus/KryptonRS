@@ -12,12 +12,11 @@ use gpui::{
 use kr_core::model::appearance::MenuMaterialKind;
 use kr_ui::{
     ActiveTheme as _,
+    popup_entrance::AnchoredEntrance,
     tokens::motion::{PopupEntranceMotion, launcher as timing},
 };
 
-use crate::chrome::{
-    anchored_entrance::AnchoredEntrance, anchored_exit, popup_backdrop::PopupBackdropHandle,
-};
+use crate::chrome::{anchored_exit, popup_backdrop::PopupBackdropHandle};
 
 #[derive(Default)]
 pub(super) struct LauncherMotion {

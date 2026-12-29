@@ -2,10 +2,14 @@
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Context, FontWeight, MouseButton, Role, div, relative,
+    Animation, AnimationExt as _, AnyElement, Context, FontWeight, MouseButton, MouseUpEvent, Role,
+    Window, bounds, div, px, relative, size,
 };
 use kr_core::{
-    model::library::LibrarySection,
+    model::{
+        library::{LibrarySection, LibrarySectionFlag},
+        menu::MenuKind,
+    },
     presentation::library::{
         downloads::present_download_stack,
         sections::{library_section_text, library_sections},
@@ -34,6 +38,8 @@ struct RailLook {
     labels: bool,
     count: usize,
     download: Option<f32>,
+    /// The Media section reads the user's folders, and can be turned off.
+    media_on: bool,
 }
 
 impl LibraryPanel {
@@ -60,6 +66,9 @@ impl LibraryPanel {
             labels: client_height > LIBRARY.labels_min_height,
             count: sections.len(),
             download: stack.downloading.then_some(stack.progress),
+            media_on: library
+                .section_flags(LibrarySection::Media)
+                .has(LibrarySectionFlag::Enabled),
         };
         div()
             .id("library-rail")
@@ -144,8 +153,8 @@ impl LibraryPanel {
                             .bg(colors.badge)
                             .shadow(css_shadow(
                                 LIBRARY_RAIL.ring_shadow,
-                                gpui::px(0.0),
-                                gpui::px(0.0),
+                                px(0.0),
+                                px(0.0),
                                 LIBRARY_RAIL.ring_shadow_blur,
                                 LIBRARY_RAIL.ring_shadow_spread,
                             ))
@@ -201,6 +210,9 @@ impl LibraryPanel {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select_section(section, window, cx);
                 }))
+                .when(look.media_on && section == LibrarySection::Media, |el| {
+                    el.on_mouse_up(MouseButton::Right, cx.listener(Self::open_media_menu))
+                })
             })
             .child(fill)
             .children(ring)
@@ -218,6 +230,17 @@ impl LibraryPanel {
                 el.child(Self::render_tab_toggle(section, hidden, colors, cx))
             })
             .into_any_element()
+    }
+
+    /// Offers to turn the Media section off. The browser fills the menu.
+    fn open_media_menu(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let at = bounds(event.position, size(px(0.0), px(0.0)));
+        let full = event.modifiers.shift;
+        self.update_session(cx, move |session, cx| {
+            let anchor = session.library_bounds_to_frame(at);
+            let _request = session.request_menu(MenuKind::LibraryItem, 0, anchor, full, cx);
+        });
     }
 
     /// The round button that takes a tab out of the rail or puts it back.
@@ -250,10 +273,10 @@ impl LibraryPanel {
             .bg(colors.toggle)
             .shadow(css_shadow(
                 LIBRARY_RAIL.toggle_shadow,
-                gpui::px(0.0),
+                px(0.0),
                 LIBRARY_RAIL.toggle_shadow_offset,
                 LIBRARY_RAIL.toggle_shadow_blur,
-                gpui::px(0.0),
+                px(0.0),
             ))
             .hover(move |style| style.bg(hover))
             .on_click(cx.listener(move |this, _, _, cx| {

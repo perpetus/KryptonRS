@@ -49,6 +49,8 @@ pub enum LibraryItemFlag {
     Video = 1 << 0,
     File = 1 << 1,
     Enabled = 1 << 2,
+    /// A video that the browser can play.
+    Plays = 1 << 3,
 }
 
 impl Flag for LibraryItemFlag {
@@ -72,6 +74,10 @@ pub enum LibraryCommand {
     EditBoost,
     CopyBoost,
     OpenBackground,
+    /// Turns the whole section off.
+    Disable,
+    ShowInFolder,
+    CopyFile,
 }
 
 /// An item in the browser-published Library catalog.
@@ -88,6 +94,10 @@ pub struct LibraryItem {
     pub site: String,
     pub folder_key: String,
     pub folder_name: String,
+    /// The media file itself, for dragging it out. Empty for other items.
+    pub file_path: String,
+    /// The app that opens the file. Empty when it is unknown.
+    pub opener: String,
 }
 
 /// A pending confirmation tied to the Library query that produced it.

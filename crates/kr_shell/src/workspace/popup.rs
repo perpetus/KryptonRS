@@ -41,7 +41,8 @@ use crate::{
     host::{ShellHost, forward_unhandled_root_key},
 };
 
-pub(crate) use dialog::dialog_extent;
+use dialog::DrawnExit;
+pub(crate) use dialog::{Cover, dialog_extent};
 
 /// Computed popup card and expanded window bounds for one anchored flyout.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,6 +138,25 @@ impl FlyoutGeometry {
         }
     }
 
+    /// A card with the corners and the border every menu and popover has.
+    #[must_use]
+    pub(crate) fn card(width_dip: f32, height_dip: f32, window: &Window, cx: &App) -> Self {
+        let theme = cx.theme();
+        let radius = theme.corner(
+            |corners| corners.popover,
+            theme.resolve_radius(theme.sizes.menu.radius),
+        );
+        let border = theme.sizes.menu.border_width;
+        Self::compute(
+            width_dip,
+            height_dip,
+            radius.into(),
+            border.into(),
+            window,
+            cx,
+        )
+    }
+
     #[must_use]
     pub(crate) fn card_bounds(&self) -> Bounds<Pixels> {
         Bounds::new(
@@ -212,11 +232,18 @@ pub(crate) struct AnchoredCardPopup {
     on_escape: Option<FlyoutDismissCallback>,
     text_input_active: bool,
     hidden: bool,
-    arrow_entrance: crate::chrome::anchored_entrance::AnchoredEntrance,
+    arrow_entrance: kr_ui::popup_entrance::AnchoredEntrance,
     dialog: Option<DialogPresence>,
     was_window_active: bool,
     boost_serial: Option<u32>,
     dismiss_on_deactivation: bool,
+    /// Whether a press outside the card closes it.
+    light_dismiss: bool,
+    /// Whether it stays open while the user works elsewhere.
+    rests: bool,
+    cover: Cover,
+    /// For a dialog that draws its own shade and motion.
+    drawn_exit: Option<DrawnExit>,
     /// Card fill without a system backdrop, instead of the menu background.
     solid_fill: Option<fn(&kr_ui::Theme) -> gpui::Rgba>,
     programmatic_close: Rc<Cell<bool>>,
@@ -280,11 +307,15 @@ impl AnchoredCardPopup {
             on_escape: None,
             text_input_active: false,
             hidden: true,
-            arrow_entrance: crate::chrome::anchored_entrance::AnchoredEntrance::default(),
+            arrow_entrance: kr_ui::popup_entrance::AnchoredEntrance::default(),
             dialog: geometry.covers.then(|| DialogPresence::new(window)),
             was_window_active: false,
             boost_serial: None,
             dismiss_on_deactivation: !geometry.covers,
+            light_dismiss: !geometry.covers,
+            rests: false,
+            cover: Cover::default(),
+            drawn_exit: None,
             solid_fill: None,
             programmatic_close,
             _subscriptions: subscriptions,
@@ -298,6 +329,13 @@ impl AnchoredCardPopup {
     /// Uses an explicit host outside-press notification for light dismissal.
     pub(crate) fn dismiss_on_outside_press(&mut self) {
         self.dismiss_on_deactivation = false;
+    }
+
+    /// Leaves the card open while the user works elsewhere.
+    pub(crate) fn stay_open(&mut self) {
+        self.dismiss_on_deactivation = false;
+        self.light_dismiss = false;
+        self.rests = true;
     }
 
     /// Fills the card with `fill` when no system backdrop draws behind it.
@@ -316,6 +354,32 @@ impl AnchoredCardPopup {
         if placement.anchor_rect == anchor_rect {
             return;
         }
+        placement.anchor_rect = anchor_rect;
+        window.show_anchored_popup(
+            placement,
+            size(
+                px(self.geometry.window_width_dip),
+                px(self.geometry.window_height_dip),
+            ),
+            false,
+        );
+    }
+
+    /// Re-anchors the shown card beside another window, or beside the same one
+    /// after that window has moved.
+    fn move_to(
+        &mut self,
+        parent: gpui::AnyWindowHandle,
+        anchor_rect: Bounds<Pixels>,
+        window: &mut Window,
+    ) {
+        if self.hidden {
+            return;
+        }
+        let Some(placement) = &mut self.placement else {
+            return;
+        };
+        placement.parent = parent;
         placement.anchor_rect = anchor_rect;
         window.show_anchored_popup(
             placement,
@@ -610,6 +674,7 @@ pub(crate) struct FlyoutWindowController {
     host: Rc<dyn ShellHost>,
     state: Rc<FlyoutWindowState>,
     arrow_exit: bool,
+    on_failure: Option<FlyoutDismissCallback>,
 }
 
 #[derive(Default)]
@@ -621,6 +686,8 @@ struct FlyoutWindowState {
     allow_close: Cell<Option<Rc<Cell<bool>>>>,
     serial: Cell<u64>,
     rtl: Cell<bool>,
+    /// Whether the window opens without taking the keyboard.
+    passive: Cell<bool>,
 }
 
 impl FlyoutWindowState {
@@ -632,6 +699,49 @@ impl FlyoutWindowState {
     }
 }
 
+/// Hides one shown flyout window.
+struct FlyoutHide {
+    popup: WindowHandle<AnchoredCardPopup>,
+    host: Rc<dyn ShellHost>,
+    presented: bool,
+    animated: bool,
+    rtl: bool,
+}
+
+impl FlyoutHide {
+    /// Returns false when the window is gone or is being updated.
+    fn run(&self, cx: &mut App) -> bool {
+        self.popup
+            .update(cx, |view, window, cx| {
+                if let Some(serial) = view.boost_serial {
+                    log::info!(target: "krypton_ui::popup_lifecycle", "boost: serial {serial} hiding popup");
+                }
+                // A dialog stays on screen, without input, while it closes.
+                let leaving = self.presented && view.leave_dialog(window, cx);
+                if !leaving {
+                    view.prepare_hidden(window);
+                }
+                self.host.set_flyout_light_dismiss(window, None);
+                if !leaving {
+                    hidden_popups::hide(window, cx);
+                }
+                self.host.popup_visibility_changed(window, false);
+                if self.animated {
+                    crate::chrome::anchored_exit::play(
+                        window,
+                        view.geometry.card_bounds(),
+                        self.rtl,
+                        view.backdrop_spec
+                            .map_or(MenuMaterialKind::Default, |spec| spec.material),
+                        view.backdrop.as_deref(),
+                        cx,
+                    );
+                }
+            })
+            .is_ok()
+    }
+}
+
 struct FlyoutOpen {
     serial: u64,
     placement: PopupOptions,
@@ -640,6 +750,7 @@ struct FlyoutOpen {
     builder: FlyoutContentBuilder,
     on_dismiss: FlyoutDismissCallback,
     after_open: Option<FlyoutAfterOpenHook>,
+    on_failure: Option<FlyoutDismissCallback>,
 }
 
 impl FlyoutWindowController {
@@ -650,6 +761,7 @@ impl FlyoutWindowController {
             host,
             state: Rc::new(FlyoutWindowState::default()),
             arrow_exit: false,
+            on_failure: None,
         }
     }
 
@@ -657,6 +769,18 @@ impl FlyoutWindowController {
     pub(crate) fn with_arrow_exit(mut self) -> Self {
         self.arrow_exit = true;
         self
+    }
+
+    /// Runs `callback` when the system can't create the window.
+    #[must_use]
+    pub(crate) fn with_failure(mut self, callback: FlyoutDismissCallback) -> Self {
+        self.on_failure = Some(callback);
+        self
+    }
+
+    /// Chooses whether the next window to open takes the keyboard.
+    pub(crate) fn set_passive(&self, passive: bool) {
+        self.state.passive.set(passive);
     }
 
     #[must_use]
@@ -685,6 +809,23 @@ impl FlyoutWindowController {
         }
     }
 
+    /// Moves the open card to `anchor_rect` in the coordinates of `parent`.
+    pub(crate) fn move_to(
+        &self,
+        parent: gpui::AnyWindowHandle,
+        anchor_rect: Bounds<Pixels>,
+        cx: &mut App,
+    ) {
+        if !self.state.shown.get() {
+            return;
+        }
+        if let Some(popup) = self.state.popup.get() {
+            drop(popup.update(cx, |view, window, _| {
+                view.move_to(parent, anchor_rect, window);
+            }));
+        }
+    }
+
     /// Resizes the open card to `card_height_dip`, keeping its width and corners.
     pub(crate) fn resize_card(&self, card_height_dip: f32, cx: &mut App) {
         self.resize_card_to(None, card_height_dip, cx);
@@ -708,13 +849,11 @@ impl FlyoutWindowController {
                 cx,
             );
             view.update_geometry(geometry, window, cx);
-            self.host.set_flyout_light_dismiss(
-                window,
-                Some(crate::FlyoutLightDismiss {
-                    card: geometry.card_bounds(),
-                    dismiss: Rc::clone(&view.on_dismiss),
-                }),
-            );
+            let target = view.light_dismiss.then(|| crate::FlyoutLightDismiss {
+                card: geometry.card_bounds(),
+                dismiss: Rc::clone(&view.on_dismiss),
+            });
+            self.host.set_flyout_light_dismiss(window, target);
         }));
     }
 
@@ -727,44 +866,33 @@ impl FlyoutWindowController {
             return;
         };
         self.state.programmatic_close.set(true);
-        let host = Rc::clone(&self.host);
         let presented = self
             .session
             .upgrade()
             .is_some_and(|session| session.read(cx).presented());
-        let animated = self.arrow_exit && presented;
-        let rtl = self.state.rtl.get();
-        let updated = popup.update(cx, |view, window, cx| {
-            if let Some(serial) = view.boost_serial {
-                log::info!(target: "krypton_ui::popup_lifecycle", "boost: serial {serial} hiding popup");
-            }
-            // A dialog stays on screen, without input, while it closes.
-            let leaving = presented && view.leave_dialog(window, cx);
-            if !leaving {
-                view.prepare_hidden(window);
-            }
-            host.set_flyout_light_dismiss(window, None);
-            if !leaving {
-                hidden_popups::hide(window, cx);
-            }
-            host.popup_visibility_changed(window, false);
-            if animated {
-                crate::chrome::anchored_exit::play(
-                    window,
-                    view.geometry.card_bounds(),
-                    rtl,
-                    view.backdrop_spec
-                        .map_or(MenuMaterialKind::Default, |spec| spec.material),
-                    view.backdrop.as_deref(),
-                    cx,
-                );
-            }
-        });
+        let hiding = FlyoutHide {
+            popup,
+            host: Rc::clone(&self.host),
+            presented,
+            animated: self.arrow_exit && presented,
+            rtl: self.state.rtl.get(),
+        };
+        let hidden = hiding.run(cx);
         self.state.shown.set(false);
-        if updated.is_err() {
-            self.state.popup.set(None);
-            self.state.allow_close.set(None);
+        if hidden {
+            return;
         }
+        // A click inside the card is still updating its window, so the window
+        // hides once that update ends. Without the retry it would stay on
+        // screen with no owner left to close it.
+        let state = Rc::clone(&self.state);
+        cx.defer(move |cx| {
+            if state.shown.get() || state.popup.get() != Some(popup) || hiding.run(cx) {
+                return;
+            }
+            state.popup.set(None);
+            state.allow_close.set(None);
+        });
     }
 
     pub(crate) fn destroy(&self, cx: &mut App) {
@@ -851,6 +979,7 @@ impl FlyoutWindowController {
             builder,
             on_dismiss,
             after_open,
+            on_failure: self.on_failure.clone(),
         };
         // Both paths leave the caller's entity lease before the builder or
         // focus hook can borrow that entity again.
@@ -902,6 +1031,10 @@ fn present_flyout(
             view.on_escape = None;
             view.text_input_active = false;
             view.dismiss_on_deactivation = !request.geometry.covers;
+            view.light_dismiss = !request.geometry.covers;
+            view.rests = false;
+            view.cover = Cover::default();
+            view.drawn_exit = None;
             view.solid_fill = None;
             view.placement = Some(request.placement.clone());
             view.boost_serial = request.boost_serial;
@@ -912,14 +1045,25 @@ fn present_flyout(
             if state.serial.get() == request.serial {
                 state.shown.set(true);
                 state.pending.set(false);
-                hidden_popups::show(window, &request.placement, request.window_size(), true, cx);
-                host.popup_visibility_changed(window, true);
+                let focus = !state.passive.get();
+                hidden_popups::show(
+                    window,
+                    &request.placement,
+                    request.window_size(),
+                    focus,
+                    cx,
+                );
+                if view.rests {
+                    host.resting_popup_opened(window);
+                } else {
+                    host.popup_visibility_changed(window, true);
+                }
                 if let Some(serial) = request.boost_serial {
                     log::info!(target: "krypton_ui::popup_lifecycle", "boost: serial {serial} submitted native show, popup generation {}", request.serial);
                 }
                 host.trace_boost_popup(window, request.boost_serial);
                 // A press outside a dialog's card does nothing.
-                let light_dismiss = (!request.geometry.covers).then(|| crate::FlyoutLightDismiss {
+                let light_dismiss = view.light_dismiss.then(|| crate::FlyoutLightDismiss {
                     card: request.geometry.card_bounds(),
                     dismiss: Rc::clone(&request.on_dismiss),
                 });
@@ -1005,6 +1149,9 @@ fn open_flyout_window(
                     }
                     if state.serial.get() == request.serial {
                         state.pending.set(false);
+                        if let Some(callback) = &request.on_failure {
+                            callback(cx);
+                        }
                     }
                     return;
                 }
@@ -1030,15 +1177,20 @@ fn open_flyout_window(
     .detach();
 }
 
-/// Computes font family for an arbitrary glyph or Unicode emoji cluster (`sidebar/chrome.rs:2301`).
+/// Whether `glyph` is one of the icon font's symbols instead of an emoji.
 #[must_use]
-pub(crate) fn glyph_font_family(glyph: &str, theme: &kr_ui::Theme) -> SharedString {
+pub(crate) fn is_icon_glyph(glyph: &str) -> bool {
     let mut chars = glyph.chars();
-    let is_pua = matches!(
+    matches!(
         (chars.next(), chars.next()),
         (Some(ch), None) if ('\u{E000}'..='\u{F8FF}').contains(&ch)
-    );
-    if is_pua {
+    )
+}
+
+/// The font family that has `glyph`, an icon symbol or a Unicode emoji cluster.
+#[must_use]
+pub(crate) fn glyph_font_family(glyph: &str, theme: &kr_ui::Theme) -> SharedString {
+    if is_icon_glyph(glyph) {
         theme.typography.icon_family.clone()
     } else {
         theme.typography.emoji_family.clone()

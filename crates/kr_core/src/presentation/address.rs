@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use crate::core::flags::Flags;
+use crate::core::{flags::Flags, geometry::Rect};
 use crate::layout::shell_layout::ShellLayout;
 use crate::model::{
     actions::Action,
@@ -102,6 +102,8 @@ pub enum CommandBarPlacement {
 pub struct CommandBar<'a> {
     pub open: bool,
     pub placement: CommandBarPlacement,
+    /// The bar of a page in a split that the field covers.
+    pub anchor: Option<Rect>,
     pub automatic_focus: Option<u64>,
     pub menu_backdrop: bool,
     pub show_glow: bool,
@@ -111,6 +113,9 @@ pub struct CommandBar<'a> {
     pub select_all: bool,
     pub selection: AddressSelection,
     pub edit_revision: u64,
+    pub browser_edits: u64,
+    /// Nothing is typed, though the browser may show a row's text.
+    pub nothing_typed: bool,
     pub open_serial: u32,
     pub suggestions: &'a [Suggestion],
     pub waiting: bool,
@@ -134,7 +139,7 @@ pub fn present_command_bar<'a>(
 ) -> CommandBar<'a> {
     let floating = bar.launcher
         || bar.open
-            && (!address_chrome_visible(layout)
+            && (!(address_chrome_visible(layout) || bar.anchor.is_some())
                 || match selected_search_bar_behavior(prefs) {
                     SearchBarBehavior::AlwaysFloating => true,
                     SearchBarBehavior::FloatingOnType => bar.typed,
@@ -155,6 +160,7 @@ pub fn present_command_bar<'a>(
         } else {
             CommandBarPlacement::Attached
         },
+        anchor: bar.anchor,
         automatic_focus: bar.automatic_focus,
         menu_backdrop: prefs.flags.has(AppearanceFlag::SearchBarMenuBackdrop),
         show_glow: !prefs.flags.has(AppearanceFlag::HideAddressGlow),
@@ -164,6 +170,8 @@ pub fn present_command_bar<'a>(
         select_all: bar.select_all,
         selection: bar.selection,
         edit_revision: bar.edit_revision,
+        browser_edits: bar.browser_edits,
+        nothing_typed: bar.nothing_typed(),
         open_serial: bar.open_serial,
         suggestions: bar.display_suggestions(),
         waiting: bar.waiting_for_suggestions(),

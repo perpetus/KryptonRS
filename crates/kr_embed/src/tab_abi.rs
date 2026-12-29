@@ -5,10 +5,18 @@
     reason = "reads size-prefixed tab payloads at the C boundary"
 )]
 
-use std::{ffi::c_void, sync::Arc};
+use std::{
+    collections::HashSet,
+    ffi::c_void,
+    fmt::Display,
+    mem::{offset_of, size_of},
+    sync::Arc,
+};
 
+use gpui::App;
 use kr_abi_types::{
-    KrResult, KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_OK, KrShellUI, KrTab, KrTabPreview,
+    KrImageId, KrResult, KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_OK, KrShellUI, KrTab,
+    KrTabId, KrTabPreview,
 };
 use kr_core::state::store::Changes;
 use kr_core::{
@@ -23,9 +31,9 @@ use kr_core::{
 
 use crate::address_abi::schedule_effects;
 use crate::{
-    abi_input::{Record, field, text},
+    abi_input::{Record, field, records, text},
     address_abi::snapshot_address_state,
-    shell::with_shell,
+    shell::{Shell, with_live, with_result, with_shell},
 };
 
 pub(super) fn install(table: &mut KrShellUI) {
@@ -36,12 +44,28 @@ pub(super) fn install(table: &mut KrShellUI) {
     table.set_active_tab = Some(set_active);
     table.set_tab_page_color = Some(set_page_color);
     table.set_tab_preview = Some(set_preview);
+    table.set_tabs = Some(set_tabs);
+}
+
+/// Asks the browser for its whole list when one change did not fit this one.
+///
+/// Without it, every later change would build on a list that differs.
+fn refused(shell: &Shell, entry: &str, error: &dyn Display, cx: &mut App) {
+    log::warn!("embed: {entry}: {error}");
+    let id = shell.id;
+    cx.defer(move |cx| with_live(id, |live| live.host.request_tabs(cx)));
 }
 
 /// The record and its strings are valid until the host call returns.
 unsafe fn read_tab(data: *const KrTab) -> Option<Tab> {
     // SAFETY: The callback receives the size prefix of the browser's tab.
     let record = unsafe { Record::new(data) }?;
+    // SAFETY: The browser keeps the record's strings readable for the call.
+    unsafe { read_record(&record) }
+}
+
+/// The record's strings are valid until the host call returns.
+unsafe fn read_record(record: &Record<'_, KrTab>) -> Option<Tab> {
     let favicon = field!(record, KrTab, favicon)?;
     let title = field!(record, KrTab, title)?;
     let url = field!(record, KrTab, url)?;
@@ -65,6 +89,7 @@ unsafe extern "C" fn insert(handle: *mut c_void, index: usize, data: *const KrTa
     with_shell(handle, (), |shell| {
         // SAFETY: The ABI guarantees a call-scoped tab payload and string buffers.
         let Some(tab) = (unsafe { read_tab(data) }) else {
+            log::warn!("embed: tab_inserted: unreadable tab");
             return;
         };
         {
@@ -84,7 +109,11 @@ unsafe extern "C" fn insert(handle: *mut c_void, index: usize, data: *const KrTa
                         }
                     }
                 },
-                |_, result, _| warn("tab_inserted", result),
+                |shell, result, cx| {
+                    if let Err(error) = result {
+                        refused(shell, "tab_inserted", &error, cx);
+                    }
+                },
             );
         }
     });
@@ -94,6 +123,7 @@ unsafe extern "C" fn update(handle: *mut c_void, data: *const KrTab) {
     with_shell(handle, (), |shell| {
         // SAFETY: The ABI guarantees a call-scoped tab payload and string buffers.
         let Some(tab) = (unsafe { read_tab(data) }) else {
+            log::warn!("embed: tab_updated: unreadable tab");
             return;
         };
         {
@@ -113,7 +143,11 @@ unsafe extern "C" fn update(handle: *mut c_void, data: *const KrTab) {
                         }
                     }
                 },
-                |_, result, _| warn("tab_updated", result),
+                |shell, result, cx| {
+                    if let Err(error) = result {
+                        refused(shell, "tab_updated", &error, cx);
+                    }
+                },
             );
         }
     });
@@ -127,7 +161,11 @@ extern "C" fn move_tab(handle: *mut c_void, id: u64, index: usize) {
                     Ok(changes) => (changes, Ok(())),
                     Err(error) => (Changes::EMPTY, Err(error)),
                 },
-                |_, result, _| warn("tab_moved", result),
+                |shell, result, cx| {
+                    if let Err(error) = result {
+                        refused(shell, "tab_moved", &error, cx);
+                    }
+                },
             );
         }
     });
@@ -149,7 +187,11 @@ extern "C" fn remove(handle: *mut c_void, id: u64) {
                             (Changes::EMPTY, Err(error))
                         }
                     },
-                    |_, result, _| warn("tab_removed", result),
+                    |shell, result, cx| {
+                        if let Err(error) = result {
+                            refused(shell, "tab_removed", &error, cx);
+                        }
+                    },
                 );
             }
         }
@@ -169,10 +211,58 @@ extern "C" fn set_active(handle: *mut c_void, id: u64) {
             },
             |shell, result, cx| match result {
                 Ok((effects, state)) => schedule_effects(shell, effects, state, cx),
-                Err(error) => warn::<()>("set_active_tab", Err(error)),
+                Err(error) => refused(shell, "set_active_tab", &error, cx),
             },
         );
     });
+}
+
+/// Replaces the whole list, which the browser sends after `request_tabs`.
+unsafe extern "C" fn set_tabs(
+    handle: *mut c_void,
+    input: *const KrTab,
+    count: usize,
+    stride: usize,
+    active: KrTabId,
+) -> KrResult {
+    with_result(handle, |shell| {
+        let minimum = offset_of!(KrTab, favicon) + size_of::<KrImageId>();
+        // SAFETY: The browser keeps the array readable for the call.
+        let Some(rows) = (unsafe { records(input, count, stride, minimum) }) else {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
+        };
+        let tabs = rows
+            // SAFETY: The browser keeps every record's strings readable for the call.
+            .map(|row| unsafe { read_record(&row?) })
+            .collect::<Option<Vec<_>>>();
+        let Some(tabs) = tabs else {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
+        };
+        let active = TabId::from_raw(active);
+        let listed: HashSet<_> = tabs.iter().map(|tab| tab.id).collect();
+        if listed.len() != tabs.len() || active.is_some_and(|id| !listed.contains(&id)) {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
+        }
+        shell.mutate_session(
+            move |store, snap| {
+                let result = store.replace_tabs(tabs, active);
+                snap.sync_tabs_from_store(store);
+                match result {
+                    Ok(effects) => {
+                        let state = snapshot_address_state(store, &effects);
+                        (effects.changes, Ok((effects, state)))
+                    }
+                    Err(error) => (Changes::EMPTY, Err(error)),
+                }
+            },
+            |shell, result, cx| match result {
+                Ok((effects, state)) => schedule_effects(shell, effects, state, cx),
+                // Asking again would only repeat it.
+                Err(error) => log::warn!("embed: set_tabs: {error}"),
+            },
+        );
+        KrResult_KR_OK
+    })
 }
 
 extern "C" fn set_page_color(handle: *mut c_void, id: u64, color: u32) -> KrResult {
@@ -245,10 +335,4 @@ unsafe fn read_preview(data: *const KrTabPreview) -> Option<(TabId, TabPreviewDa
         TabId::from_raw(field!(record, KrTabPreview, tab)?)?,
         preview,
     ))
-}
-
-fn warn<T>(entry: &str, result: kr_core::core::result::Result<T>) {
-    if let Err(error) = result {
-        log::warn!("embed: {entry}: {error}");
-    }
 }

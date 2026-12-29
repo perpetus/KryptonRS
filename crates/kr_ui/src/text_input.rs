@@ -21,6 +21,7 @@
 //! - Runs spell checks off the UI thread via [`crate::spell_checker`] once per
 //!   edit (no timers, no polling).
 
+mod caret;
 mod multiline;
 
 use std::cell::{Cell, RefCell};
@@ -29,8 +30,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, CursorStyle, DispatchPhase, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, Font, FontWeight, GlobalElementId,
+    AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, Focusable, Font, FontWeight, GlobalElementId,
     InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Rgba, Role, ShapedLine, SharedString,
     Style, Subscription, Task, TextAlign, TextInputAction, TextInputConfiguration,
@@ -38,6 +39,7 @@ use gpui::{
     div, fill, point, px, relative, size,
 };
 
+use self::caret::{Caret, CaretLink, Stop};
 use crate::ActiveTheme as _;
 use crate::clipboard;
 use crate::spell_check::{
@@ -228,6 +230,8 @@ pub struct TextInput {
     selection: Range<usize>,
     /// Whether the active caret sits at `selection.start` (`true`) or `selection.end` (`false`).
     selection_reversed: bool,
+    /// Where a completion begins. It counts only while it is selected.
+    completion: Option<usize>,
     /// Provisional IME composition range in UTF-8 byte offsets.
     marked_range: Option<Range<usize>>,
     /// `set_value` replaced the text, and native text services haven't heard of it.
@@ -249,9 +253,13 @@ pub struct TextInput {
     code_layout: Rc<RefCell<Option<multiline::CodeLayout>>>,
     first_code_line: Cell<usize>,
     last_code_caret: Cell<(usize, usize)>,
+    /// What of the wheel hasn't made a whole line yet, in lines.
+    code_scroll_rest: Cell<f32>,
     multiline_height: Option<Pixels>,
     /// Cached horizontal scroll offset to keep the caret in view.
     scroll_x: Rc<RefCell<Pixels>>,
+    caret_link: CaretLink,
+    caret_view: Entity<Caret>,
     on_change: Option<TextCallback>,
     on_submit: Option<TextCallback>,
     on_cancel: Option<TextCallback>,
@@ -261,15 +269,14 @@ pub struct TextInput {
 
 impl TextInput {
     /// Creates a new single-line text input with a dedicated [`FocusHandle`].
-    #[expect(
-        clippy::needless_pass_by_ref_mut,
-        reason = "GPUI entity constructor convention"
-    )]
     pub fn new(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let caret_link = CaretLink::default();
+        let field = cx.weak_entity();
+        let caret_view = cx.new(|_| Caret::new(field, caret_link.clone()));
         Self {
             id: id.into(),
             focus_handle: cx.focus_handle(),
@@ -284,6 +291,7 @@ impl TextInput {
             placeholder_override: None,
             selection: 0..0,
             selection_reversed: false,
+            completion: None,
             marked_range: None,
             value_replaced: false,
             dragging: false,
@@ -298,8 +306,11 @@ impl TextInput {
             code_layout: Rc::default(),
             first_code_line: Cell::default(),
             last_code_caret: Cell::default(),
+            code_scroll_rest: Cell::default(),
             multiline_height: None,
             scroll_x: Rc::new(RefCell::new(px(0.0))),
+            caret_link,
+            caret_view,
             on_change: None,
             on_submit: None,
             on_cancel: None,
@@ -409,6 +420,7 @@ impl TextInput {
         self.selection_reversed = false;
         self.marked_range = None;
         self.value_replaced = true;
+        self.caret_link.jump();
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.last_edit_kind = None;
@@ -433,10 +445,70 @@ impl TextInput {
         window.notify_text_selection_changed(&self.focus_handle);
     }
 
+    /// Shows text the field's owner chose while the person types: a completion,
+    /// selected after what was typed, or another suggestion. Undo skips it.
+    pub fn replace_shown(
+        &mut self,
+        value: String,
+        selection_utf16: Range<usize>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let replaced = self.value != value;
+        if replaced {
+            self.value = value;
+            self.marked_range = None;
+            self.caret_link.jump();
+            self.schedule_spell_check(cx);
+            window.notify_text_input_changed(&self.focus_handle);
+        }
+        let selection = self.range_from_utf16(&selection_utf16);
+        if !replaced && self.selection == selection {
+            return;
+        }
+        // The caret stays with the typed text, so Shift and the arrow keys take
+        // the completion a letter at a time.
+        self.selection_reversed =
+            0 < selection.start && !selection.is_empty() && selection.end == self.value.len();
+        self.selection = selection;
+        self.completion = self.selection_reversed.then_some(self.selection.start);
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    /// Where the typed text ends while a completion follows it, selected.
+    fn completion_start(&self) -> Option<usize> {
+        self.completion
+            .filter(|start| self.selection == (*start..self.value.len()))
+    }
+
+    /// The text and selection to come back to, without a completion.
+    fn undo_entry(&self) -> UndoEntry {
+        self.completion_start().map_or_else(
+            || UndoEntry {
+                value: self.value.clone(),
+                selection: self.selection.clone(),
+                selection_reversed: self.selection_reversed,
+            },
+            |typed| UndoEntry {
+                value: self.value.get(..typed).unwrap_or_default().to_owned(),
+                selection: typed..typed,
+                selection_reversed: false,
+            },
+        )
+    }
+
     /// Returns the current text value.
     #[must_use]
     pub fn value(&self) -> &str {
         &self.value
+    }
+
+    /// Whether an input method is still composing text here, so that it, and
+    /// not the field's owner, gets the keys.
+    #[must_use]
+    pub const fn is_composing(&self) -> bool {
+        self.marked_range.is_some()
     }
 
     /// Returns the current spelling errors (in UTF-8 byte ranges).
@@ -624,11 +696,7 @@ impl TextInput {
         if self.undo_stack.len() >= MAX_UNDO_DEPTH {
             self.undo_stack.remove(0);
         }
-        self.undo_stack.push(UndoEntry {
-            value: self.value.clone(),
-            selection: self.selection.clone(),
-            selection_reversed: self.selection_reversed,
-        });
+        self.undo_stack.push(self.undo_entry());
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -638,11 +706,7 @@ impl TextInput {
         let Some(prev) = self.undo_stack.pop() else {
             return;
         };
-        self.redo_stack.push(UndoEntry {
-            value: self.value.clone(),
-            selection: self.selection.clone(),
-            selection_reversed: self.selection_reversed,
-        });
+        self.redo_stack.push(self.undo_entry());
         self.value = prev.value;
         self.selection = prev.selection;
         self.selection_reversed = prev.selection_reversed;
@@ -662,11 +726,7 @@ impl TextInput {
         let Some(next) = self.redo_stack.pop() else {
             return;
         };
-        self.undo_stack.push(UndoEntry {
-            value: self.value.clone(),
-            selection: self.selection.clone(),
-            selection_reversed: self.selection_reversed,
-        });
+        self.undo_stack.push(self.undo_entry());
         self.value = next.value;
         self.selection = next.selection;
         self.selection_reversed = next.selection_reversed;
@@ -1453,8 +1513,10 @@ impl EntityInputHandler for TextInput {
         let start = range.start.min(self.value.len());
         let end = range.end.min(self.value.len());
 
-        let is_single_insert =
-            start == end && sanitized.chars().count() == 1 && !sanitized.starts_with(' ');
+        // Typing over a completion goes on with the text before it.
+        let is_single_insert = (start == end || self.completion_start() == Some(start))
+            && sanitized.chars().count() == 1
+            && !sanitized.starts_with(' ');
         self.push_undo(if is_single_insert {
             EditKind::InsertChar
         } else {
@@ -1646,6 +1708,7 @@ struct TextInputElement {
     placeholder_color: Rgba,
     selection_bg: Rgba,
     squiggle_color: Rgba,
+    caret: AnyElement,
 }
 
 struct TextInputPrepaint {
@@ -1695,7 +1758,8 @@ impl Element for TextInputElement {
         style.size.width = relative(1.0).into();
         style.size.height = relative(1.0).into();
         style.min_size.height = (self.font_size * 1.25).ceil().into();
-        (window.request_layout(style, [], cx), ())
+        let caret = self.caret.request_layout(window, cx);
+        (window.request_layout(style, [caret], cx), ())
     }
 
     fn prepaint(
@@ -1760,12 +1824,14 @@ impl Element for TextInputElement {
             scroll_x = scroll_x.clamp(px(0.0), max_scroll);
         }
         *input.scroll_x.borrow_mut() = scroll_x;
+        let selection = input.selection.clone();
+        self.caret.prepaint(window, cx);
 
         TextInputPrepaint {
             shaped,
             scroll_x,
             is_empty,
-            selection: input.selection.clone(),
+            selection,
             caret,
             focused,
         }
@@ -1781,9 +1847,13 @@ impl Element for TextInputElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus_handle, last_layout) = {
+        let (focus_handle, last_layout, caret_link) = {
             let input = self.input.read(cx);
-            (input.focus_handle.clone(), Rc::clone(&input.last_layout))
+            (
+                input.focus_handle.clone(),
+                Rc::clone(&input.last_layout),
+                input.caret_link.clone(),
+            )
         };
 
         window.handle_input(
@@ -1812,20 +1882,28 @@ impl Element for TextInputElement {
                     .shaped
                     .paint(origin, line_height, TextAlign::Left, None, window, cx),
             );
-
-            if prepaint.focused && prepaint.selection.is_empty() {
-                let caret_x = if prepaint.is_empty {
-                    px(0.0)
-                } else {
-                    prepaint.shaped.x_for_index(prepaint.caret) - prepaint.scroll_x
-                };
-                let caret_bounds = Bounds::new(
-                    point(bounds.origin.x + caret_x, text_top),
-                    size(px(1.5), line_height),
-                );
-                window.paint_quad(fill(caret_bounds, self.ink));
-            }
         });
+
+        let shows_caret = prepaint.focused && prepaint.selection.is_empty();
+        caret_link.set(shows_caret.then(|| {
+            let (caret_x, length) = if prepaint.is_empty {
+                (px(0.0), 0)
+            } else {
+                (
+                    prepaint.shaped.x_for_index(prepaint.caret) - prepaint.scroll_x,
+                    prepaint.shaped.text.len(),
+                )
+            };
+            Stop {
+                text: (prepaint.caret, length),
+                bounds: Bounds::new(
+                    point(caret_x, text_top - bounds.origin.y),
+                    size(px(1.5), line_height),
+                ),
+                ink: self.ink,
+            }
+        }));
+        self.caret.paint(window, cx);
 
         // Cache shaped geometry for hit-testing and TSF `bounds_for_range`
         // (local RefCell only; no `cx.notify()` and no global writes).
@@ -2023,6 +2101,7 @@ impl Render for TextInput {
             placeholder_color,
             selection_bg,
             squiggle_color,
+            caret: self.caret_view.clone().into_any_element(),
         };
 
         let inner = if self.multiline_height.is_some() {

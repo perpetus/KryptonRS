@@ -26,7 +26,7 @@ use crate::{ShellSession, TextInputSurface, host::ShellHost};
 
 use super::popup::{
     AnchoredCardPopup, FlyoutAfterOpenHook, FlyoutGeometry, FlyoutWindowController,
-    glyph_font_family,
+    glyph_font_family, is_icon_glyph,
 };
 
 const PICKER_GRID_COLUMNS: usize = 6;
@@ -233,7 +233,7 @@ impl WorkspaceIconPicker {
         if self.icons_only {
             self.shows_icons = true;
         } else if !self.value.is_empty() {
-            self.shows_icons = is_fluent_icon(&self.value);
+            self.shows_icons = is_icon_glyph(&self.value);
         }
     }
 
@@ -774,14 +774,6 @@ fn render_symbol_rows(
         );
     }
     out
-}
-
-fn is_fluent_icon(glyph: &str) -> bool {
-    let mut chars = glyph.chars();
-    matches!(
-        (chars.next(), chars.next()),
-        (Some(ch), None) if ('\u{E000}'..='\u{F8FF}').contains(&ch)
-    )
 }
 
 fn is_typed_emoji(query: &str) -> bool {

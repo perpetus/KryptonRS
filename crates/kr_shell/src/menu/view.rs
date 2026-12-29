@@ -25,16 +25,14 @@ use kr_core::{
 };
 use kr_ui::{
     ActiveTheme as _, PopupShadowCache, PopupShadowDepth, PopupShadowSpec,
+    popup_entrance::AnchoredEntrance,
     tokens::menus::{MENU_LINE_HEIGHT, SITE_DATA_MENU},
 };
 
 use crate::chrome::content_fade::ContentFade;
 use crate::{
     Browser, ShellSession,
-    chrome::{
-        anchored_entrance::AnchoredEntrance,
-        popup_backdrop::{PopupBackdropHandle, PopupBackdropSpec, attach_popup_backdrop},
-    },
+    chrome::popup_backdrop::{PopupBackdropHandle, PopupBackdropSpec, attach_popup_backdrop},
     host::forward_unhandled_root_key,
     session::rename::FolderMenuEdit,
 };

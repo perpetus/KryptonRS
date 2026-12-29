@@ -1,5 +1,11 @@
+use std::collections::HashSet;
+
 use crate::{
-    core::{color::Color, ids::TabId, result::Result},
+    core::{
+        color::Color,
+        ids::TabId,
+        result::{Error, ErrorCode, Result},
+    },
     model::tabs::{Tab, TabFlag, TabPreviewData},
     state::{
         store::{AddressEffects, Changes, Dirty, Store, change},
@@ -77,6 +83,51 @@ impl Store {
                 removed.workspace_editor || removed.boost_editor,
             )
             | change(Dirty::Layout, removed.layout))
+    }
+
+    /// Makes the list match the browser's whole list, for when a single change did not fit.
+    ///
+    /// A tab that both lists have keeps its page colour and the state that depends on it.
+    ///
+    /// # Errors
+    /// Returns [`ErrorCode::InvalidArgument`], and changes nothing, when a tab appears twice
+    /// or `active` is not in the list.
+    pub fn replace_tabs(
+        &mut self,
+        tabs: Vec<Tab>,
+        active: Option<TabId>,
+    ) -> Result<AddressEffects> {
+        let listed: HashSet<TabId> = tabs.iter().map(|tab| tab.id).collect();
+        if listed.len() != tabs.len() || active.is_some_and(|id| !listed.contains(&id)) {
+            return Err(Error::new(
+                ErrorCode::InvalidArgument,
+                "The tab list has a duplicate or lacks the active tab",
+            ));
+        }
+        let closed: Vec<TabId> = self
+            .tabs
+            .tabs()
+            .iter()
+            .map(|tab| tab.id)
+            .filter(|id| !listed.contains(id))
+            .collect();
+        let mut changes = Changes::EMPTY;
+        for id in closed {
+            changes |= self.remove_tab(id)?;
+        }
+        for (index, tab) in tabs.into_iter().enumerate() {
+            let id = tab.id;
+            if self.tabs.find(id).is_some() {
+                changes |= self.update_tab(tab)?;
+                changes |= self.move_tab(id, index)?;
+            } else {
+                self.tabs.insert(index, tab, &self.folders)?;
+                changes |= Dirty::Tabs.into();
+            }
+        }
+        let mut effects = self.set_active_tab(active)?;
+        effects.changes |= changes;
+        Ok(effects)
     }
 
     /// Sets or clears browser selection, closes any open command bar, and returns

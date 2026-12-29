@@ -31,6 +31,8 @@ pub struct TooltipTokens {
     pub between_show_delay_ms: u64,
     /// `DEFAULT_SHOW_DURATION_SECONDS`.
     pub show_duration_ms: u64,
+    /// How long a tooltip fades in, unless another one was just open.
+    pub fade_ms: f32,
 }
 
 /// XAML's default tooltip metrics.
@@ -47,6 +49,7 @@ pub const TOOLTIP: TooltipTokens = TooltipTokens {
     hover_time_ms: 400,
     between_show_delay_ms: 200,
     show_duration_ms: 5000,
+    fade_ms: 125.0,
 };
 
 /// Tooltip colours (`ToolTipBackgroundBrush` fallback, `ToolTipBorderBrush`,

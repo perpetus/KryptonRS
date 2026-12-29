@@ -3,9 +3,12 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{App, ClickEvent, ElementId, Role, SharedString, Window, div};
+use gpui::{App, ClickEvent, ElementId, Rgba, Role, SharedString, Window, div};
 use kr_core::presentation::actions::ActionItem;
-use kr_ui::{ActiveTheme as _, FocusStop, Icon, IconRole, IconSurface, IconView};
+use kr_ui::{
+    ActiveTheme as _, FocusStop, HoverFill, Icon, IconRole, IconSurface, IconView, ProgressRing,
+    tokens::search::DICTATION_RING_STROKE,
+};
 
 use crate::{
     ShellHost,
@@ -20,6 +23,8 @@ pub(super) struct Microphone {
     tooltip: SharedString,
     enabled: bool,
     active: bool,
+    /// How much of the voice pack has arrived.
+    progress: Option<f32>,
 }
 
 impl Microphone {
@@ -29,6 +34,7 @@ impl Microphone {
             tooltip: SharedString::from(action.tooltip.to_owned()),
             enabled: action.enabled,
             active: action.active,
+            progress: action.progress,
         }
     }
 
@@ -49,17 +55,32 @@ impl Microphone {
             .w(theme.spacing.button_size)
             .h(theme.spacing.button_size)
             .rounded(radius)
-            .when(self.active, |button| button.bg(pressed))
+            .child(
+                HoverFill::button(hover, radius)
+                    .base(if self.active {
+                        pressed
+                    } else {
+                        Rgba::default()
+                    })
+                    .pressed(pressed)
+                    .enabled(self.enabled),
+            )
+            .relative()
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .when(self.enabled, |button| {
-                button
-                    .hover(move |style| style.bg(hover))
-                    .active(move |style| style.bg(pressed))
-                    .on_click(on_press)
+            .when_some(self.progress, |button, progress| {
+                button.child(div().absolute().inset_0().child(ProgressRing {
+                    size: theme.spacing.button_size,
+                    stroke: DICTATION_RING_STROKE,
+                    track: hover,
+                    fill: theme.accent,
+                    progress,
+                    turn: 0.0,
+                }))
             })
+            .when(self.enabled, |button| button.on_click(on_press))
             .when(!self.tooltip.is_empty(), |button| {
                 let tooltip = self.tooltip;
                 button.on_hover(move |&hovered, window, cx| {

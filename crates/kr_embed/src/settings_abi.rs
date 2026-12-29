@@ -613,6 +613,7 @@ fn decode_local_model(raw: &KrLocalModel) -> Option<LocalModelRow> {
         progress: raw.progress,
         download_bytes: raw.download_bytes,
         name,
+        language: String::new(),
         error,
         voice: None,
     })
@@ -699,6 +700,11 @@ unsafe extern "C" fn set_local_models_v2(
             let Some(mut row) = decode_local_model(&raw.model) else {
                 return KrResult_KR_ERR_INVALID_ARGUMENT;
             };
+            // SAFETY: The text descriptor remains live for this call.
+            let language = unsafe { owned(raw.language_name) };
+            row.language = language
+                .filter(|language| language.len() <= 256)
+                .unwrap_or_default();
             if row.kind == LocalModelKind::Voice {
                 let size = match raw.voice_size {
                     1 => VoiceModelSize::Tiny,

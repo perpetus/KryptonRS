@@ -17,7 +17,7 @@ use kr_abi_types::{
     KrMultiPageCommandKind_KR_MULTI_PAGE_SET_SPLIT_LAYOUT,
     KrMultiPageCommandKind_KR_MULTI_PAGE_SPLIT_GLANCE, KrSplitEdit,
     KrSplitEditKind_KR_SPLIT_ACTIVATE, KrSplitEditKind_KR_SPLIT_DETACH,
-    KrSplitEditKind_KR_SPLIT_INSERT, KrSplitEditKind_KR_SPLIT_MOVE,
+    KrSplitEditKind_KR_SPLIT_INSERT, KrSplitEditKind_KR_SPLIT_MOVE, KrSplitEditKind_KR_SPLIT_PLACE,
     KrSplitEditKind_KR_SPLIT_RESIZE, KrSplitEditKind_KR_SPLIT_SET_LAYOUT,
     KrSplitEditKind_KR_SPLIT_SET_WORKSPACE, KrSplitEditKind_KR_SPLIT_UNSPLIT, KrSplitMember,
 };
@@ -32,14 +32,19 @@ use kr_core::{
         address::{AddressFlag, AddressSelection},
         address_key::{AddressKey, AddressModifier},
         browser_tools::PermissionDecision,
+        containers::ContainerChoice,
         downloads::DownloadCommand,
         folder::FolderCommand,
         inbox::InboxCommand,
         layout::SidebarToggle,
         library::{LibraryCommand, LibrarySection},
         library_history::LibraryCapabilities,
+        library_media::LibraryMediaView,
         media::MediaCommand,
-        multi_page::split::{MAX_SPLIT_MEMBERS, SplitEdit},
+        multi_page::{
+            page_drag::TabPageDrag,
+            split::{MAX_SPLIT_MEMBERS, SplitEdit},
+        },
         navigation::{Disposition, NavCommand},
         routing::RoutingDraft,
         tabs::TabFlag,
@@ -279,17 +284,17 @@ impl Browser for EmbedBrowser {
         self.host.can_open_container_tab()
     }
 
-    fn new_tab_in_container(
-        &self,
-        space: SpaceId,
-        profile: kr_core::core::ids::ProfileId,
-        container: &str,
-        cx: &mut App,
-    ) {
-        let container = container.to_owned();
-        self.defer_host(cx, move |host, cx| {
-            host.new_tab_in_container(cx, space, profile, &container);
-        });
+    fn new_tab_in_container(&self, choice: &ContainerChoice, cx: &mut App) {
+        let choice = choice.clone();
+        self.defer_host(cx, move |host, cx| host.new_tab_in_container(cx, &choice));
+    }
+
+    fn can_choose_container(&self) -> bool {
+        self.host.can_choose_container()
+    }
+
+    fn choose_container(&self, choice: &ContainerChoice, cx: &mut App) -> CoreResult {
+        self.host.choose_container(cx, choice)
     }
 
     fn move_tab(&self, tab: TabId, space: Option<SpaceId>, to_index: usize, cx: &mut App) {
@@ -434,6 +439,11 @@ impl Browser for EmbedBrowser {
     }
 
     fn invoke_action(&self, action: ActionId, bounds: Rect, cx: &mut App) {
+        // The press that closed an extension's popup must not open it again on
+        // release.
+        if read_live(self.id, |shell| shell.take_extension_popup_press(action)).unwrap_or(false) {
+            return;
+        }
         self.defer_host(cx, move |host, cx| host.invoke_action(cx, action, bounds));
     }
 
@@ -568,6 +578,10 @@ impl Browser for EmbedBrowser {
         dispatch_multi_page(&self.host, cx, command)
     }
 
+    fn drag_tab_over_page(&self, drag: &TabPageDrag, cx: &mut App) -> bool {
+        self.host.drag_tab_over_page(cx, drag)
+    }
+
     fn toggle_library(&self, cx: &mut App) {
         // The press that closed the panel must not open it again on release.
         if read_live(self.id, crate::shell::Shell::take_library_press).unwrap_or(false) {
@@ -622,6 +636,10 @@ impl Browser for EmbedBrowser {
 
     fn save_routing_rule(&self, draft: &RoutingDraft, cx: &mut App) -> bool {
         self.host.save_routing_rule(cx, draft)
+    }
+
+    fn set_library_media_view(&self, view: &LibraryMediaView, cx: &mut App) {
+        self.host.set_library_media_view(cx, view);
     }
 
     fn refresh_downloads(&self, cx: &mut App) {
@@ -823,6 +841,28 @@ impl Browser for EmbedBrowser {
 
     fn can_edit_look(&self) -> bool {
         self.host.can_edit_look()
+    }
+
+    fn dialog_action(
+        &self,
+        dialog: kr_core::core::ids::DialogId,
+        action: kr_core::model::browser_dialog::DialogAction,
+        cx: &mut App,
+    ) {
+        self.defer_host(cx, move |host, cx| host.dialog_action(cx, dialog, &action));
+    }
+
+    fn find_action(&self, action: kr_core::model::find_bar::FindAction, cx: &mut App) {
+        self.defer_host(cx, move |host, cx| host.find_action(cx, &action));
+    }
+
+    fn dialog_style_changed(
+        &self,
+        style: &kr_core::model::dialog_style::DialogStyle,
+        cx: &mut App,
+    ) {
+        let style = *style;
+        self.defer_host(cx, move |host, cx| host.dialog_style_changed(cx, &style));
     }
 
     fn set_interface_theme(
@@ -1102,93 +1142,80 @@ fn dispatch_multi_page(
             layout,
             edit,
         } => {
+            let edit_payload = KrSplitEdit {
+                struct_size: size_of::<KrSplitEdit>(),
+                kind: KrSplitEditKind_KR_SPLIT_ACTIVATE,
+                revision: *revision,
+                tab: tab.get(),
+                space: 0,
+                index: 0,
+                layout: (*layout as u32).cast_signed(),
+                weight: 0.5,
+                side: 0,
+                target: 0,
+            };
             let edit_payload = match edit {
                 SplitEdit::Activate(target) => KrSplitEdit {
-                    struct_size: size_of::<KrSplitEdit>(),
-                    kind: KrSplitEditKind_KR_SPLIT_ACTIVATE,
-                    revision: *revision,
                     tab: target.get(),
-                    space: 0,
-                    index: 0,
-                    layout: (*layout as u32).cast_signed(),
-                    weight: 0.5,
+                    ..edit_payload
                 },
                 SplitEdit::Layout(next_layout) => KrSplitEdit {
-                    struct_size: size_of::<KrSplitEdit>(),
                     kind: KrSplitEditKind_KR_SPLIT_SET_LAYOUT,
-                    revision: *revision,
-                    tab: tab.get(),
-                    space: 0,
-                    index: 0,
                     layout: (*next_layout as u32).cast_signed(),
-                    weight: 0.5,
+                    ..edit_payload
                 },
                 SplitEdit::Insert {
                     tab: insert_tab,
                     space,
                     index,
                 } => KrSplitEdit {
-                    struct_size: size_of::<KrSplitEdit>(),
                     kind: KrSplitEditKind_KR_SPLIT_INSERT,
-                    revision: *revision,
                     tab: insert_tab.get(),
                     space: space.map_or(0, SpaceId::get),
                     index: *index,
-                    layout: (*layout as u32).cast_signed(),
-                    weight: 0.5,
+                    ..edit_payload
                 },
                 SplitEdit::Detach(target) => KrSplitEdit {
-                    struct_size: size_of::<KrSplitEdit>(),
                     kind: KrSplitEditKind_KR_SPLIT_DETACH,
-                    revision: *revision,
                     tab: target.get(),
-                    space: 0,
-                    index: 0,
-                    layout: (*layout as u32).cast_signed(),
-                    weight: 0.5,
+                    ..edit_payload
                 },
                 SplitEdit::Move {
                     tab: move_tab,
                     index,
                 } => KrSplitEdit {
-                    struct_size: size_of::<KrSplitEdit>(),
                     kind: KrSplitEditKind_KR_SPLIT_MOVE,
-                    revision: *revision,
                     tab: move_tab.get(),
-                    space: 0,
                     index: *index,
-                    layout: (*layout as u32).cast_signed(),
-                    weight: 0.5,
+                    ..edit_payload
+                },
+                SplitEdit::Place {
+                    tab: place_tab,
+                    space,
+                    target,
+                    side,
+                } => KrSplitEdit {
+                    kind: KrSplitEditKind_KR_SPLIT_PLACE,
+                    tab: place_tab.get(),
+                    space: space.map_or(0, SpaceId::get),
+                    side: *side as u32,
+                    target: target.map_or(0, TabId::get),
+                    ..edit_payload
                 },
                 SplitEdit::Resize { divider, weight } => KrSplitEdit {
-                    struct_size: size_of::<KrSplitEdit>(),
                     kind: KrSplitEditKind_KR_SPLIT_RESIZE,
-                    revision: *revision,
-                    tab: tab.get(),
-                    space: 0,
                     index: *divider,
-                    layout: (*layout as u32).cast_signed(),
                     weight: *weight,
+                    ..edit_payload
                 },
                 SplitEdit::Unsplit => KrSplitEdit {
-                    struct_size: size_of::<KrSplitEdit>(),
                     kind: KrSplitEditKind_KR_SPLIT_UNSPLIT,
-                    revision: *revision,
-                    tab: tab.get(),
-                    space: 0,
-                    index: 0,
-                    layout: (*layout as u32).cast_signed(),
-                    weight: 0.5,
+                    ..edit_payload
                 },
                 SplitEdit::Workspace(space) => KrSplitEdit {
-                    struct_size: size_of::<KrSplitEdit>(),
                     kind: KrSplitEditKind_KR_SPLIT_SET_WORKSPACE,
-                    revision: *revision,
-                    tab: tab.get(),
                     space: space.get(),
-                    index: 0,
-                    layout: (*layout as u32).cast_signed(),
-                    weight: 0.5,
+                    ..edit_payload
                 },
             };
             let payload = KrMultiPageCommand {

@@ -63,6 +63,8 @@ pub struct LocalModelRow {
     pub progress: i32,
     pub download_bytes: u64,
     pub name: String,
+    /// The language on its own, when the browser sends it.
+    pub language: String,
     pub error: String,
     pub voice: Option<VoiceModelVariant>,
 }

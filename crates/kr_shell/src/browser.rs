@@ -17,14 +17,19 @@ use kr_core::{
         address::{AddressFlag, AddressSelection},
         address_key::{AddressKey, AddressModifier},
         browser_tools::PermissionDecision,
+        containers::ContainerChoice,
         downloads::DownloadCommand,
         folder::FolderCommand,
         inbox::InboxCommand,
         layout::SidebarToggle,
         library::{LibraryCommand, LibrarySection},
         library_history::LibraryCapabilities,
+        library_media::LibraryMediaView,
         media::MediaCommand,
-        multi_page::split::{MAX_SPLIT_MEMBERS, SplitEdit, SplitLayout},
+        multi_page::{
+            page_drag::TabPageDrag,
+            split::{MAX_SPLIT_MEMBERS, SplitEdit, SplitLayout},
+        },
         navigation::{Disposition, NavCommand},
         onboarding::{ImportData, OnboardingOutcome, OnboardingStep},
         routing::RoutingDraft,
@@ -348,6 +353,12 @@ pub trait Browser: 'static {
         ))
     }
 
+    /// Offers a tab dragged from the tab list to the page. Returns whether the
+    /// tab can join it, or for a drop whether it does.
+    fn drag_tab_over_page(&self, _drag: &TabPageDrag, _cx: &mut App) -> bool {
+        false
+    }
+
     /// Whether the host can persist the first-use Glance choice.
     fn can_answer_glance_prompt(&self) -> bool {
         false
@@ -402,6 +413,10 @@ pub trait Browser: 'static {
     fn save_routing_rule(&self, _draft: &RoutingDraft, _cx: &mut App) -> bool {
         false
     }
+
+    /// Says which files the open Media section shows, how large, and where the
+    /// preview's video plays.
+    fn set_library_media_view(&self, _view: &LibraryMediaView, _cx: &mut App) {}
 
     /// Refreshes the Library download list on window activation (`WindowUpdate::refresh_downloads`).
     fn refresh_downloads(&self, _cx: &mut App) {}
@@ -665,14 +680,21 @@ pub trait Browser: 'static {
         false
     }
 
-    /// Opens a foreground tab in one of `profile`'s containers.
-    fn new_tab_in_container(
-        &self,
-        _space: SpaceId,
-        _profile: ProfileId,
-        _container: &str,
-        _cx: &mut App,
-    ) {
+    /// Opens a blank foreground tab in the chosen container.
+    fn new_tab_in_container(&self, _choice: &ContainerChoice, _cx: &mut App) {}
+
+    /// Whether an address can open in a chosen container.
+    fn can_choose_container(&self) -> bool {
+        false
+    }
+
+    /// Names the container of the tab that the next submitted address opens. On
+    /// an error, that address must not open.
+    fn choose_container(&self, _choice: &ContainerChoice, _cx: &mut App) -> CoreResult {
+        Err(Error::new(
+            ErrorCode::Unsupported,
+            "choose_container unsupported",
+        ))
     }
 
     /// Publishes updated layout preferences from Settings.
@@ -690,6 +712,26 @@ pub trait Browser: 'static {
     /// Whether the browser stores a look for the profile.
     fn can_edit_look(&self) -> bool {
         false
+    }
+
+    /// Reports what the user did in one of the browser's dialogs.
+    fn dialog_action(
+        &self,
+        _dialog: kr_core::core::ids::DialogId,
+        _action: kr_core::model::browser_dialog::DialogAction,
+        _cx: &mut App,
+    ) {
+    }
+
+    /// Reports what the user did in the bar that searches the page.
+    fn find_action(&self, _action: kr_core::model::find_bar::FindAction, _cx: &mut App) {}
+
+    /// Gives the browser the interface's dialog look, for its own dialogs.
+    fn dialog_style_changed(
+        &self,
+        _style: &kr_core::model::dialog_style::DialogStyle,
+        _cx: &mut App,
+    ) {
     }
 
     /// Stores the chosen look and the user's own themes, then publishes them

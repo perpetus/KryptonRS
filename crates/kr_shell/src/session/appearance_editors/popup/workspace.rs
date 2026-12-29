@@ -18,10 +18,12 @@ use kr_ui::{
     tokens::{boost_editor::text_box as header, workspace::dialog},
 };
 
-use super::field::text_box;
 use crate::{
     ShellHost, ShellSession,
-    chrome::content_dialog::{DialogLook, dialog_button, dialog_commands},
+    chrome::{
+        content_dialog::{DialogLook, dialog_button, dialog_commands},
+        text_box::text_box,
+    },
     workspace::icon_picker::WorkspaceIconPicker,
 };
 

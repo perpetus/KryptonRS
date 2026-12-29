@@ -31,6 +31,7 @@ impl InputState {
         let begin_cancel = cancel.clone();
         ExternalFileDrag {
             cancel,
+            picture: None,
             begin: Box::new(move || {
                 let Some(owner) = begin_owner.upgrade() else {
                     return false;

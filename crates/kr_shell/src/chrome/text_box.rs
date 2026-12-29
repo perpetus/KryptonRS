@@ -4,7 +4,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Pixels, SharedString, div};
 use kr_ui::{Appearance, TextInput, Theme, tokens::boost_editor::text_box};
 
-pub(super) fn text_box(
+pub(crate) fn text_box(
     input: &Entity<TextInput>,
     header: Option<SharedString>,
     height: Option<Pixels>,

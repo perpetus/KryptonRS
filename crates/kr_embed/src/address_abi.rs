@@ -9,8 +9,8 @@ use std::{ffi::c_void, mem::size_of, num::NonZeroU32};
 
 use gpui::App;
 use kr_abi_types::{
-    KrAddressEdit, KrNativeFocus, KrResult, KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_OK,
-    KrShellUI, KrStr, KrSuggestion, KrSuggestionClassification,
+    KrAddressEdit, KrNativeFocus, KrRect, KrResult, KrResult_KR_ERR_INVALID_ARGUMENT,
+    KrResult_KR_OK, KrShellUI, KrStr, KrSuggestion, KrSuggestionClassification,
 };
 use kr_core::state::store::Changes;
 use kr_core::{
@@ -27,13 +27,14 @@ use kr_core::{
 };
 
 use crate::{
-    abi_input::{Record, field, owned, records, status, variant},
+    abi_input::{Record, field, owned, records, rect, status, variant},
     browser_abi::OwnedAddressState,
     shell::{Shell, with_live, with_result, with_shell},
 };
 
 pub(super) fn install(table: &mut KrShellUI) {
     table.focus_address = Some(focus_address);
+    table.focus_address_at = Some(focus_address_at);
     table.set_address_text = Some(set_address_text);
     table.dismiss_address = Some(dismiss_address);
     table.set_suggestions = Some(set_suggestions);
@@ -138,6 +139,23 @@ extern "C" fn focus_address(handle: *mut c_void, select_all: bool) {
     });
 }
 
+extern "C" fn focus_address_at(handle: *mut c_void, select_all: bool, anchor: KrRect) {
+    let Some(anchor) = rect(anchor) else {
+        return;
+    };
+    with_shell(handle, (), |shell| {
+        let supports_snapshots = shell.host.supports_suggestion_snapshots();
+        shell.mutate_session(
+            move |store, _| {
+                let effects = store.focus_address_at(select_all, supports_snapshots, anchor);
+                let state = snapshot_address_state(store, &effects);
+                (effects.changes, (effects, state))
+            },
+            |shell, (effects, state), cx| schedule_effects(shell, effects, state, cx),
+        );
+    });
+}
+
 extern "C" fn set_address_text(handle: *mut c_void, value: KrStr, select_all: bool) -> KrResult {
     with_result(handle, |shell| {
         // SAFETY: The host keeps the text live during the call.
@@ -178,7 +196,7 @@ extern "C" fn open_launcher(handle: *mut c_void) {
         let supports_snapshots = shell.host.supports_suggestion_snapshots();
         shell.mutate_session(
             move |store, _| {
-                let outcome = store.open_launcher(supports_snapshots);
+                let outcome = store.open_launcher(None, supports_snapshots);
                 let state = snapshot_address_state(store, &outcome.address);
                 (outcome.address.changes, (outcome, state))
             },

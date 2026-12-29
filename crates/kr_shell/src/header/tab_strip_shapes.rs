@@ -9,7 +9,9 @@ use gpui::{
     SharedString, Stateful, TextRun, Window, canvas, div, point, px,
 };
 use kr_core::{core::ids::FolderId, model::multi_page::split::MAX_SPLIT_MEMBERS};
-use kr_ui::{EllipsisCache, Icon, IconRole, IconView, Theme, tokens::tabs::HORIZONTAL_TABS};
+use kr_ui::{
+    EllipsisCache, HoverFill, Icon, IconRole, IconView, Theme, tokens::tabs::HORIZONTAL_TABS,
+};
 
 use crate::{
     chrome::caption_controls::CaptionControlsCollector,
@@ -168,7 +170,7 @@ pub(crate) fn render_folder_chip(
                 .h(px(chip.pill_h))
                 .px(theme.spacing.tab_padding)
                 .rounded(chip.tab_radius)
-                .hover(move |style| style.bg(hover))
+                .child(HoverFill::button(hover, chip.tab_radius))
                 .flex()
                 .items_center()
                 .gap(h.chevron_gap)

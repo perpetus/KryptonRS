@@ -6,13 +6,19 @@ use gpui::{
     AnyElement, Bounds, Edges, FontWeight, IntoElement as _, Pixels, Point, SharedString,
     SubtreeTransform, div, prelude::*, transformed,
 };
-use kr_core::core::ids::{FolderId, TabId};
+use kr_core::{
+    core::ids::{FolderId, TabId},
+    presentation::folder_guides::FolderGuides,
+};
 use kr_ui::{
     FolderIcon, IconRole, IconSurface, IconView, LiveFolderProviderKind, Theme,
     tokens::tabs::FOLDER,
 };
 
-use super::{row_motion::Placement, tab_drag::DragSlotKey, tab_row::TabRow};
+use super::{
+    folder_guides::folder_guide_lines, row_motion::Placement, space_slide::StillRow,
+    tab_drag::DragSlotKey, tab_row::TabRow,
+};
 
 #[derive(Clone)]
 pub(super) struct FolderArtwork {
@@ -24,6 +30,8 @@ pub(super) struct FolderArtwork {
     pub(super) active: bool,
     pub(super) status: Option<IconRole>,
     pub(super) inset: Pixels,
+    /// The lines of the folders around this one.
+    pub(super) guides: FolderGuides,
     pub(super) icon_only: bool,
 }
 
@@ -73,9 +81,10 @@ impl FolderArtwork {
             .color(theme.chrome_ink.muted)
     }
 
-    fn render(&self, slot_height: Pixels, theme: &Theme) -> AnyElement {
+    pub(super) fn render(&self, slot_height: Pixels, theme: &Theme) -> AnyElement {
         let height = slot_height - theme.spacing.tab_gap;
         div()
+            .relative()
             .h(slot_height)
             .pb(theme.spacing.tab_gap)
             .child(
@@ -88,6 +97,7 @@ impl FolderArtwork {
                         row.child(div().flex_none().child(Self::status_icon(role, theme)))
                     }),
             )
+            .children(folder_guide_lines(self.guides, height, true, theme))
             .into_any_element()
     }
 }
@@ -155,6 +165,18 @@ impl RowExits {
                 artwork: artwork.clone(),
             },
         );
+    }
+
+    /// Hands over what a tab or folder row showed last.
+    pub(super) fn take_still(&mut self, key: DragSlotKey) -> Option<StillRow> {
+        match key {
+            DragSlotKey::Tab(id) => {
+                let row = self.tabs.remove(&id)?.artwork;
+                Some(StillRow::Tab(Box::new(row)))
+            }
+            DragSlotKey::Folder(id) => Some(StillRow::Folder(self.folders.remove(&id)?.artwork)),
+            DragSlotKey::PinnedHeader | DragSlotKey::TodayHeader | DragSlotKey::NewTabRow => None,
+        }
     }
 
     pub(super) fn trim(&mut self, visible: Range<usize>) {

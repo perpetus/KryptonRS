@@ -24,6 +24,8 @@ pub(crate) enum RevealMotion {
     /// Sidebar slides in with `COMPACT_SIDEBAR_SPRING` (250 ms) and hides with
     /// `COMPACT_EASING` (150 ms).
     SidebarSlide,
+    /// Docked sidebar slides in and out with `COMPACT_EASING` (150 ms).
+    DockSlide,
     /// Horizontal compact top bar slides vertically with `COMPACT_TOP_SLIDE` (200 ms).
     TopSlide,
     /// Vertical compact toolbar clips bottom edge & fades with `COMPACT_TOOLBAR` (150 ms).
@@ -108,9 +110,8 @@ impl ChromeRevealState {
         let base_ms = match (motion, revealed) {
             (RevealMotion::TopSlide, _) => COMPACT.top_slide_ms,
             (RevealMotion::SidebarSlide, true) => COMPACT.sidebar_show_ms,
-            (RevealMotion::SidebarSlide, false) | (RevealMotion::Clip, _) => {
-                MotionTokens::KRYPTON.compact_ms
-            }
+            (RevealMotion::SidebarSlide, false)
+            | (RevealMotion::DockSlide | RevealMotion::Clip, _) => MotionTokens::KRYPTON.compact_ms,
         };
         let duration_secs = (base_ms * duration_scale / 1000.0).max(0.0);
         if duration_secs <= 0.0 {
@@ -126,6 +127,12 @@ impl ChromeRevealState {
         self.started_at = Some(Instant::now());
         self.duration_secs = duration_secs;
         true
+    }
+
+    /// Ends a running transition where it was going.
+    pub(crate) const fn finish(&mut self) {
+        self.from = self.to;
+        self.started_at = None;
     }
 
     /// Whether the reveal is open or opening.
@@ -153,7 +160,7 @@ impl ChromeRevealState {
         let visible = self.target_visible || animating;
         let opacity = match self.motion {
             RevealMotion::Clip => progress.clamp(0.0, 1.0),
-            RevealMotion::SidebarSlide | RevealMotion::TopSlide => {
+            RevealMotion::SidebarSlide | RevealMotion::DockSlide | RevealMotion::TopSlide => {
                 if visible {
                     1.0
                 } else {
@@ -196,7 +203,9 @@ impl ChromeRevealState {
     fn ease(&self, t: f32) -> f32 {
         match (self.motion, self.target_visible) {
             (RevealMotion::SidebarSlide, true) => evaluate_samples(&COMPACT_SIDEBAR_SPRING, t),
-            (RevealMotion::SidebarSlide, false) => COMPACT_EASING.evaluate(t),
+            (RevealMotion::SidebarSlide, false) | (RevealMotion::DockSlide, _) => {
+                COMPACT_EASING.evaluate(t)
+            }
             (RevealMotion::TopSlide, _) => COMPACT_TOP_SLIDE.evaluate(t),
             (RevealMotion::Clip, _) => COMPACT_TOOLBAR.evaluate(t),
         }

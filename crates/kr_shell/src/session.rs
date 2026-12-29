@@ -6,19 +6,23 @@
 //! executes host effects and drag intents outside the `Store` borrow.
 
 mod appearance_editors;
+mod browser_dialogs;
 mod chrome_text;
 mod closing;
 mod containers;
 mod dictation;
 mod feed_folder;
+mod find_bar;
 pub(crate) mod inbox;
 pub(crate) mod library;
+mod library_media;
 pub(crate) mod live_folder;
 mod look;
 mod multi_page;
 mod onboarding;
 pub(crate) mod rename;
 pub(crate) mod rename_flyout;
+mod sidebar_slide;
 mod spaces;
 mod tab_commands;
 mod window_buttons;
@@ -77,7 +81,7 @@ use kr_core::{
         container_follow_up::PendingContainerDefault,
         store::{
             Changes, Dirty, MenuUpdate, OpenMenu, Store, WindowUpdate,
-            drag::{SplitDropCommand, TabDrop},
+            drag::{SplitDropCommand, SplitSide, TabDrop},
         },
     },
 };
@@ -186,6 +190,8 @@ pub struct ShellSession {
     library_refresh_pending: bool,
     editors_signal: Entity<DirtySignal>,
     appearance_host: Option<Entity<appearance_editors::AppearanceHost>>,
+    dialogs: browser_dialogs::SessionDialogs,
+    find_bar: find_bar::SessionFindBar,
     settings_signal: Entity<DirtySignal>,
     browser_tools_signal: Entity<DirtySignal>,
     notification_signal: Entity<DirtySignal>,
@@ -221,6 +227,7 @@ pub struct ShellSession {
     /// Tabs behind the open-tab rows of the New Tab menu.
     new_tab_menu_tabs: Vec<TabId>,
     container_default: Option<PendingContainerDefault>,
+    new_container_requested: bool,
     sidebar_menu_keep_open: bool,
     toolbar_menu_keep_open: bool,
     next_space_draft_request: u64,
@@ -238,6 +245,7 @@ pub struct ShellSession {
     /// Where first-run setup's card is going, in window client DIPs.
     onboarding_card: Rect,
     library_placement: library::LibraryPlacement,
+    library_media: library_media::MediaReport,
     library_motion: Entity<crate::library::motion::LibraryMotion>,
     library_origin: Rc<Cell<GpuiPoint<Pixels>>>,
     library_pulse_surfaces: crate::library::PulseSurfaces,
@@ -250,6 +258,7 @@ pub struct ShellSession {
     workspace_ink: Option<ChromeInk>,
     workspace_ink_blend: Option<ChromeInkBlend>,
     caption_controls: Rc<RefCell<CaptionControlsCollector>>,
+    sidebar_slide: sidebar_slide::SidebarSlide,
     sidebar_reveal_state: RevealMeasureState,
     toolbar_reveal_state: RevealMeasureState,
     reveal_subscriptions: Vec<Subscription>,
@@ -577,6 +586,8 @@ impl ShellSession {
             library_refresh_pending: false,
             editors_signal,
             appearance_host: None,
+            dialogs: browser_dialogs::SessionDialogs::default(),
+            find_bar: find_bar::SessionFindBar::default(),
             settings_signal,
             browser_tools_signal,
             notification_signal,
@@ -599,6 +610,7 @@ impl ShellSession {
             folder_menu_serial: 0,
             new_tab_menu_tabs: Vec::new(),
             container_default: None,
+            new_container_requested: false,
             sidebar_menu_keep_open: false,
             toolbar_menu_keep_open: false,
             next_space_draft_request: 0,
@@ -615,6 +627,7 @@ impl ShellSession {
             onboarding_backdrop,
             onboarding_card: Rect::default(),
             library_placement: library::LibraryPlacement::default(),
+            library_media: library_media::MediaReport::default(),
             library_origin: Rc::default(),
             library_pulse_surfaces: Rc::default(),
             library_motion: cx.new(|_| crate::library::motion::LibraryMotion::default()),
@@ -626,6 +639,7 @@ impl ShellSession {
             workspace_ink: None,
             workspace_ink_blend: None,
             caption_controls,
+            sidebar_slide: sidebar_slide::SidebarSlide::default(),
             sidebar_reveal_state: RevealMeasureState::Inactive,
             toolbar_reveal_state: RevealMeasureState::Inactive,
             reveal_subscriptions: Vec::with_capacity(2),
@@ -1177,7 +1191,8 @@ impl ShellSession {
             return revealed;
         }
         let address = self.store.command_bar();
-        window.window.flags.has(WindowFlag::Active)
+        // An open extension popup is the active window, over this one.
+        (window.window.flags.has(WindowFlag::Active) || self.store.extension_popup().is_some())
             && (revealed || (address.open && address.automatic_focus.is_none()))
     }
 
@@ -1365,6 +1380,7 @@ impl ShellSession {
             let host = Rc::clone(&self.host);
             let owner = self.theme_owner;
             cx.defer(move |cx| host.sync_theme_backdrops(owner, cx));
+            self.publish_dialog_style(cx);
         }
     }
 
@@ -1463,7 +1479,7 @@ impl ShellSession {
 
     /// Opens the floating launcher search bar or falls back to new tab (`shell.cpp:522-546`).
     pub fn open_launcher(&mut self, cx: &mut Context<Self>) {
-        run_open_launcher(self, cx);
+        run_open_launcher(self, None, cx);
     }
 
     /// Supplies autocomplete suggestions for an active command-bar query.
@@ -2052,7 +2068,7 @@ impl ShellSession {
                 return;
             }
             Some(open) if open.request.kind == MenuKind::NewTabContainers => {
-                self.open_container_tab(command_id, cx);
+                self.invoke_container_menu(command_id, cx);
                 return;
             }
             _ => {}
@@ -2088,6 +2104,7 @@ impl ShellSession {
         let Some(plan) = plan else {
             return;
         };
+        let brought_over = self.store.drop_changes_space(plan.tab);
         let browser = Rc::clone(&self.browser);
         let weak_self = cx.entity().downgrade();
         cx.defer(move |cx| {
@@ -2102,6 +2119,9 @@ impl ShellSession {
                 .and_then(|session| session.read(cx).store().finish_tab_drop(plan));
             if let Some(mv) = tab_move {
                 browser.move_tab(mv.tab, mv.space, mv.index, cx);
+            }
+            if brought_over {
+                browser.activate_tab(plan.tab, cx);
             }
         });
     }
@@ -2124,9 +2144,13 @@ impl ShellSession {
             return;
         };
         self.apply_changes(changes, cx);
+        let brought_over = self.store.drop_changes_space(tab);
         let browser = Rc::clone(&self.browser);
         cx.defer(move |cx| {
-            drop(browser.folder_command(&cmd, cx));
+            let moved = browser.folder_command(&cmd, cx);
+            if brought_over && moved.is_ok() {
+                browser.activate_tab(tab, cx);
+            }
         });
     }
 
@@ -2152,12 +2176,18 @@ impl ShellSession {
         });
     }
 
-    /// Drops `dragged` onto `target` to create or insert into a split group.
-    pub fn drop_tab_to_split(&self, dragged: TabId, target: TabId, cx: &mut Context<Self>) {
+    /// Drops `dragged` beside `target` to create or insert into a split group.
+    pub fn drop_tab_to_split(
+        &self,
+        dragged: TabId,
+        target: TabId,
+        side: SplitSide,
+        cx: &mut Context<Self>,
+    ) {
         let can_multi_page = self.browser.multi_page_capabilities().splits;
         let Some(split_cmd) = self
             .store
-            .drop_tab_to_split(dragged, target, can_multi_page)
+            .drop_tab_to_split(dragged, target, side, can_multi_page)
         else {
             return;
         };
@@ -2381,6 +2411,7 @@ impl ShellSession {
     /// toolbar, sidebar reveal, toolbar reveal.
     fn backdrop_regions(&self) -> [Rect; SLOT_COUNT] {
         let layout = &self.layout;
+        let sidebar = self.sidebar_layout();
         let clear = self.docked_chrome_clear;
         let caption_bar_active = layout.toolbar_layout == ToolbarLayout::Single
             && !layout.caption_strip.is_empty()
@@ -2388,16 +2419,16 @@ impl ShellSession {
         let pick = |visible: bool, region: Rect| if visible { region } else { Rect::default() };
         [
             pick(
-                layout.sidebar_visible && !layout.sidebar_overlays && !clear,
-                layout.sidebar,
+                sidebar.sidebar_visible && !sidebar.sidebar_overlays && !clear,
+                sidebar.sidebar,
             ),
             pick(
                 layout.toolbar_visible && !layout.toolbar_overlays && !clear,
                 layout.toolbar,
             ),
             pick(
-                layout.sidebar_visible && layout.sidebar_overlays,
-                layout.sidebar,
+                sidebar.sidebar_visible && sidebar.sidebar_overlays,
+                sidebar.sidebar,
             ),
             pick(
                 layout.toolbar_visible && layout.toolbar_overlays || caption_bar_active,
@@ -2880,7 +2911,7 @@ impl ShellSession {
 
     pub(crate) fn region_for(&self, surface: ChromeSurface) -> Rect {
         match surface {
-            ChromeSurface::Sidebar | ChromeSurface::SidebarReveal => self.layout.sidebar,
+            ChromeSurface::Sidebar | ChromeSurface::SidebarReveal => self.sidebar_layout().sidebar,
             ChromeSurface::Toolbar => self.layout.toolbar,
             ChromeSurface::ToolbarReveal => {
                 if self.layout.toolbar_layout == ToolbarLayout::Single
@@ -3211,6 +3242,8 @@ impl ShellSession {
         {
             self.editors_signal.update(cx, |_, cx| cx.notify());
         }
+        self.notify_dialogs(changes, cx);
+        self.notify_find_bar(changes, cx);
 
         if has_any_dirty(
             changes,
@@ -3382,6 +3415,7 @@ impl ShellSession {
         let next_toolbar_reveal = next.toolbar_visible && next.toolbar_overlays;
         let animate_reveal = self.resolved_theme(cx).animations_enabled(cx)
             && self.resolved_theme(cx).customization.motion_speed.scale() > 0.0;
+        self.follow_sidebar(&prev, &next, animate_reveal, cx);
 
         if !next_sidebar_reveal {
             self.sidebar_reveal_state = RevealMeasureState::Inactive;
@@ -3469,13 +3503,14 @@ impl ShellSession {
         };
 
         let layout = self.layout;
+        let sidebar = self.sidebar_layout();
         let space = self.store.workspaces().active();
         let changed_space = self.last_gradient_space.is_some() && self.last_gradient_space != space;
         self.last_gradient_space = space;
         let regions = [
             (
                 &self.sidebar_backdrop,
-                layout.sidebar_visible && !layout.sidebar_overlays && !docked_clear,
+                sidebar.sidebar_visible && !sidebar.sidebar_overlays && !docked_clear,
             ),
             (
                 &self.toolbar_backdrop,
@@ -3483,7 +3518,7 @@ impl ShellSession {
             ),
             (
                 &self.sidebar_reveal_backdrop,
-                layout.sidebar_visible && layout.sidebar_overlays,
+                sidebar.sidebar_visible && sidebar.sidebar_overlays,
             ),
             (
                 &self.toolbar_reveal_backdrop,
@@ -3552,8 +3587,8 @@ impl ShellSession {
         }
         sync(
             &self.sidebar_backdrop,
-            layout.sidebar_visible && !layout.sidebar_overlays && !docked_clear,
-            layout.sidebar,
+            sidebar.sidebar_visible && !sidebar.sidebar_overlays && !docked_clear,
+            sidebar.sidebar,
             cx,
         );
         sync(
@@ -3562,13 +3597,13 @@ impl ShellSession {
             layout.toolbar,
             cx,
         );
-        let sidebar_reveal_active = layout.sidebar_visible && layout.sidebar_overlays;
+        let sidebar_reveal_active = sidebar.sidebar_visible && sidebar.sidebar_overlays;
         let sidebar_compact = matches!(
             layout.compact_mode,
             CompactMode::HideSidebar | CompactMode::HideBoth
         );
         if sidebar_reveal_active {
-            sync(&self.sidebar_reveal_backdrop, true, layout.sidebar, cx);
+            sync(&self.sidebar_reveal_backdrop, true, sidebar.sidebar, cx);
         } else if sidebar_compact && !high_contrast && !client.is_empty() {
             retain_backdrop_surface(
                 &self.sidebar_reveal_backdrop,

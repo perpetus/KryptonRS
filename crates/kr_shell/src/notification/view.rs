@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{Context, MouseButton, Pixels, Render, SharedString, Window, div, px};
 use kr_core::presentation::theme_gradient::ThemeGradient;
 use kr_ui::{
-    ActiveTheme as _, IconRole, IconView,
+    ActiveTheme as _, HoverFill, IconRole, IconView,
     tokens::{chrome::NOTIFICATION, motion::COPY_FEEDBACK_MS},
 };
 
@@ -176,6 +176,7 @@ impl Render for NotificationView {
             })
             .child(div().flex_1().min_w_0().truncate().child(self.text.clone()))
             .when_some(self.share.clone(), |root, share| {
+                let radius = theme.resolve_radius(theme.radii.button);
                 root.child(
                     div()
                         .id("notification-share-link")
@@ -187,8 +188,9 @@ impl Render for NotificationView {
                         .flex()
                         .items_center()
                         .gap(theme.spacing.button_margin)
-                        .rounded(theme.resolve_radius(theme.radii.button))
-                        .hover(|style| style.bg(theme.palette.button_hover))
+                        .relative()
+                        .rounded(radius)
+                        .child(HoverFill::button(theme.palette.button_hover, radius))
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(move |_, _, cx| {
                             let share = share.clone();

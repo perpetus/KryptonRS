@@ -2,16 +2,19 @@
 
 mod address;
 mod appearance_editors;
+mod browser_dialogs;
 mod browser_tools;
 mod command_bar;
 mod containers;
 mod dictation;
 mod downloads;
 pub mod drag;
+mod find_bar;
 mod folders;
 mod inbox;
 mod library;
 mod library_history;
+mod library_media;
 mod media;
 mod menus;
 mod multi_page;
@@ -31,12 +34,14 @@ use crate::{
         workspace_editor::WorkspaceEditorState,
     },
     state::{
+        browser_dialogs::BrowserDialogsState,
         browser_services_state::BrowserServicesState,
         browser_settings_state::BrowserSettingsState,
         browser_tools::{PermissionsState, TasksState},
         command_bar::CommandBarState,
         containers::ContainerState,
         dictation::DictationState,
+        find_bar::FindBarState,
         folder_state::FolderState,
         image_store::ImageStore,
         inbox::InboxState,
@@ -105,6 +110,8 @@ pub enum Dirty {
     PageColor = 1 << 23,
     Containers = 1 << 24,
     Inbox = 1 << 25,
+    Dialogs = 1 << 26,
+    FindBar = 1 << 27,
 }
 
 impl Flag for Dirty {
@@ -146,6 +153,8 @@ pub struct Store {
     local_models: LocalModelsState,
     tasks: TasksState,
     permissions: PermissionsState,
+    dialogs: BrowserDialogsState,
+    find_bar: FindBarState,
     command_bar: CommandBarState,
     dictation: DictationState,
     address_tab_generation: u64,
@@ -213,6 +222,12 @@ impl Store {
     #[must_use]
     pub const fn permissions(&self) -> &PermissionsState {
         &self.permissions
+    }
+
+    /// The browser's open messages and questions.
+    #[must_use]
+    pub const fn dialogs(&self) -> &BrowserDialogsState {
+        &self.dialogs
     }
 
     /// The current native window state and saved chrome settings.

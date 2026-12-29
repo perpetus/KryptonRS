@@ -56,7 +56,22 @@ pub struct TabDragTokens {
     pub move_threshold: f32,
     pub folder_threshold: f32,
     pub split_band_fraction: f32,
+    /// How long the pointer rests on a tab before the tab offers a split.
+    pub split_rest_ms: u64,
+    /// How far in and out of a side of the sidebar a drag asks for the Space
+    /// there.
+    pub space_edge: Pixels,
+    /// The most of a narrow sidebar that each side takes for that.
+    pub space_edge_share: f32,
+    /// How far the pointer comes towards a side before the side counts.
+    pub space_approach: Pixels,
+    /// How long the pointer rests at a side before the Space changes.
+    pub space_rest_ms: u64,
     pub tile_cursor_offset: Pixels,
+    /// Side of the dragged tab's icon tile over a split.
+    pub split_tile: Pixels,
+    /// Room around the dragged tab for its bounce.
+    pub ghost_bleed: Pixels,
     pub shift_ms: f32,
     pub ghost_opacity: f32,
     pub edge_scroll: Pixels,
@@ -74,7 +89,14 @@ pub const TAB_DRAG: TabDragTokens = TabDragTokens {
     move_threshold: 0.5,
     folder_threshold: 0.2,
     split_band_fraction: 0.5,
+    split_rest_ms: 200,
+    space_edge: px(20.0),
+    space_edge_share: 0.125,
+    space_approach: px(8.0),
+    space_rest_ms: 500,
     tile_cursor_offset: px(16.0),
+    split_tile: px(36.0),
+    ghost_bleed: px(4.0),
     shift_ms: 100.0,
     ghost_opacity: 0.85,
     edge_scroll: px(12.0),
@@ -87,6 +109,20 @@ pub struct TabHoverTokens {
     pub show_delay_maximum_ms: u32,
     pub show_delay_standard_extra_ms: u32,
     pub reshow_within_ms: u32,
+    /// How long the card stays after the pointer left its tab, which it also
+    /// does in the gap before the next one.
+    pub linger_ms: u32,
+    pub slide_ms: f32,
+    /// The part of a slide until which a card that turns to another tab keeps
+    /// its speed.
+    pub slide_turns_until: f32,
+    pub enter_ms: f32,
+    pub leave_ms: f32,
+    pub picture_ms: f32,
+    /// How long the last tab's picture stands in for the next one.
+    pub picture_wait_ms: f32,
+    /// How long a tab's highlight takes to come and go.
+    pub highlight_ms: f32,
     pub placeholder_icon_size: Pixels,
     pub width: Pixels,
     pub theme_tint: f32,
@@ -109,6 +145,14 @@ pub const TAB_HOVER: TabHoverTokens = TabHoverTokens {
     show_delay_maximum_ms: 800,
     show_delay_standard_extra_ms: 500,
     reshow_within_ms: 300,
+    linger_ms: 100,
+    slide_ms: 200.0,
+    slide_turns_until: 0.8,
+    enter_ms: 200.0,
+    leave_ms: 150.0,
+    picture_ms: 200.0,
+    picture_wait_ms: 60.0,
+    highlight_ms: 200.0,
     placeholder_icon_size: px(64.0),
     width: px(300.0),
     theme_tint: 0.12,
@@ -183,6 +227,10 @@ pub const TAB_SWITCHER: TabSwitcherTokens = TabSwitcherTokens {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FolderTokens {
     pub indent: Pixels,
+    /// Where the line to the folder's rows starts, from the folder's icon.
+    pub guide_x: Pixels,
+    /// How far that line turns towards the last row's icon.
+    pub guide_turn: Pixels,
     pub size: Pixels,
     pub view_box: f32,
     pub glyph_size: Pixels,
@@ -216,6 +264,8 @@ pub struct FolderTokens {
 /// Default `folder` tokens.
 pub const FOLDER: FolderTokens = FolderTokens {
     indent: px(20.0),
+    guide_x: px(12.0),
+    guide_turn: px(6.0),
     size: px(28.0),
     view_box: 27.0,
     glyph_size: px(11.0),
@@ -273,10 +323,13 @@ pub struct SplitViewTokens {
     pub member_padding: Pixels,
     pub member_content_padding: Pixels,
     pub member_close_min_width: Pixels,
-    pub member_separator_width: Pixels,
-    pub member_separator_height: Pixels,
-    pub member_separator_light: Rgba,
-    pub member_separator_dark: Rgba,
+    /// Border of the box around each tab of a split row.
+    pub member_border_width: Pixels,
+    pub member_border_light: Rgba,
+    pub member_border_dark: Rgba,
+    /// How much of the accent fills the place a dragged tab would take.
+    pub placeholder_fill: f32,
+    pub placeholder_content: f32,
     pub member_icon_size: Pixels,
     pub member_gap: Pixels,
     pub chooser_width: Pixels,
@@ -310,10 +363,11 @@ pub const SPLIT_VIEW: SplitViewTokens = SplitViewTokens {
     member_padding: px(2.0),
     member_content_padding: px(4.0),
     member_close_min_width: px(70.0),
-    member_separator_width: px(1.0),
-    member_separator_height: px(16.0),
-    member_separator_light: argb(0x1A00_0000),
-    member_separator_dark: argb(0x33FF_FFFF),
+    member_border_width: px(1.0),
+    member_border_light: argb(0x1A00_0000),
+    member_border_dark: argb(0x33FF_FFFF),
+    placeholder_fill: 0.4,
+    placeholder_content: 0.7,
     member_icon_size: px(14.0),
     member_gap: px(2.0),
     chooser_width: px(480.0),

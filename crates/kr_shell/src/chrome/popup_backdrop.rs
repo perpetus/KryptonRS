@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use gpui::{App, Global, Window};
 use kr_core::model::appearance::MenuMaterialKind;
+use kr_ui::{combo_box::popup::PopupMaterial, tokens::motion::PopupEntranceMotion};
 
 /// Physical-pixel content rectangle inside an expanded popup window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,7 +41,7 @@ pub trait PopupBackdropHandle {
     fn expects_backdrop(&self, cx: &App) -> bool;
 
     /// Moves the clipped native brush on the same clock as the popup card.
-    fn play_anchor_entrance(&self, _motion: kr_ui::tokens::motion::PopupEntranceMotion) -> bool {
+    fn play_anchor_entrance(&self, _motion: PopupEntranceMotion) -> bool {
         false
     }
 
@@ -53,6 +54,16 @@ pub trait PopupBackdropHandle {
         _hwnd: isize,
     ) -> gpui::Result<Option<Box<dyn gpui::PopupExitBackdrop>>> {
         Ok(None)
+    }
+}
+
+impl PopupMaterial for Box<dyn PopupBackdropHandle> {
+    fn expected(&self, cx: &App) -> bool {
+        self.expects_backdrop(cx)
+    }
+
+    fn play_entrance(&self, motion: PopupEntranceMotion) -> bool {
+        self.play_anchor_entrance(motion)
     }
 }
 

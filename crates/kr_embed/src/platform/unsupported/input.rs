@@ -73,6 +73,8 @@ impl InputState {
         false
     }
     /// No native popup is registered.
+    pub(crate) fn open_popup(&self, _window: NativeWindow, _rests: bool) {}
+    /// No native popup is registered.
     pub(crate) fn set_popup_visible(&self, _window: NativeWindow, _visible: bool) {}
     /// Native editor focus is unavailable.
     pub(crate) fn enter_text_focus(&self, _window: Option<NativeWindow>) {}

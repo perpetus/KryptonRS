@@ -1,9 +1,13 @@
 use std::num::NonZeroU32;
 
-use crate::model::{
-    address::{AddressSelection, address_text_length},
-    navigation::Disposition,
-    suggestions::{Suggestion, SuggestionKey},
+use crate::{
+    core::geometry::Rect,
+    model::{
+        address::{AddressSelection, address_text_length},
+        containers::ContainerChoice,
+        navigation::Disposition,
+        suggestions::{Suggestion, SuggestionKey},
+    },
 };
 
 /// Last command-bar suggestion snapshot presented to the user.
@@ -22,19 +26,32 @@ pub struct CommandBarState {
     pub pointer_open: bool,
     pub typed: bool,
     pub launcher: bool,
+    /// The container that the launcher's tab opens in, if the user picked one.
+    pub container: Option<ContainerChoice>,
     /// The bar searches the open tabs and stays out of the browser's autocomplete.
     pub tab_search: bool,
     pub automatic_focus: Option<u64>,
+    /// The bar of a page in a split that this field covers, in the browser window.
+    pub anchor: Option<Rect>,
     pub text: String,
     pub select_all: bool,
     pub selection: AddressSelection,
     pub edit_revision: u64,
+    /// Rises with every text the browser shows here: the rest of an address it
+    /// recognises, or the text of the highlighted row.
+    pub browser_edits: u64,
+    /// While the browser's text shows, whether nothing had been typed.
+    untyped: Option<bool>,
     pub open_serial: u32,
     request_id: Option<NonZeroU32>,
     next_request: NonZeroU32,
     pub generation: u64,
     suggestions: Vec<Suggestion>,
+    /// The rows that the accepted batch took the place of.
+    replaced: Vec<Suggestion>,
     selected: Option<usize>,
+    /// The row that stays highlighted while a replacement request runs.
+    held_selection: Option<usize>,
     carried_selection: Option<SuggestionKey>,
     suggestion_batch: u64,
     awaiting_first_batch: bool,
@@ -51,18 +68,24 @@ impl Default for CommandBarState {
             pointer_open: false,
             typed: false,
             launcher: false,
+            container: None,
             tab_search: false,
             automatic_focus: None,
+            anchor: None,
             text: String::new(),
             select_all: false,
             selection: AddressSelection::default(),
             edit_revision: 0,
+            browser_edits: 0,
+            untyped: None,
             open_serial: 0,
             request_id: None,
             next_request: NonZeroU32::MIN,
             generation: 0,
             suggestions: Vec::new(),
+            replaced: Vec::new(),
             selected: Some(0),
+            held_selection: None,
             carried_selection: None,
             suggestion_batch: 0,
             awaiting_first_batch: false,
@@ -87,6 +110,9 @@ impl CommandBarState {
 
     /// Opens a new interaction and computes the initial UTF-16 selection.
     pub fn open(&mut self, text: String, select_all: bool, automatic_focus: Option<u64>) {
+        if !self.open {
+            self.anchor = None;
+        }
         self.open = true;
         self.pointer_open = false;
         self.typed = false;
@@ -102,6 +128,7 @@ impl CommandBarState {
             composing: false,
         };
         self.edit_revision = self.edit_revision.wrapping_add(1);
+        self.untyped = None;
         self.clear_suggestions();
         self.carried_selection = None;
         self.selected = Some(0);
@@ -118,6 +145,10 @@ impl CommandBarState {
     /// Changes which suggestions the command bar should request.
     pub fn set_launcher(&mut self, launcher: bool) {
         self.launcher = launcher;
+        self.container = None;
+        if launcher {
+            self.anchor = None;
+        }
     }
 
     /// Records typing for this command bar interaction.
@@ -129,9 +160,11 @@ impl CommandBarState {
     pub fn close(&mut self) {
         if self.open {
             self.open = false;
+            self.anchor = None;
             self.awaiting_first_batch = false;
             self.automatic_focus = None;
             self.launcher = false;
+            self.container = None;
             self.tab_search = false;
             self.clear_suggestions();
         }
@@ -146,6 +179,7 @@ impl CommandBarState {
     #[must_use]
     pub fn set_text(&mut self, text: String) -> NonZeroU32 {
         self.text = text;
+        self.untyped = None;
         self.select_all = false;
         self.begin_query()
     }
@@ -159,6 +193,7 @@ impl CommandBarState {
         {
             self.carried_selection = Some(SuggestionKey::of(row));
         }
+        self.held_selection = self.display_selected();
         self.replacements_pending = true;
         self.generation = 0;
         self.selected = Some(0);
@@ -172,10 +207,31 @@ impl CommandBarState {
     pub fn set_edit(&mut self, text: String, selection: AddressSelection, native: bool) {
         self.text = text;
         self.selection = selection;
+        self.untyped = None;
         self.select_all = false;
         if native {
             self.edit_revision = self.edit_revision.wrapping_add(1);
         }
+    }
+
+    /// Shows text the browser chose. What was typed still owns the rows.
+    pub fn show_browser_edit(&mut self, text: String, selection: AddressSelection) {
+        let untyped = self.nothing_typed();
+        self.set_edit(text, selection, false);
+        self.untyped = Some(untyped);
+        self.browser_edits = self.browser_edits.wrapping_add(1);
+    }
+
+    /// Whether the person has typed nothing, whatever the browser shows.
+    #[must_use]
+    pub fn nothing_typed(&self) -> bool {
+        self.untyped.unwrap_or(self.text.is_empty())
+    }
+
+    /// Whether the browser completed the typed text, and the rest is selected.
+    #[must_use]
+    pub const fn completed(&self) -> bool {
+        self.untyped.is_some() && self.selection.start != self.selection.end
     }
 
     /// Records a normalized dictation voice indicator.
@@ -211,7 +267,7 @@ impl CommandBarState {
                 .or_else(|| suggestions.iter().position(|s| s.is_default))
                 .unwrap_or(0),
         );
-        self.suggestions = suggestions;
+        self.replaced = std::mem::replace(&mut self.suggestions, suggestions);
         self.awaiting_first_batch = false;
         self.replacements_pending = false;
         self.generation = generation;
@@ -222,11 +278,10 @@ impl CommandBarState {
     /// Publishes rows that need no browser reply, keeping the selected row or
     /// starting again at the first.
     pub fn set_local_suggestions(&mut self, suggestions: Vec<Suggestion>, keep_selection: bool) {
+        let request = self.begin_query();
         if !keep_selection {
-            self.clear_suggestions();
             self.carried_selection = None;
         }
-        let request = self.begin_query();
         // Local batches are never older than the rows on screen.
         let _accepted = self.set_suggestions(request, suggestions, 1);
     }
@@ -275,6 +330,24 @@ impl CommandBarState {
         &self.suggestions
     }
 
+    /// The rows shown before the last accepted batch, in their order.
+    #[must_use]
+    pub fn replaced_suggestions(&self) -> &[Suggestion] {
+        &self.replaced
+    }
+
+    /// The highlighted position among the displayed rows. Unlike the
+    /// selection, it stays while a replacement request runs.
+    #[must_use]
+    pub fn display_selected(&self) -> Option<usize> {
+        if self.replacements_pending {
+            self.held_selection
+                .filter(|index| *index < self.suggestions.len())
+        } else {
+            self.selected()
+        }
+    }
+
     /// Selected position when the batch contains it.
     #[must_use]
     pub fn selected(&self) -> Option<usize> {
@@ -294,6 +367,9 @@ impl CommandBarState {
     pub fn set_selection(&mut self, index: Option<usize>) {
         if index.is_none_or(|index| index < self.suggestions().len()) {
             self.selected = index;
+            if index.is_none() {
+                self.held_selection = None;
+            }
         }
     }
 
@@ -335,6 +411,8 @@ impl CommandBarState {
         self.request_id = None;
         self.generation = 0;
         self.suggestions.clear();
+        self.replaced.clear();
+        self.held_selection = None;
         self.replacements_pending = false;
     }
 }

@@ -574,6 +574,9 @@ impl ShellSession {
         if visibility.is_none() && query.is_none() {
             return;
         }
+        if visibility.is_some_and(|change| change.hidden == Some(LibrarySection::Media)) {
+            self.forget_media_view();
+        }
         let browser = Rc::clone(&self.browser);
         let session = cx.weak_entity();
         cx.defer(move |cx| report_library(&*browser, &session, visibility, query, cx));

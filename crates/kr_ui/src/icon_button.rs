@@ -1,22 +1,34 @@
 //! Reusable chrome/toolbar/tab square icon button (`xaml_factory.hpp`,
 //! `icon_view.cpp:559-572`).
 
+mod reveal;
+
+use std::rc::Rc;
+
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, ElementId, IntoElement, Pixels, RenderOnce, Rgba, Role, SharedString, Window,
-    div,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, IntoElement, Pixels, RenderOnce, Rgba,
+    Role, SharedString, Window, div,
 };
 
 use crate::icon::{Icon, IconArtwork, IconSurface, IconView};
-use crate::{ActiveTheme as _, FocusStop, IconPack};
+use crate::{ActiveTheme as _, FocusStop, HoverFill, HoverLink, IconPack};
 
 /// What a click on the button runs.
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A square button showing one vector icon, announced to screen readers by its
 /// localized label.
 #[derive(IntoElement)]
 pub struct IconButton {
+    face: Face,
+    revealed_by: Option<HoverLink>,
+    on_click: Option<ClickHandler>,
+}
+
+/// Everything that decides how the button looks.
+#[derive(Clone, PartialEq)]
+struct Face {
     id: ElementId,
     icon: Icon,
     label: SharedString,
@@ -30,8 +42,7 @@ pub struct IconButton {
     active: bool,
     plain: bool,
     tab_stop: bool,
-    revealed_by: Option<SharedString>,
-    on_click: Option<ClickHandler>,
+    focus: Option<FocusHandle>,
 }
 
 impl IconButton {
@@ -44,19 +55,22 @@ impl IconButton {
         label: impl Into<SharedString>,
     ) -> Self {
         Self {
-            id: id.into(),
-            icon: icon.into(),
-            label: label.into(),
-            size: None,
-            icon_size: None,
-            color: None,
-            artwork: IconArtwork::SelectedPack,
-            pack_override: None,
-            surface: IconSurface::Chrome,
-            enabled: true,
-            active: false,
-            plain: false,
-            tab_stop: false,
+            face: Face {
+                id: id.into(),
+                icon: icon.into(),
+                label: label.into(),
+                size: None,
+                icon_size: None,
+                color: None,
+                artwork: IconArtwork::SelectedPack,
+                pack_override: None,
+                surface: IconSurface::Chrome,
+                enabled: true,
+                active: false,
+                plain: false,
+                tab_stop: false,
+                focus: None,
+            },
             revealed_by: None,
             on_click: None,
         }
@@ -65,42 +79,42 @@ impl IconButton {
     /// Sets the square hit-target size in DIPs (defaults to the theme's button size).
     #[must_use]
     pub fn size(mut self, size: Pixels) -> Self {
-        self.size = Some(size);
+        self.face.size = Some(size);
         self
     }
 
     /// Sets the inner vector icon size in DIPs (defaults to the theme's icon size).
     #[must_use]
     pub fn icon_size(mut self, size: Pixels) -> Self {
-        self.icon_size = Some(size);
+        self.face.icon_size = Some(size);
         self
     }
 
     /// Overrides the icon ink colour (defaults to `theme.chrome_ink.icon`).
     #[must_use]
     pub fn color(mut self, color: Rgba) -> Self {
-        self.color = Some(color);
+        self.face.color = Some(color);
         self
     }
 
     /// Selects whether the icon follows the user's pack or stays fixed on Fluent.
     #[must_use]
     pub fn artwork(mut self, artwork: IconArtwork) -> Self {
-        self.artwork = artwork;
+        self.face.artwork = artwork;
         self
     }
 
     /// Overrides the rendered [`IconPack`].
     #[must_use]
     pub fn pack(mut self, pack: IconPack) -> Self {
-        self.pack_override = Some(pack);
+        self.face.pack_override = Some(pack);
         self
     }
 
     /// Selects the surface for contrast-checked two-tone accents.
     #[must_use]
     pub fn surface(mut self, surface: IconSurface) -> Self {
-        self.surface = surface;
+        self.face.surface = surface;
         self
     }
 
@@ -108,36 +122,43 @@ impl IconButton {
     /// and two-tone accents (`icon_view.cpp:450-463`).
     #[must_use]
     pub fn enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
+        self.face.enabled = enabled;
         self
     }
 
     /// Highlights the button in its active/toggled state.
     #[must_use]
     pub fn active(mut self, active: bool) -> Self {
-        self.active = active;
+        self.face.active = active;
         self
     }
 
     /// Shows the icon alone, with no fill under the pointer.
     #[must_use]
     pub fn plain(mut self) -> Self {
-        self.plain = true;
+        self.face.plain = true;
         self
     }
 
     /// Lets Tab reach the button while it is enabled.
     #[must_use]
     pub fn tab_stop(mut self) -> Self {
-        self.tab_stop = true;
+        self.face.tab_stop = true;
         self
     }
 
-    /// Keeps the button hidden until the pointer is over the element that
-    /// declared `group`.
+    /// Lets Tab reach the button through a focus handle the caller keeps.
     #[must_use]
-    pub fn revealed_by(mut self, group: impl Into<SharedString>) -> Self {
-        self.revealed_by = Some(group.into());
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.face.focus = Some(handle);
+        self.tab_stop()
+    }
+
+    /// Shows the button only with the highlight that holds `link`, and fades
+    /// it along.
+    #[must_use]
+    pub fn revealed_by(mut self, link: HoverLink) -> Self {
+        self.revealed_by = Some(link);
         self
     }
 
@@ -147,16 +168,28 @@ impl IconButton {
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_click = Some(Box::new(handler));
+        self.on_click = Some(Rc::new(handler));
         self
     }
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        match self.revealed_by {
+            Some(link) => reveal::button(self.face, link, self.on_click, window, cx),
+            None => self.face.button(self.on_click, cx),
+        }
+    }
+}
+
+impl Face {
+    fn side(&self, cx: &App) -> Pixels {
+        self.size.unwrap_or_else(|| cx.theme().spacing.button_size)
+    }
+
+    fn button(self, on_click: Option<ClickHandler>, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let hover = theme.palette.button_hover;
-        let pressed = theme.palette.button_pressed;
         let ink = if self.enabled {
             self.color.unwrap_or(theme.chrome_ink.icon)
         } else {
@@ -176,30 +209,36 @@ impl RenderOnce for IconButton {
 
         let radius = theme.resolve_radius(theme.radii.button);
         let stop = self.tab_stop && self.enabled;
+        let lit = self.active && self.enabled;
         let button = div()
-            .id(self.id)
+            .id(self.id.clone())
             .role(Role::Button)
-            .aria_label(self.label)
-            .size(self.size.unwrap_or(theme.spacing.button_size))
+            .aria_label(self.label.clone())
+            .size(self.side(cx))
+            .relative()
             .flex()
             .flex_none()
             .items_center()
             .justify_center()
             .rounded(radius)
-            .when(self.active && self.enabled, |el| el.bg(hover))
+            .when(lit && self.plain, |el| el.bg(hover))
             .when(self.enabled && !self.plain, |el| {
-                el.hover(move |style| style.bg(hover))
-                    .active(move |style| style.bg(pressed))
-            })
-            .when_some(self.revealed_by, |button, group| {
-                button.invisible().group_hover(group, Styled::visible)
+                let fill = HoverFill::button(hover, radius).pressed(theme.palette.button_pressed);
+                el.child(if lit { fill.base(hover) } else { fill })
             })
             .when(self.enabled, |button| {
-                button.when_some(self.on_click, |button, handler| button.on_click(handler))
+                button.when_some(on_click, |button, handler| {
+                    button.on_click(move |event, window, cx| handler(event, window, cx))
+                })
             })
             .child(icon);
         if stop {
-            FocusStop::new(button, radius).into_any_element()
+            let stop = FocusStop::new(button, radius);
+            match self.focus {
+                Some(handle) => stop.handle(handle),
+                None => stop,
+            }
+            .into_any_element()
         } else {
             button.into_any_element()
         }

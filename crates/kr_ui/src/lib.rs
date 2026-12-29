@@ -6,6 +6,7 @@
 //! OS-specific listeners push updates into [`Theme`] from edge crates.
 
 pub mod assets;
+mod check_box;
 pub mod clipboard;
 pub mod color;
 mod color_picker;
@@ -23,6 +24,7 @@ mod focus_ring;
 pub mod focus_stop;
 pub mod folder_icon;
 pub mod fonts;
+mod hover_fill;
 pub mod icon;
 mod icon_button;
 pub mod layout_preview;
@@ -36,6 +38,7 @@ pub mod nav_pane;
 pub mod number_box;
 mod palette;
 pub mod popup_card;
+pub mod popup_entrance;
 pub mod popup_shadow;
 mod progress_ring;
 pub mod radio_card;
@@ -53,8 +56,10 @@ pub mod toggle_switch;
 pub mod tokens;
 mod typography;
 pub mod voice_glow;
+mod wheel_glide;
 
 pub use assets::{IconPack, IconRole, KrAssets, OnboardingArtwork, OnboardingMedia};
+pub use check_box::CheckBox;
 pub use color_picker::ColorPicker;
 pub use combo_box::{ComboBox, ComboBoxItem};
 pub use container_marker::{ContainerMarker, ContainerMarkerOrientation};
@@ -64,6 +69,7 @@ pub use focus_ring::{FocusRing, keyboard_focused};
 pub use focus_stop::FocusStop;
 pub use folder_icon::{FolderIcon, LiveFolderProviderKind};
 pub use fonts::{BundledFontLoader, BundledFontState};
+pub use hover_fill::{HoverFill, HoverLink};
 pub use icon::{Icon, IconAccents, IconArtwork, IconSurface, IconView};
 pub use icon_button::IconButton;
 pub use layout_preview::{

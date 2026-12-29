@@ -116,6 +116,17 @@ pub(crate) fn dismiss_menu_from_input(id: ShellId, menu_id: NonZeroU32) {
     });
 }
 
+/// Closes the open extension popup. A press on the chrome leaves the popup's
+/// window active, so the browser doesn't notice the press itself.
+pub(crate) fn dismiss_extension_popup_from_input(id: ShellId) {
+    let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
+        return;
+    };
+    reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
+        with_live(id, |live| live.host.dismiss_extension_popup(cx));
+    });
+}
+
 pub(crate) fn try_glance_prompt_key(id: ShellId, dismiss: bool) -> bool {
     read_live(id, |shell| {
         reentrancy::with_app_update(&shell.app, |cx| glance_prompt_key(shell, dismiss, cx))

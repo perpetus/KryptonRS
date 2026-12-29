@@ -1,30 +1,182 @@
-//! Settings Local Models panel (rendered inside the Languages page):
-//! translation and voice-typing model catalog with download, remove, and select
-//! actions (`settings_browser.cpp:27-484`).
+//! The translation and voice packs on the Languages page.
+
+mod translation;
+mod voice;
 
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, FontWeight, Role, SharedString, Window, div};
-use kr_core::model::local_models::{
-    LocalModelCommand, LocalModelFlag, LocalModelKind, LocalModelRow, LocalModelsState,
-    VoiceModelSize,
+use gpui::{AnyElement, App, ClickEvent, ElementId, Role, SharedString, Window, div};
+use kr_core::{
+    model::local_models::{
+        LocalModelCommand, LocalModelFlag, LocalModelKind, LocalModelRow, LocalModelsState,
+    },
+    presentation::settings::local_models::{ModelChoices, ModelStatus},
 };
-use kr_ui::{
-    ActiveTheme as _, SettingsCard, SettingsRow, SettingsSectionView, tokens::settings::SETTINGS,
-};
+use kr_ui::{ActiveTheme as _, ComboBox, ComboBoxItem, tokens::settings::SETTINGS};
 
 use super::control_style::{SettingsControlFrame as _, SettingsControlStates as _};
+use super::general::DropdownToggleHandler;
 use super::style::SettingsStyle;
 
 pub(crate) type LocalModelCommandHandler =
     Rc<dyn Fn(LocalModelKind, u32, LocalModelCommand, &mut Window, &mut App)>;
+/// Hears the pack that a dropdown now points at.
+pub(crate) type LocalModelChoiceHandler = Rc<dyn Fn(LocalModelKind, u32, &mut Window, &mut App)>;
 
-const fn voice_size_label_key(size: VoiceModelSize) -> &'static str {
-    match size {
-        VoiceModelSize::Tiny => "settings-voice-tiny",
-        VoiceModelSize::Small => "settings-voice-small",
-        VoiceModelSize::Medium => "settings-voice-medium",
+/// What the two sections need besides the browser's list.
+pub(crate) struct LocalModelsPage<'a> {
+    pub state: &'a LocalModelsState,
+    pub choices: ModelChoices,
+    pub can_manage: bool,
+    pub style: SettingsStyle,
+    pub open_dropdown: Option<&'a SharedString>,
+    pub on_toggle_dropdown: &'a DropdownToggleHandler,
+    pub on_command: &'a LocalModelCommandHandler,
+    pub on_choice: &'a LocalModelChoiceHandler,
+}
+
+/// Translation, then voice typing.
+pub(crate) fn render_local_models(page: &LocalModelsPage<'_>, cx: &App) -> Vec<AnyElement> {
+    let mut sections: Vec<AnyElement> = Vec::new();
+    if page.state.checking {
+        sections.push(
+            div()
+                .text_size(cx.theme().settings_font(SETTINGS.description_size))
+                .text_color(page.style.secondary)
+                .child(kr_i18n::t!("settings-model-checking"))
+                .into_any_element(),
+        );
+    }
+    sections.extend(translation::render(page, cx));
+    sections.extend(voice::render(page, cx));
+    sections
+}
+
+impl LocalModelsPage<'_> {
+    /// A dropdown of packs. Picking one only points the button at it.
+    fn dropdown(
+        &self,
+        id: &'static str,
+        label: SharedString,
+        kind: LocalModelKind,
+        items: impl IntoIterator<Item = (u32, SharedString)>,
+        chosen: u32,
+    ) -> ComboBox {
+        let (packs, items): (Vec<u32>, Vec<ComboBoxItem>) = items
+            .into_iter()
+            .map(|(pack, label)| (pack, ComboBoxItem::option(label)))
+            .unzip();
+        let id = SharedString::new_static(id);
+        let on_toggle = Rc::clone(self.on_toggle_dropdown);
+        let on_choice = Rc::clone(self.on_choice);
+        let toggled = id.clone();
+        ComboBox::new(id.clone(), label, items)
+            .selected(packs.iter().position(|pack| *pack == chosen))
+            .open(self.open_dropdown == Some(&id))
+            .surface_color(self.style.surface)
+            .border_color(self.style.border)
+            .text_color(self.style.foreground)
+            .secondary_color(self.style.secondary)
+            .on_toggle_open(move |next, window, cx| {
+                on_toggle(next.then(|| toggled.clone()), window, cx);
+            })
+            .on_select(move |index, window, cx| {
+                if let Some(pack) = packs.get(index) {
+                    on_choice(kind, *pack, window, cx);
+                }
+            })
+    }
+
+    /// The one button that fits the pack: Download, Use or Remove.
+    fn button(&self, row: &LocalModelRow, cx: &App) -> Option<AnyElement> {
+        let (command, flag, label) = match row.status() {
+            ModelStatus::Downloading(_) => return None,
+            ModelStatus::Missing | ModelStatus::Failed(_) => (
+                LocalModelCommand::Download,
+                LocalModelFlag::CanDownload,
+                kr_i18n::t!("settings-model-download"),
+            ),
+            ModelStatus::Downloaded if row.flags.has(LocalModelFlag::CanSelect) => (
+                LocalModelCommand::Select,
+                LocalModelFlag::CanSelect,
+                kr_i18n::t!("settings-model-use"),
+            ),
+            ModelStatus::InUse | ModelStatus::Downloaded => return self.remove_button(row, cx),
+        };
+        Some(self.command_button(row, command, flag, label, cx))
+    }
+
+    fn remove_button(&self, row: &LocalModelRow, cx: &App) -> Option<AnyElement> {
+        row.flags.has(LocalModelFlag::Installed).then(|| {
+            self.command_button(
+                row,
+                LocalModelCommand::Remove,
+                LocalModelFlag::CanRemove,
+                kr_i18n::t!("settings-model-remove"),
+                cx,
+            )
+        })
+    }
+
+    fn command_button(
+        &self,
+        row: &LocalModelRow,
+        command: LocalModelCommand,
+        flag: LocalModelFlag,
+        label: SharedString,
+        cx: &App,
+    ) -> AnyElement {
+        let enabled = self.can_manage && row.flags.has(flag);
+        let on_command = Rc::clone(self.on_command);
+        let (kind, id, style) = (row.kind, row.id, self.style);
+        let name = match command {
+            LocalModelCommand::Download => "download",
+            LocalModelCommand::Remove => "remove",
+            LocalModelCommand::Select => "use",
+        };
+        div()
+            .id(ElementId::from((
+                ElementId::from((name, id)),
+                match kind {
+                    LocalModelKind::Translation => "translation-pack",
+                    LocalModelKind::Voice => "voice-pack",
+                },
+            )))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .settings_button(&style)
+            .flex()
+            .items_center()
+            .text_size(cx.theme().settings_font(SETTINGS.description_size))
+            .text_color(style.foreground)
+            .when(!enabled, |button| button.opacity(0.45))
+            .when(enabled, |button| {
+                button
+                    .cursor_pointer()
+                    .settings_button_states(&style, 0.86)
+                    .on_click(move |_: &ClickEvent, window, cx| {
+                        on_command(kind, id, command, window, cx);
+                    })
+            })
+            .child(label)
+            .into_any_element()
+    }
+}
+
+/// Where a pack stands, with the size of one that isn't here.
+fn status_text(row: &LocalModelRow) -> SharedString {
+    match row.status() {
+        ModelStatus::InUse => kr_i18n::t!("settings-model-in-use"),
+        ModelStatus::Downloaded => kr_i18n::t!("settings-model-downloaded"),
+        ModelStatus::Downloading(percent) => {
+            kr_i18n::t!("settings-model-downloading-percent", percent = percent)
+        }
+        ModelStatus::Failed(error) => SharedString::from(error.to_owned()),
+        ModelStatus::Missing => kr_i18n::t!(
+            "settings-model-download-size",
+            size = format_bytes(row.download_bytes)
+        ),
     }
 }
 
@@ -43,177 +195,4 @@ fn format_bytes(bytes: u64) -> String {
     } else {
         format!("{} KB", bytes / 1024)
     }
-}
-
-fn model_action_button(
-    id: impl Into<gpui::ElementId>,
-    label: SharedString,
-    enabled: bool,
-    style: SettingsStyle,
-    font_size: gpui::Pixels,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .settings_button(&style)
-        .flex()
-        .items_center()
-        .text_size(font_size)
-        .text_color(style.foreground)
-        .when(!enabled, |el| el.opacity(0.45))
-        .when(enabled, |el| {
-            el.cursor_pointer()
-                .settings_button_states(&style, 0.86)
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    on_click(window, cx);
-                })
-        })
-        .child(label)
-        .into_any_element()
-}
-
-fn render_model_row(
-    row: &LocalModelRow,
-    can_manage: bool,
-    style: SettingsStyle,
-    on_command: &LocalModelCommandHandler,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    let desc_size = theme.settings_font(SETTINGS.description_size);
-    let installed = row.flags.has(LocalModelFlag::Installed);
-    let active = row.flags.has(LocalModelFlag::Active);
-    let can_download = can_manage && row.flags.has(LocalModelFlag::CanDownload);
-    let can_remove = can_manage && row.flags.has(LocalModelFlag::CanRemove);
-    let can_select = can_manage && row.flags.has(LocalModelFlag::CanSelect);
-
-    let mut desc_parts: Vec<String> = Vec::new();
-    if let Some(voice) = &row.voice {
-        desc_parts.push(voice.language_name.clone());
-        desc_parts.push(kr_i18n::text(voice_size_label_key(voice.size)).to_string());
-    }
-    if active {
-        desc_parts.push(kr_i18n::t!("settings-model-active-voice").to_string());
-    } else if installed {
-        desc_parts.push(kr_i18n::t!("settings-model-installed").to_string());
-    } else if row.progress > 0 && row.progress < 100 {
-        desc_parts.push(format!(
-            "{} {}%",
-            kr_i18n::t!("settings-model-downloading"),
-            row.progress
-        ));
-    } else {
-        desc_parts.push(kr_i18n::t!("settings-model-not-installed").to_string());
-    }
-    if row.download_bytes > 0 && !installed {
-        desc_parts.push(format_bytes(row.download_bytes));
-    }
-    if !row.error.is_empty() {
-        desc_parts.push(row.error.clone());
-    }
-
-    let kind = row.kind;
-    let id = row.id;
-    let mut actions = div().flex().flex_row().gap(SETTINGS.row_gap);
-    if can_select && !active {
-        let on_cmd = Rc::clone(on_command);
-        actions = actions.child(model_action_button(
-            ("model-select", id),
-            kr_i18n::t!("settings-model-use-voice"),
-            true,
-            style,
-            desc_size,
-            move |window, cx| on_cmd(kind, id, LocalModelCommand::Select, window, cx),
-        ));
-    }
-    if can_download && !installed {
-        let on_cmd = Rc::clone(on_command);
-        actions = actions.child(model_action_button(
-            ("model-download", id),
-            kr_i18n::t!("settings-model-download"),
-            true,
-            style,
-            desc_size,
-            move |window, cx| on_cmd(kind, id, LocalModelCommand::Download, window, cx),
-        ));
-    }
-    if can_remove && installed {
-        let on_cmd = Rc::clone(on_command);
-        actions = actions.child(model_action_button(
-            ("model-remove", id),
-            kr_i18n::t!("settings-model-remove"),
-            true,
-            style,
-            desc_size,
-            move |window, cx| on_cmd(kind, id, LocalModelCommand::Remove, window, cx),
-        ));
-    }
-
-    SettingsRow::new(
-        SharedString::from(row.name.clone()),
-        style.foreground,
-        style.secondary,
-    )
-    .description(SharedString::from(desc_parts.join(" · ")))
-    .control(actions)
-    .into_any_element()
-}
-
-/// Renders the local translation & voice models section for the Languages page.
-pub(crate) fn render_local_models(
-    state: &LocalModelsState,
-    can_manage: bool,
-    style: SettingsStyle,
-    on_command: &LocalModelCommandHandler,
-    cx: &App,
-) -> Vec<AnyElement> {
-    if !state.checking && state.rows.is_empty() {
-        return Vec::new();
-    }
-    let theme = cx.theme();
-    let desc_size = theme.settings_font(SETTINGS.description_size);
-    let mut sections: Vec<AnyElement> = Vec::new();
-
-    if state.checking {
-        sections.push(
-            div()
-                .text_size(desc_size)
-                .font_weight(FontWeight::NORMAL)
-                .text_color(style.secondary)
-                .child(kr_i18n::t!("settings-model-checking"))
-                .into_any_element(),
-        );
-    }
-
-    let translation_rows: Vec<AnyElement> = state
-        .rows
-        .iter()
-        .filter(|row| row.kind == LocalModelKind::Translation)
-        .map(|row| render_model_row(row, can_manage, style, on_command, cx))
-        .collect();
-    if !translation_rows.is_empty() {
-        sections.push(
-            SettingsSectionView::new(kr_i18n::t!("settings-translation-models"), style.foreground)
-                .child(SettingsCard::new(style.surface, style.border).rows(translation_rows))
-                .into_any_element(),
-        );
-    }
-
-    let voice_rows: Vec<AnyElement> = state
-        .rows
-        .iter()
-        .filter(|row| row.kind == LocalModelKind::Voice)
-        .map(|row| render_model_row(row, can_manage, style, on_command, cx))
-        .collect();
-    if !voice_rows.is_empty() {
-        sections.push(
-            SettingsSectionView::new(kr_i18n::t!("settings-voice-models"), style.foreground)
-                .child(SettingsCard::new(style.surface, style.border).rows(voice_rows))
-                .into_any_element(),
-        );
-    }
-
-    sections
 }

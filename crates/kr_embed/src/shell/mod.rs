@@ -8,15 +8,15 @@ pub(crate) mod session;
 use crate::{
     browser_abi::BrowserCallbacks,
     host::EmbedHost,
+    host_channel::ChannelRegistration,
     input::{HostFocus, InputState},
-    logging::LogRegistration,
     platform::{
         NativeWindow,
         input::InputRegistration,
         native_titlebar::{CaptionFloorSource, NativeTitleBar},
         popup_backdrop, runtime,
     },
-    reentrancy,
+    problems, reentrancy,
     registry::{ShellId, ShellRegistry},
     reveal::RevealController,
     session_browser::EmbedBrowser,
@@ -34,7 +34,6 @@ use std::{
     ffi::c_void,
     mem::ManuallyDrop,
     num::NonZeroU32,
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     time::Instant,
 };
@@ -66,7 +65,7 @@ pub(super) struct Shell {
     pub(super) id: ShellId,
     input: InputRegistration,
     pub(super) app: Rc<ApplicationHandle>,
-    _log: LogRegistration,
+    _channel: ChannelRegistration,
     #[cfg(target_os = "linux")]
     linux_detach_pending: Rc<Cell<bool>>,
 }
@@ -75,7 +74,7 @@ impl Shell {
     pub(crate) fn new(
         id: ShellId,
         frame: NativeWindow,
-        registration: LogRegistration,
+        channel: ChannelRegistration,
         host_focus: Option<HostFocus>,
         host: Rc<BrowserCallbacks>,
         theme: Theme,
@@ -224,7 +223,7 @@ impl Shell {
                 #[cfg(target_os = "linux")]
                 linux_detach_pending: Rc::new(Cell::new(false)),
                 app,
-                _log: registration,
+                _channel: channel,
             })
         }
     }
@@ -381,18 +380,15 @@ fn with_live_shell<T: Copy>(
     failed: T,
     action: impl FnOnce(&Shell) -> T,
 ) -> T {
-    match catch_unwind(AssertUnwindSafe(|| {
+    problems::contain(ShellId::from_opaque(handle), || {
         shell_for(handle).map_or(missing, |shell| action(&shell))
-    })) {
-        Ok(result) => result,
-        Err(payload) => {
-            // Invalidate the instance before releasing native resources. No
-            // later host call should observe a partially updated shell.
-            let _payload = ManuallyDrop::new(payload);
-            exports::destroy(handle);
-            failed
-        }
-    }
+    })
+    .unwrap_or_else(|| {
+        // Invalidate the instance before releasing native resources. No
+        // later host call should observe a partially updated shell.
+        exports::destroy(handle);
+        failed
+    })
 }
 
 pub(super) fn with_result(
@@ -408,12 +404,5 @@ pub(super) fn with_result(
 }
 
 pub(super) fn guard<T>(fallback: T, action: impl FnOnce() -> T) -> T {
-    match catch_unwind(AssertUnwindSafe(action)) {
-        Ok(result) => result,
-        Err(payload) => {
-            // A custom panic payload can itself panic when dropped.
-            let _payload = ManuallyDrop::new(payload);
-            fallback
-        }
-    }
+    problems::contain(None, action).unwrap_or(fallback)
 }

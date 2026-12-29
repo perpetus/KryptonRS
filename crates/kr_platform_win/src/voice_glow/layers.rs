@@ -63,6 +63,9 @@ struct Tint {
 
 pub(super) struct Layers {
     pub(super) metrics: CompositionPropertySet,
+    /// The derived values. Nothing else keeps these sets: an expression reads
+    /// zeros once they are gone, and the light collapses into a corner.
+    _derived: [CompositionPropertySet; 2],
     tints: Vec<Tint>,
     core_stops: [CompositionColorGradientStop; 3],
     halo: DropShadow,
@@ -265,6 +268,7 @@ impl Layers {
         children.InsertAtTop(&ridge_band)?;
         Ok(Self {
             metrics,
+            _derived: [binder.frame, binder.shape],
             tints,
             core_stops,
             halo,

@@ -10,6 +10,7 @@ use crate::model::{
 use crate::presentation::library::{
     dates::{LibraryCalendar, LibraryDayLabel, library_day_label, library_range},
     downloads::{DownloadRow, present_download},
+    media_files::{media_files, media_folders_filtered},
     search::library_search_matches,
 };
 use crate::state::library::LibraryState;
@@ -151,8 +152,6 @@ pub fn resolve_library_headings<'item, 'label>(
 pub struct LibraryRows {
     rows: Vec<RowSource>,
     tiles: Vec<usize>,
-    media_folders: Vec<usize>,
-    selected_folder: Option<usize>,
     today: i64,
     pub loading: bool,
     pub empty: Option<LibraryText>,
@@ -173,8 +172,6 @@ impl LibraryRows {
     ) {
         self.rows.clear();
         self.tiles.clear();
-        self.media_folders.clear();
-        self.selected_folder = None;
         self.loading = false;
         self.empty = None;
         self.media_opt_in = false;
@@ -187,12 +184,9 @@ impl LibraryRows {
         let items = state.items(state.section);
         let when = state.when[state.section.index()];
         match state.section {
-            LibrarySection::Media => self.rebuild_media(
-                items,
-                query,
-                &state.media_folder,
-                flags.has(LibrarySectionFlag::Enabled),
-            ),
+            LibrarySection::Media => {
+                self.rebuild_media(state, flags.has(LibrarySectionFlag::Enabled));
+            }
             LibrarySection::Downloads => {
                 self.rebuild_downloads(state, query, when, calendar, now_unix_seconds);
             }
@@ -219,51 +213,22 @@ impl LibraryRows {
         }
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "Section indices and row indices are generated from these exact section arrays and item slices"
-    )]
-    fn rebuild_media(&mut self, items: &[LibraryItem], query: &str, folder: &str, enabled: bool) {
+    fn rebuild_media(&mut self, state: &LibraryState, enabled: bool) {
         if !enabled {
             self.media_opt_in = true;
             self.loading = false;
             return;
         }
-        for (index, item) in items.iter().enumerate() {
-            if !item.folder_key.is_empty()
-                && !self
-                    .media_folders
-                    .iter()
-                    .any(|&old| items[old].folder_key == item.folder_key)
-            {
-                self.media_folders.push(index);
-            }
-        }
-        if self.media_folders.len() >= 2 {
-            self.selected_folder = self
-                .media_folders
-                .iter()
-                .copied()
-                .find(|&index| items[index].folder_key == folder);
-        }
         self.tiles
-            .extend(items.iter().enumerate().filter_map(|(index, item)| {
-                (self
-                    .selected_folder
-                    .is_none_or(|selected| items[selected].folder_key == item.folder_key)
-                    && item_matches(item, query))
-                .then_some(index)
-            }));
-        self.empty = if self.loading {
-            Some(LibraryText::LibraryMediaLoading)
-        } else if self.tiles.is_empty() {
-            Some(if query.is_empty() && self.selected_folder.is_none() {
-                LibraryText::LibraryMediaEmpty
-            } else {
-                LibraryText::LibraryNoMatches
-            })
-        } else {
+            .extend(media_files(state).map(|(index, _)| index));
+        self.empty = if !self.tiles.is_empty() {
             None
+        } else if self.loading {
+            Some(LibraryText::LibraryMediaLoading)
+        } else if state.query(LibrarySection::Media).is_empty() && !media_folders_filtered(state) {
+            Some(LibraryText::LibraryMediaEmpty)
+        } else {
+            Some(LibraryText::LibraryNoMatches)
         };
     }
 
@@ -387,27 +352,6 @@ impl LibraryRows {
                 LibraryText::LibraryHistoryEmpty
             });
         }
-    }
-
-    /// The folders for the media picker, in the browser's first-seen order.
-    pub fn media_folders<'a>(
-        &'a self,
-        state: &'a LibraryState,
-    ) -> impl Iterator<Item = (&'a str, &'a str)> {
-        self.media_folders
-            .iter()
-            .filter_map(|&index| state.items(LibrarySection::Media).get(index))
-            .map(|item| (item.folder_key.as_str(), item.folder_name.as_str()))
-    }
-
-    /// Selected media filter only when at least two folders exist.
-    #[must_use]
-    pub fn selected_media_folder<'a>(&self, state: &'a LibraryState) -> Option<&'a str> {
-        let index = self.selected_folder?;
-        state
-            .items(LibrarySection::Media)
-            .get(index)
-            .map(|item| item.folder_key.as_str())
     }
 
     /// Media tiles in the browser's order after the local filters.

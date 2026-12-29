@@ -1,8 +1,10 @@
 //! Models and synchronous rules for more than one visible page.
 
 pub mod glance;
+pub mod page_drag;
 pub mod split;
 pub mod split_layout;
+mod split_tree;
 
 /// An invalid multi-page request leaves the current state intact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

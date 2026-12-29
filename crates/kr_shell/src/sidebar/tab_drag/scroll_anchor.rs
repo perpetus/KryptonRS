@@ -54,19 +54,33 @@ impl DropScrollAnchor {
             .find(|(_, row)| row.slot_key() == key)
     }
 
-    /// Keep the current row stable after an accepted publication. A scroll
-    /// or workspace switch wins over a late host response.
+    /// Keeps the current row stable once the dragged item found its place.
     pub(crate) fn apply(
         &self,
         rows: &[DisplayedRow],
         scroll: &ScrollHandle,
         space: Option<SpaceId>,
     ) -> bool {
-        if self.space != space || self.offset != scroll.offset() {
-            return true;
-        }
-        if self.before == Self::find(rows, self.dragged) {
+        if self.space == space
+            && self.offset == scroll.offset()
+            && self.before == Self::find(rows, self.dragged)
+        {
             return false;
+        }
+        self.hold(rows, scroll, space);
+        true
+    }
+
+    /// Keeps the current row stable across any publication. A scroll or
+    /// workspace switch wins over a late host response.
+    pub(crate) fn hold(
+        &self,
+        rows: &[DisplayedRow],
+        scroll: &ScrollHandle,
+        space: Option<SpaceId>,
+    ) {
+        if self.space != space || self.offset != scroll.offset() {
+            return;
         }
         if let Some((current, _)) = Self::find(rows, self.key)
             && current != self.previous
@@ -83,6 +97,5 @@ impl DropScrollAnchor {
                 },
             ));
         }
-        true
     }
 }

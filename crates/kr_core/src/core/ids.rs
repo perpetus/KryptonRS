@@ -49,4 +49,6 @@ define_ids! {
     DownloadId,
     MediaId,
     LibraryItemId,
+    /// Never reused within a window.
+    DialogId,
 }

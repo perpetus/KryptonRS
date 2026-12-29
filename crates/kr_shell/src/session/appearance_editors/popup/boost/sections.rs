@@ -21,7 +21,8 @@ use kr_ui::{
     },
 };
 
-use super::super::field;
+use crate::chrome::text_box::text_box;
+
 use super::{
     BoostEditor, ColorRole, MATCH_KINDS, Section,
     button::{Action, ButtonLook},
@@ -214,7 +215,7 @@ impl BoostEditor {
             Section::ColorSettings => self.color_settings(cx),
             Section::Size => self.size_section(cx),
             Section::Case => self.case_section(look, window, cx),
-            Section::Code => field::text_box(&self.css, None, Some(tokens::CODE_HEIGHT), theme),
+            Section::Code => text_box(&self.css, None, Some(tokens::CODE_HEIGHT), theme),
             Section::Color(role) => self.color_section(role, look, window, cx),
         };
         div()
@@ -283,13 +284,8 @@ impl BoostEditor {
             .flex()
             .flex_col()
             .gap(px(metrics::GAP / 2.0))
-            .child(field::text_box(
-                &self.name,
-                Some(t!("boost-name")),
-                None,
-                theme,
-            ))
-            .child(field::text_box(
+            .child(text_box(&self.name, Some(t!("boost-name")), None, theme))
+            .child(text_box(
                 &self.pattern,
                 Some(t!("boost-site-or-url-pattern")),
                 None,

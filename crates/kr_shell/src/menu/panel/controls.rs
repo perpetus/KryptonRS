@@ -218,6 +218,7 @@ fn render_labelled_controls(
             CommandOptions {
                 margin_override: Some((px(0.0), px(0.0))),
                 flex_grow: true,
+                state_icon: true,
                 ..CommandOptions::default()
             },
             false,

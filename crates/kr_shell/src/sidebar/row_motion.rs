@@ -16,7 +16,9 @@ use kr_ui::{
 use super::{
     drop_publication::Destination,
     row_exit::{ExitRow, RowExits},
-    tab_drag::{DisplayedRow, DragSlotKey, DragSource, DropTarget, TabDragState},
+    row_faces::StillDivider,
+    space_slide::{LeavingRow, StillRow},
+    tab_drag::{DisplayedRow, DragSlotKey, TabDragState},
 };
 
 #[derive(Clone, Copy)]
@@ -140,6 +142,33 @@ impl RowTransition {
     }
 }
 
+/// Rows that left the list for the pointer, or came back to it.
+#[derive(Clone, Copy)]
+pub(super) struct Relisted {
+    /// Their index, in the list that has them.
+    pub(super) at: usize,
+    pub(super) count: usize,
+    pub(super) returned: bool,
+    /// How far the shorter list scrolled down to stay filled.
+    pub(super) slid: Pixels,
+}
+
+impl Relisted {
+    /// Where a row that wasn't in view comes from, and its opacity there.
+    fn entrance(self, index: usize, height: Pixels) -> (Pixels, f32) {
+        let extent = height * self.count;
+        if index < self.at {
+            (-self.slid, 1.0)
+        } else if !self.returned {
+            (extent - self.slid, 1.0)
+        } else if index < self.at + self.count {
+            (Pixels::ZERO, 0.0)
+        } else {
+            (-extent, 1.0)
+        }
+    }
+}
+
 struct DropPublication {
     generation: u64,
     expires: Instant,
@@ -229,6 +258,34 @@ impl RowMotion {
         capture(&mut self.before, &self.active, rows, scroll, now);
     }
 
+    /// Hands over the rows as they were before this publication, placed from the
+    /// list's origin. The motion has to stop after it.
+    pub(super) fn take_shown(
+        &mut self,
+        list: Point<Pixels>,
+        divider: StillDivider,
+    ) -> Vec<LeavingRow> {
+        let exits = &mut self.exits;
+        self.before
+            .drain(..)
+            .filter_map(|old| {
+                let still = match old.key() {
+                    key @ (DragSlotKey::Tab(_) | DragSlotKey::Folder(_)) => {
+                        exits.take_still(key)?
+                    }
+                    DragSlotKey::PinnedHeader => StillRow::PinnedHeading,
+                    DragSlotKey::TodayHeader => StillRow::Divider(divider),
+                    DragSlotKey::NewTabRow => StillRow::NewTab,
+                };
+                Some(LeavingRow {
+                    still,
+                    origin: old.origin - list,
+                    opacity: old.opacity,
+                })
+            })
+            .collect()
+    }
+
     pub(super) fn promoted_tab(
         &self,
         store: &Store,
@@ -267,16 +324,11 @@ impl RowMotion {
             return None;
         }
         capture(&mut self.dropped, &self.active, rows, scroll, now);
-        let grab = if drag.show_tile {
-            drag.tile_grab
-        } else {
-            drag.row_grab
-        };
         self.pending = Some(DropPublication {
             generation: self.generation,
             expires: now + lifetime,
             destination,
-            ghost_origin: drag.pointer - point(px(grab.x), px(grab.y)),
+            ghost_origin: drag.ghost_origin(),
         });
         for transition in &mut self.active {
             let pose = transition.sample(now);
@@ -310,6 +362,19 @@ impl RowMotion {
         true
     }
 
+    /// Whether the browser made the move that a drop asked for.
+    pub(super) fn landed(&self, store: &Store, now: Instant) -> bool {
+        self.accepted(store, now).is_some()
+    }
+
+    fn accepted(&self, store: &Store, now: Instant) -> Option<&DropPublication> {
+        self.pending.as_ref().filter(|drop| {
+            drop.expires > now
+                && drop.generation == self.generation
+                && drop.destination.matches(store)
+        })
+    }
+
     pub(super) fn publish(
         &mut self,
         rows: &[DisplayedRow],
@@ -319,14 +384,9 @@ impl RowMotion {
         now: Instant,
     ) -> DropUpdate {
         let accepted = self
-            .pending
-            .as_ref()
-            .filter(|drop| {
-                drop.expires > now
-                    && drop.generation == self.generation
-                    && drop.destination.matches(store)
-            })
+            .accepted(store, now)
             .map(|drop| (drop.destination, drop.ghost_origin));
+        let joined = accepted.and_then(|(destination, _)| destination.joined());
         let removed = self
             .pending
             .as_ref()
@@ -393,12 +453,17 @@ impl RowMotion {
                 .iter()
                 .find(|exit| exit.first.key() == key)
                 .map(|exit| exit.sample(now, theme));
-            let dropped = accepted.filter(|(destination, _)| destination.key() == key);
+            let dropped = accepted.filter(|(destination, _)| destination.key() == Some(key));
+            // The split's row stays where the tab that took the drop was.
+            let joined = joined.filter(|tab| shows(row, *tab));
             let (from, opacity, timing, clip) = if let Some((_, origin)) = dropped {
                 (origin - last, 1.0, Timing::Drop, None)
             } else if let Some(exit) = reversed {
                 (exit.origin - last, exit.opacity, Timing::FolderOpen, None)
-            } else if let Some(first) = previous.iter().find(|old| old.key() == key) {
+            } else if let Some(first) = previous
+                .iter()
+                .find(|old| joined.map_or_else(|| old.key() == key, |tab| shows(old.row, tab)))
+            {
                 let timing = if accepted.is_some() {
                     Timing::Drop
                 } else if matches!(key, DragSlotKey::Tab(_)) && first.pinned != (index < boundary) {
@@ -451,7 +516,7 @@ impl RowMotion {
             }
         }
         std::mem::swap(&mut self.active, &mut self.next);
-        self.update_exits(rows, scroll, now, folder_timing, geometry.height);
+        self.update_exits(rows, scroll, now, folder_timing, geometry.height, joined);
         if accepted.is_some() || removed {
             self.supersede_drop();
         }
@@ -473,6 +538,7 @@ impl RowMotion {
         now: Instant,
         folder_timing: Option<Timing>,
         height: Pixels,
+        joined: Option<TabId>,
     ) {
         let viewport = ExitViewport::new(scroll, self.scale);
         if self.exit_view != Some(viewport) {
@@ -492,7 +558,8 @@ impl RowMotion {
                     && self
                         .pending
                         .as_ref()
-                        .is_none_or(|drop| drop.destination.key() != old.key())
+                        .is_none_or(|drop| drop.destination.key() != Some(old.key()))
+                    && !joined.is_some_and(|tab| shows(old.row, tab))
             })
             .peekable();
 
@@ -533,83 +600,37 @@ impl RowMotion {
         self.exit_view = Some(viewport);
     }
 
-    pub(super) fn track_drag(
+    /// Moves the rows around those that left the list for the pointer, or came
+    /// back to it. `before_publication` saw where the rows were.
+    pub(super) fn regroup(
         &mut self,
         rows: &[DisplayedRow],
         scroll: &ScrollHandle,
-        drag: &TabDragState,
+        change: Relisted,
         theme: &Theme,
         now: Instant,
     ) {
         let Some(geometry) = ListGeometry::new(scroll) else {
+            self.stop();
             return;
         };
-        let moved = drag.source.and_then(|source| {
-            let (index, row) = find(rows, source_key(source))?;
-            let first_after = index + 1;
-            let end = if let DisplayedRow::Folder { depth, .. } = row {
-                first_after
-                    + rows
-                        .iter()
-                        .skip(first_after)
-                        .take_while(|child| {
-                            child.depth().is_some_and(|child_depth| child_depth > depth)
-                        })
-                        .count()
-            } else {
-                first_after
-            };
-            Some(index..end)
-        });
-        let destination = match drag.target {
-            DropTarget::List { position, .. } => Some(position),
-            DropTarget::Folder { folder } if matches!(drag.source, Some(DragSource::Folder(_))) => {
-                find(rows, DragSlotKey::Folder(folder)).and_then(|(index, row)| {
-                    let DisplayedRow::Folder {
-                        collapsed: false, ..
-                    } = row
-                    else {
-                        return None;
-                    };
-                    // The middle band on an expanded folder inserts before
-                    // its first child. Retain the hover highlight itself.
-                    Some(index + 1)
-                })
-            }
-            DropTarget::None
-            | DropTarget::Essentials { .. }
-            | DropTarget::Folder { .. }
-            | DropTarget::Split { .. }
-            | DropTarget::SplitBlocked { .. } => None,
-        };
-        self.next.clear();
         let duration = Timing::Drag.duration(theme);
+        self.next.clear();
         for (index, &row) in geometry.visible(rows) {
-            let mut to = Point::default();
-            if let Some((moved, destination)) = moved.as_ref().zip(destination) {
-                let extent = geometry.height * moved.len();
-                if (destination..moved.start).contains(&index) {
-                    to.y = extent;
-                } else if (moved.end..destination).contains(&index) {
-                    to.y = -extent;
-                }
-            }
             let key = row.slot_key();
-            let existing = self.active.iter().find(|motion| motion.key == key).copied();
-            if let Some(existing) = existing
-                && existing.to == to
-            {
-                self.next.push(existing);
-                continue;
-            }
-            let sampled =
-                existing.map_or_else(SubtreeTransform::default, |motion| motion.sample(now));
-            if sampled.offset != to || sampled.opacity < 1.0 {
+            let (from, opacity) = self.before.iter().find(|old| old.key() == key).map_or_else(
+                || {
+                    let (y, opacity) = change.entrance(index, geometry.height);
+                    (point(Pixels::ZERO, y), opacity)
+                },
+                |old| (old.origin - geometry.origin(index), old.opacity),
+            );
+            if from != Point::default() || opacity < 1.0 {
                 self.next.push(RowTransition {
                     key,
-                    from: sampled.offset,
-                    to,
-                    opacity: sampled.opacity,
+                    from,
+                    to: Point::default(),
+                    opacity,
                     target_opacity: 1.0,
                     start: now,
                     duration,
@@ -726,9 +747,33 @@ fn pinned_boundary(rows: &[DisplayedRow]) -> usize {
         .unwrap_or_default()
 }
 
-fn source_key(source: DragSource) -> DragSlotKey {
-    match source {
-        DragSource::Tab(id) | DragSource::Essential(id) => DragSlotKey::Tab(id),
-        DragSource::Folder(id) => DragSlotKey::Folder(id),
+/// Whether `tab` is in this row, by itself or in its split.
+fn shows(row: DisplayedRow, tab: TabId) -> bool {
+    matches!(row, DisplayedRow::Tab { id, split_panes, .. }
+        if id == tab || split_panes.contains(&Some(tab)))
+}
+
+/// Where a row is in the window, whether or not the list shows it.
+pub(super) fn row_origin(
+    rows: &[DisplayedRow],
+    key: DragSlotKey,
+    scroll: &ScrollHandle,
+) -> Option<Point<Pixels>> {
+    let (index, _) = find(rows, key)?;
+    Some(ListGeometry::new(scroll)?.origin(index))
+}
+
+/// Keeps a list of `rows` filled after some left it. Returns how far its rows
+/// moved down.
+pub(super) fn keep_filled(rows: usize, scroll: &ScrollHandle) -> Pixels {
+    let Some(geometry) = ListGeometry::new(scroll) else {
+        return Pixels::ZERO;
+    };
+    let furthest = (geometry.height * rows - geometry.viewport_height).max(Pixels::ZERO);
+    let offset = scroll.offset();
+    let filled = offset.y.max(-furthest);
+    if filled != offset.y {
+        scroll.set_offset(point(offset.x, filled));
     }
+    filled - offset.y
 }

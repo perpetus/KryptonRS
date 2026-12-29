@@ -18,7 +18,7 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, Icon, IconButton, IconView, TextInput, TextInputPolicy,
+    ActiveTheme as _, HoverFill, Icon, IconButton, IconView, TextInput, TextInputPolicy,
     color::with_opacity,
     tokens::{
         library::{LIBRARY, LIBRARY_HISTORY},
@@ -332,6 +332,7 @@ impl SearchHeader {
                         .id("library-filter-button")
                         .role(Role::Button)
                         .aria_label(label.clone())
+                        .relative()
                         .flex()
                         .flex_none()
                         .h_full()
@@ -339,8 +340,7 @@ impl SearchHeader {
                         .gap(LIBRARY_LIST.control_gap)
                         .px(LIBRARY_LIST.control_padding)
                         .rounded(radius)
-                        .bg(colors.pill)
-                        .hover(move |style| style.bg(hover))
+                        .child(HoverFill::button(hover, radius).base(colors.pill))
                         .font_weight(FontWeight::MEDIUM)
                         .on_click(cx.listener(|this, _, _, cx| this.press_button(cx)))
                         .child(
@@ -355,6 +355,9 @@ impl SearchHeader {
 
     fn render_filter_header(&self, colors: LibraryColors, cx: &Context<Self>) -> gpui::Div {
         let hover = colors.pill_hover;
+        let radius = cx
+            .theme()
+            .corner(|corners| corners.field, LIBRARY_LIST.control_radius);
         let title = match self.section {
             LibrarySection::Routing => {
                 if self
@@ -386,14 +389,11 @@ impl SearchHeader {
                         .id("library-filter-done")
                         .role(Role::Button)
                         .aria_label(t!("library-filter-done"))
+                        .relative()
                         .px(LIBRARY_LIST.chip_padding_inline)
                         .py(LIBRARY_LIST.done_padding_block)
-                        .rounded(
-                            cx.theme()
-                                .corner(|corners| corners.field, LIBRARY_LIST.control_radius),
-                        )
-                        .bg(colors.pill)
-                        .hover(move |style| style.bg(hover))
+                        .rounded(radius)
+                        .child(HoverFill::button(hover, radius).base(colors.pill))
                         .font_weight(FontWeight::SEMIBOLD)
                         .on_click(cx.listener(|this, _, _, cx| this.set_filters_open(false, cx)))
                         .child(t!("library-filter-done")),
@@ -471,26 +471,25 @@ impl SearchHeader {
                                         })
                                         .px(LIBRARY_LIST.chip_padding_inline)
                                         .py(LIBRARY_LIST.chip_padding_block)
+                                        .relative()
                                         .rounded(radius)
-                                        .bg(background)
+                                        .child(
+                                            HoverFill::button(hover, radius)
+                                                .base(background)
+                                                .enabled(option.enabled && !option.active),
+                                        )
                                         .child(label)
                                         .when(option.enabled, |el| {
-                                            el.when(!option.active, |el| {
-                                                el.hover(move |style| style.bg(hover))
-                                            })
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    let change = change.clone();
-                                                    let session = this.session.clone();
-                                                    cx.defer(move |cx| {
-                                                        let _closed =
-                                                            session.update(cx, |session, cx| {
-                                                                session
-                                                                    .set_library_filter(change, cx);
-                                                            });
-                                                    });
-                                                }),
-                                            )
+                                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                                let change = change.clone();
+                                                let session = this.session.clone();
+                                                cx.defer(move |cx| {
+                                                    let _closed =
+                                                        session.update(cx, |session, cx| {
+                                                            session.set_library_filter(change, cx);
+                                                        });
+                                                });
+                                            }))
                                         })
                                         .when(!option.enabled, |el| {
                                             el.opacity(LIBRARY_LIST.disabled_opacity)

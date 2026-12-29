@@ -14,9 +14,9 @@ use crate::{
     address_abi,
     browser_abi::BrowserCallbacks,
     browser_tools_abi,
+    host_channel::ChannelRegistration,
     input::HostFocus,
-    logging::{self, LogRegistration},
-    menu_abi, navigation_abi, notification_abi,
+    logging, menu_abi, navigation_abi, notification_abi,
     platform::{self, input, runtime},
     reentrancy,
     registry::ShellId,
@@ -162,14 +162,15 @@ unsafe fn create(params: *const KrCreateParams, out: *mut KrShellUI) -> KrResult
             }
         }
     };
+    logging::install();
     // SAFETY: A supplied browser table and its callback context follow the create contract.
-    let registration = unsafe { LogRegistration::install(browser) };
+    let channel = unsafe { ChannelRegistration::install(id, browser) };
     // SAFETY: The same browser table and context remain live for the shell lifetime.
     let host_focus = unsafe { HostFocus::from_browser(browser) };
     match Shell::new(
         id,
         parent,
-        registration,
+        channel,
         host_focus,
         Rc::new(host),
         theme,
@@ -216,6 +217,8 @@ unsafe fn create(params: *const KrCreateParams, out: *mut KrShellUI) -> KrResult
             crate::containers_abi::install(&mut table);
             address_abi::install(&mut table);
             browser_tools_abi::install(&mut table);
+            crate::dialogs_abi::install(&mut table);
+            crate::find_abi::install(&mut table);
             notification_abi::install(&mut table);
             url_drop_target::install(&mut table);
             crate::downloads_abi::install(&mut table);

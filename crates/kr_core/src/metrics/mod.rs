@@ -12,6 +12,7 @@ pub mod library;
 pub mod live_folder;
 pub mod loading_progress;
 pub mod look;
+pub mod media_preview;
 pub mod multi_page;
 pub mod onboarding;
 pub mod popup;

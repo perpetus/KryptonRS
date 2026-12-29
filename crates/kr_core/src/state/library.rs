@@ -14,6 +14,7 @@ use crate::model::{
     media::{MediaFlag, MediaSession},
     routing::{RoutingDraft, RoutingEditorState},
 };
+use crate::state::media_preview::{MediaFolders, MediaPreview};
 
 const SECTIONS: [LibrarySection; LIBRARY_SECTION_COUNT] = [
     LibrarySection::Media,
@@ -49,7 +50,8 @@ pub struct LibraryState {
     pub history: LibraryHistoryState,
     pub when: [LibraryWhen; LIBRARY_SECTION_COUNT],
     pub download_groups: DownloadGroupSet,
-    pub media_folder: String,
+    pub media_folders: MediaFolders,
+    pub media_preview: Option<MediaPreview>,
     pub confirmation: Option<LibraryConfirmation>,
     pub confirmation_serial: u64,
     pub routing_editor: RoutingEditorState,
@@ -84,7 +86,8 @@ impl Default for LibraryState {
             history: LibraryHistoryState::default(),
             when: [LibraryWhen::AnyTime; LIBRARY_SECTION_COUNT],
             download_groups: DownloadGroupSet::default(),
-            media_folder: String::new(),
+            media_folders: MediaFolders::default(),
+            media_preview: None,
             confirmation: None,
             confirmation_serial: 0,
             routing_editor: RoutingEditorState::default(),
@@ -302,6 +305,7 @@ impl LibraryState {
             .remove(&id)
             .ok_or_else(|| Error::new(ErrorCode::NotFound, "Unknown library item"))?;
         self.items[section.index()].retain(|item| item.id != id);
+        self.media_preview.take_if(|preview| preview.item == id);
         self.changed();
         Ok(())
     }
@@ -321,6 +325,7 @@ impl LibraryState {
             if !self.hidden(section) {
                 if self.section != section {
                     self.confirmation = None;
+                    self.media_preview = None;
                 }
                 self.section = section;
             }
@@ -344,6 +349,7 @@ impl LibraryState {
             self.open = false;
             self.background_opens = 0;
             self.confirmation = None;
+            self.media_preview = None;
             self.routing_editor.open = false;
             self.changed();
         }

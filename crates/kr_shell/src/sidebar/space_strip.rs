@@ -13,16 +13,17 @@ use std::{
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, DispatchPhase, Entity, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Role, ScrollDelta, ScrollEvent,
-    ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, canvas, div, point, px,
+    AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Entity, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Rgba, Role, ScrollDelta,
+    ScrollEvent, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window, canvas, div,
+    point, px,
 };
 use kr_core::{
     core::ids::SpaceId,
     model::{layout::LayoutFlag, menu::MenuKind, space::Space},
 };
 use kr_ui::{
-    ActiveTheme as _, ChromeInk, FocusStop,
+    ActiveTheme as _, ChromeInk, FocusStop, HoverFill,
     tokens::{
         chrome::NARROW_RAIL_SPACE_GLYPH,
         motion::{SIDEBAR_DRAG_SHIFT_MS, curves},
@@ -67,6 +68,9 @@ pub(crate) struct SpaceStrip {
     row: Rc<Cell<Bounds<Pixels>>>,
     drag: Option<SpaceDrag>,
     slides: Vec<Slide>,
+    /// The Space whose icon was clicked, or that a drag went on to, until the
+    /// browser shows it.
+    clicked: Option<SpaceId>,
     /// The release that ended a drag is not a click on the icon under it.
     swallow_click: bool,
     escape: Option<Subscription>,
@@ -88,6 +92,7 @@ impl SpaceStrip {
             row: Rc::default(),
             drag: None,
             slides: Vec::new(),
+            clicked: None,
             swallow_click: false,
             escape: None,
             drop_wait: None,
@@ -317,10 +322,22 @@ impl SpaceStrip {
         cx.notify();
     }
 
-    fn select(&mut self, space: SpaceId, cx: &mut Context<Self>) {
+    /// Lets the list slide to `space`, as after a click on its icon.
+    pub(super) const fn slide_to(&mut self, space: SpaceId) {
+        self.clicked = Some(space);
+    }
+
+    /// The Space a click asked for, once.
+    pub(super) const fn take_clicked(&mut self) -> Option<SpaceId> {
+        self.clicked.take()
+    }
+
+    fn select(&mut self, space: SpaceId, event: &ClickEvent, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.swallow_click) {
             return;
         }
+        // The keyboard switches at once.
+        self.clicked = matches!(event, ClickEvent::Mouse(_)).then_some(space);
         let browser = Rc::clone(&self.browser);
         cx.defer(move |cx| browser.select_space(space, cx));
     }
@@ -383,18 +400,22 @@ impl SpaceStrip {
             .items_center()
             .justify_center()
             .rounded(radius)
-            .when(active && high_contrast, |el| {
-                el.bg(theme.palette.tab_active)
-            })
-            .when(carried, |el| el.bg(hover))
-            .when(!self.dragging(), |el| {
-                el.hover(move |style| style.bg(hover))
-            })
+            .child(
+                HoverFill::button(hover, radius)
+                    .base(if carried {
+                        hover
+                    } else if active && high_contrast {
+                        theme.palette.tab_active
+                    } else {
+                        Rgba::default()
+                    })
+                    .enabled(!self.dragging()),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event, _, cx| this.press(id, event, cx)),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
+            .on_click(cx.listener(move |this, event, _, cx| this.select(id, event, cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event, _, cx| this.open_menu(id, event, cx)),

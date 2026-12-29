@@ -213,14 +213,14 @@ impl CommandBarHost {
                     .is_some_and(|expected| expected != guard.input_generation());
                 let waiting_for_anchor = !bar.address_only
                     && bar.placement == CommandBarPlacement::Attached
-                    && guard.address_anchor().is_none();
+                    && bar.anchor.or_else(|| guard.address_anchor()).is_none();
                 let scale = guard.window_state().scale_factor;
-                if !bar.open || bar.tab_search || !bar.text.is_empty() {
+                if !bar.open || bar.tab_search || !bar.nothing_typed {
                     self.clipboard_link = None;
                 }
                 if bar.open && self.clipboard_serial != Some(bar.open_serial) {
                     self.clipboard_serial = Some(bar.open_serial);
-                    if !bar.address_only && !bar.tab_search && bar.text.is_empty() {
+                    if !bar.address_only && !bar.tab_search && bar.nothing_typed {
                         self.clipboard_link = self.host.new_clipboard_link().map(Rc::from);
                         link_search = self
                             .host
@@ -231,7 +231,7 @@ impl CommandBarHost {
                 let geometry = CommandBarGeometry::compute(
                     &bar,
                     client,
-                    guard.address_anchor(),
+                    bar.anchor.or_else(|| guard.address_anchor()),
                     scale,
                     guard.resolved_theme(cx),
                     self.clipboard_link.is_some(),
@@ -416,7 +416,7 @@ impl CommandBarHost {
             }
             if !bar.address_only
                 && bar.placement == CommandBarPlacement::Attached
-                && guard.address_anchor().is_none()
+                && bar.anchor.or_else(|| guard.address_anchor()).is_none()
             {
                 return None;
             }
@@ -426,7 +426,7 @@ impl CommandBarHost {
             let geometry = CommandBarGeometry::compute(
                 &bar,
                 client,
-                guard.address_anchor(),
+                bar.anchor.or_else(|| guard.address_anchor()),
                 scale,
                 guard.resolved_theme(cx),
                 self.clipboard_link.is_some(),

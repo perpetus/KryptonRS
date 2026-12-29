@@ -4,9 +4,10 @@ use std::{num::NonZeroU32, rc::Rc, sync::Arc};
 
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, FontWeight, HighlightStyle,
-    ListAlignment, ListState, Modifiers, MouseButton, ObjectFit, Pixels, RenderImage, Role,
-    SharedString, StyledText, Window, div, ease_in_out, img, list, relative, rgba,
+    Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, Div, FontWeight,
+    HighlightStyle, ListAlignment, ListState, Modifiers, MouseButton, ObjectFit, Pixels,
+    RenderImage, Role, SharedString, StyledText, Window, div, ease_in_out, img, list, relative,
+    rgba,
 };
 use kr_core::{
     core::flags::Flags,
@@ -125,7 +126,8 @@ impl SuggestionListState {
             self.scroll.remeasure_items(0..retained);
             self.row_batch = Some(batch);
             self.last_selected = None;
-            self.hovered_row = None;
+            // The pointer hasn't moved, so it's still on the same place.
+            self.hovered_row = self.hovered_row.filter(|row| !waiting && *row < new_count);
         }
     }
 
@@ -357,15 +359,13 @@ pub(crate) fn render_suggestion_viewport(
         .into_any_element()
 }
 
-pub(super) fn render_placeholder_row(index: usize, cx: &App) -> AnyElement {
+/// The icon and text shapes of a row that waits for the first batch.
+pub(super) fn placeholder_content(cx: &App) -> Div {
     let theme = cx.theme();
     let muted = theme.search.description;
     let radius = theme.corner(|corners| corners.small, OVERLAY.icon_radius);
-    let row = div()
-        .id(("command-bar-pending", index))
-        .w_full()
-        .h(row_height(false, false, theme))
-        .px(OVERLAY.row_padding_inline + OVERLAY.row_border_width)
+    div()
+        .size_full()
         .flex()
         .items_center()
         .gap(OVERLAY.icon_gap)
@@ -387,8 +387,22 @@ pub(super) fn render_placeholder_row(index: usize, cx: &App) -> AnyElement {
                 .h(timing::PLACEHOLDER_STROKE)
                 .rounded(radius)
                 .bg(muted),
-        );
-    let pulse = |phase: f32| 0.4 + (1.0 - (std::f32::consts::TAU * phase).cos().abs() * 0.5) * 0.3;
+        )
+}
+
+/// Opacity of the waiting rows at one point of their pulse.
+pub(super) fn pulse(phase: f32) -> f32 {
+    0.4 + (1.0 - (std::f32::consts::TAU * phase).cos().abs() * 0.5) * 0.3
+}
+
+pub(super) fn render_placeholder_row(index: usize, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let row = div()
+        .id(("command-bar-pending", index))
+        .w_full()
+        .h(row_height(false, false, theme))
+        .px(OVERLAY.row_padding_inline + OVERLAY.row_border_width)
+        .child(placeholder_content(cx));
     if theme.animations_enabled(cx) {
         row.with_animation(
             ("command-bar-pending-pulse", index),
@@ -413,55 +427,21 @@ pub(crate) struct SuggestionRowSnapshot<'a> {
     pub(crate) hovered: bool,
     pub(crate) request: Option<NonZeroU32>,
     pub(crate) generation: u64,
-    pub(crate) bitmap: Option<Arc<RenderImage>>,
     pub(crate) can_remove: bool,
     pub(crate) actionable: bool,
     pub(crate) tooltip_host: &'a Rc<dyn ShellHost>,
     pub(crate) clipboard: bool,
 }
 
-/// Renders one visible suggestion row using [`cx.listener`] directly on view `V`.
-pub(crate) fn render_suggestion_row<V: 'static>(
-    snap: &SuggestionRowSnapshot<'_>,
-    cx: &Context<V>,
-    on_hover: impl Fn(&mut V, usize, bool, &mut Context<V>) + 'static,
-    on_choose: impl Fn(&mut V, usize, Disposition, &mut Context<V>) + Clone + 'static,
-    on_remove_down: impl Fn(&mut V, usize, NonZeroU32, u64) + 'static,
-    on_remove: impl Fn(&mut V, NonZeroU32, u64, usize, &mut Context<V>) + 'static,
-) -> AnyElement {
-    let SuggestionRowSnapshot {
-        index,
-        key,
-        count,
-        row,
-        selected,
-        hovered,
-        request,
-        generation,
-        bitmap,
-        can_remove,
-        actionable,
-        tooltip_host,
-        clipboard,
-    } = snap;
-    let clipboard = *clipboard;
-    let index = *index;
-    let count = *count;
-    let selected = *selected;
-    let hovered = *hovered;
-    let request = *request;
-    let generation = *generation;
-    let can_remove = *can_remove;
-    let actionable = *actionable;
-    let theme = cx.theme().clone();
-    let transparent = rgba(0x0000_0000);
-    let bg = if selected {
-        theme.search_selected
-    } else if hovered {
-        theme.search.hover
-    } else {
-        transparent
-    };
+/// What a row says: its icon, its text and an open tab's action.
+pub(super) fn suggestion_content(
+    row: &Suggestion,
+    bitmap: Option<Arc<RenderImage>>,
+    selected: bool,
+    clipboard: bool,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
     let foreground = if selected {
         theme.search.selected_text
     } else {
@@ -472,15 +452,14 @@ pub(crate) fn render_suggestion_row<V: 'static>(
     } else {
         theme.search.description
     };
-
     let rich_image = row.rich_image && row.icon.is_some();
     let icon_size = if rich_image {
         OVERLAY.rich_image_size
     } else {
         theme.spacing.icon_size
     };
-    let icon_child = if let Some(bitmap) = bitmap.as_ref() {
-        img(Arc::clone(bitmap))
+    let icon_child = if let Some(bitmap) = bitmap {
+        img(bitmap)
             .w(icon_size)
             .h(icon_size)
             .object_fit(ObjectFit::Contain)
@@ -497,67 +476,13 @@ pub(crate) fn render_suggestion_row<V: 'static>(
         .into_any_element()
     };
 
-    let accessible_name: SharedString = if clipboard {
-        format!("{} {}", kr_i18n::t!("clipboard-visit"), row.description).into()
-    } else if row.tab_switch && !row.description.is_empty() {
-        format!("{}, {}", row.contents, row.description).into()
-    } else {
-        row.contents.clone().into()
-    };
-
-    let show_remove = generation != 0
-        && row.deletable
-        && can_remove
-        && (selected || hovered)
-        && request.is_some();
-
-    let on_choose_left = on_choose.clone();
-    let on_choose_middle = on_choose;
-
-    let mut item = div()
-        .id(("command-bar-suggestion", *key))
-        .role(Role::ListItem)
-        .aria_label(accessible_name)
-        .aria_position_in_set(index + 1)
-        .aria_size_of_set(count)
-        .aria_selected(selected)
-        .w_full()
-        .h(row_height(rich_image, clipboard, &theme))
+    let mut content = div()
+        .size_full()
         .font_family(theme.typography.family.clone())
         .line_height(relative(OVERLAY.line_height))
-        .px(OVERLAY.row_padding_inline)
-        .py(OVERLAY.row_padding_block)
-        .border(OVERLAY.row_border_width)
-        .border_color(transparent)
-        .rounded(theme.corner(|corners| corners.row, OVERLAY.row_radius))
-        .bg(bg)
-        .when(!selected, |row| row.active(|s| s.bg(theme.search.hover)))
         .flex()
         .flex_row()
         .items_center()
-        .on_hover(cx.listener(move |this, &is_hovered, _window, cx| {
-            on_hover(this, index, is_hovered, cx);
-        }))
-        .on_mouse_down(
-            MouseButton::Middle,
-            cx.listener(move |_, _, _, cx| {
-                cx.stop_propagation();
-            }),
-        )
-        .on_mouse_up(
-            MouseButton::Middle,
-            cx.listener(move |this, _, _window, cx| {
-                if actionable {
-                    on_choose_middle(this, index, Disposition::NewBackgroundTab, cx);
-                }
-                cx.stop_propagation();
-            }),
-        )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
-            if actionable {
-                on_choose_left(this, index, click_disposition(event.modifiers()), cx);
-            }
-        }))
         .child(
             div()
                 .w(OVERLAY.rich_image_size + OVERLAY.icon_padding * 2.0)
@@ -595,7 +520,7 @@ pub(crate) fn render_suggestion_row<V: 'static>(
         }));
 
     if row.tab_switch {
-        item = item.child(
+        content = content.child(
             div()
                 .ml(OVERLAY.icon_gap)
                 .flex()
@@ -628,6 +553,131 @@ pub(crate) fn render_suggestion_row<V: 'static>(
                 ),
         );
     }
+    content
+}
+
+/// A row that the list no longer has, without its pointer and keyboard parts.
+pub(super) fn render_leaving_row(
+    row: &Suggestion,
+    bitmap: Option<Arc<RenderImage>>,
+    cx: &App,
+) -> Div {
+    let rich_image = row.rich_image && row.icon.is_some();
+    div()
+        .w_full()
+        .h(row_height(rich_image, false, cx.theme()))
+        .px(OVERLAY.row_padding_inline + OVERLAY.row_border_width)
+        .py(OVERLAY.row_padding_block + OVERLAY.row_border_width)
+        .child(suggestion_content(row, bitmap, false, false, cx))
+}
+
+/// Renders one visible suggestion row around `content`, using
+/// [`cx.listener`] directly on view `V`.
+pub(crate) fn render_suggestion_row<V: 'static>(
+    snap: &SuggestionRowSnapshot<'_>,
+    content: AnyElement,
+    cx: &Context<V>,
+    on_hover: impl Fn(&mut V, usize, bool, &mut Context<V>) + 'static,
+    on_choose: impl Fn(&mut V, usize, Disposition, &mut Context<V>) + Clone + 'static,
+    on_remove_down: impl Fn(&mut V, usize, NonZeroU32, u64) + 'static,
+    on_remove: impl Fn(&mut V, NonZeroU32, u64, usize, &mut Context<V>) + 'static,
+) -> AnyElement {
+    let SuggestionRowSnapshot {
+        index,
+        key,
+        count,
+        row,
+        selected,
+        hovered,
+        request,
+        generation,
+        can_remove,
+        actionable,
+        tooltip_host,
+        clipboard,
+    } = snap;
+    let clipboard = *clipboard;
+    let index = *index;
+    let count = *count;
+    let selected = *selected;
+    let hovered = *hovered;
+    let request = *request;
+    let generation = *generation;
+    let can_remove = *can_remove;
+    let actionable = *actionable;
+    let theme = cx.theme().clone();
+    let transparent = rgba(0x0000_0000);
+    let bg = if selected {
+        theme.search_selected
+    } else if hovered {
+        theme.search.hover
+    } else {
+        transparent
+    };
+    let foreground = if selected {
+        theme.search.selected_text
+    } else {
+        theme.search.text
+    };
+    let rich_image = row.rich_image && row.icon.is_some();
+
+    let accessible_name: SharedString = if clipboard {
+        format!("{} {}", kr_i18n::t!("clipboard-visit"), row.description).into()
+    } else if row.tab_switch && !row.description.is_empty() {
+        format!("{}, {}", row.contents, row.description).into()
+    } else {
+        row.contents.clone().into()
+    };
+
+    // It stays while a new batch is on its way. The store refuses a removal
+    // from a batch that the browser has replaced.
+    let show_remove = row.deletable && can_remove && (selected || hovered);
+
+    let on_choose_left = on_choose.clone();
+    let on_choose_middle = on_choose;
+
+    let mut item = div()
+        .id(("command-bar-suggestion", *key))
+        .role(Role::ListItem)
+        .aria_label(accessible_name)
+        .aria_position_in_set(index + 1)
+        .aria_size_of_set(count)
+        .aria_selected(selected)
+        .w_full()
+        .h(row_height(rich_image, clipboard, &theme))
+        .font_family(theme.typography.family.clone())
+        .line_height(relative(OVERLAY.line_height))
+        .px(OVERLAY.row_padding_inline)
+        .py(OVERLAY.row_padding_block)
+        .border(OVERLAY.row_border_width)
+        .border_color(transparent)
+        .rounded(theme.corner(|corners| corners.row, OVERLAY.row_radius))
+        .bg(bg)
+        .when(!selected, |row| row.active(|s| s.bg(theme.search.hover)))
+        .flex()
+        .flex_row()
+        .items_center()
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Middle,
+            cx.listener(move |this, _, _window, cx| {
+                if actionable {
+                    on_choose_middle(this, index, Disposition::NewBackgroundTab, cx);
+                }
+                cx.stop_propagation();
+            }),
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
+            if actionable {
+                on_choose_left(this, index, click_disposition(event.modifiers()), cx);
+            }
+        }))
+        .child(div().flex_1().min_w_0().h_full().child(content));
 
     if show_remove && let Some(req) = request {
         let remove_id = gpui::ElementId::from(("command-bar-remove", *key));
@@ -681,5 +731,14 @@ pub(crate) fn render_suggestion_row<V: 'static>(
         );
     }
 
-    item.into_any_element()
+    // The place keeps its hover when its content becomes another row. The row
+    // itself doesn't, so a press on the old one never chooses the new one.
+    div()
+        .id(("command-bar-place", index))
+        .w_full()
+        .on_hover(cx.listener(move |this, &is_hovered, _window, cx| {
+            on_hover(this, index, is_hovered, cx);
+        }))
+        .child(item)
+        .into_any_element()
 }

@@ -314,7 +314,10 @@ impl RenderOnce for CaptionButtons {
             buttons.rotate_right(1);
         }
         let edge = px(self.frame.metrics.caption_edge);
+        // The strip lies under the buttons too, and the first area under the
+        // pointer decides what Windows does with a press.
         lit_together(div())
+            .occlude()
             .absolute()
             .top_0()
             .flex()

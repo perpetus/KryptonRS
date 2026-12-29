@@ -272,6 +272,16 @@ pub(crate) fn dispatch_removed(message: &mut MSG) {
     {
         crate::shell::input_actions::dismiss_command_bar_from_input(owner.id);
     }
+    // An extension's popup closes on any press on the chrome.
+    if matches!(event, InputEvent::Press | InputEvent::NcPress) {
+        let on_chrome = surface == Some(SurfaceKind::Chrome)
+            || (matches!(event, InputEvent::NcPress) && message.hwnd == owner.frame);
+        let popup = owner.extension_popup().filter(|_| on_chrome);
+        owner.extension_popup_press.set(popup);
+        if popup.is_some() {
+            crate::shell::input_actions::dismiss_extension_popup_from_input(owner.id);
+        }
+    }
     // The Library closes the same way. Its own window routes as a chrome
     // surface, so the press is told apart by HWND (`shell_view.cpp:1400`).
     if matches!(event, InputEvent::Press | InputEvent::NcPress)

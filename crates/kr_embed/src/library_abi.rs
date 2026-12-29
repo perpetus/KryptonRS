@@ -8,8 +8,8 @@
 use std::ffi::c_void;
 
 use kr_abi_types::{
-    KrLibraryHistoryState, KrLibraryItem, KrLibraryItemId, KrLibrarySectionState, KrResult,
-    KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_OK, KrRoutingRule, KrShellUI, KrStr,
+    KrImageId, KrLibraryHistoryState, KrLibraryItem, KrLibraryItemId, KrLibrarySectionState,
+    KrResult, KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_OK, KrRoutingRule, KrShellUI, KrStr,
 };
 use kr_core::{
     core::{
@@ -48,7 +48,7 @@ const SECTIONS: [LibrarySection; 6] = [
 ];
 
 /// Commands in ABI order.
-const COMMANDS: [LibraryCommand; 11] = [
+const COMMANDS: [LibraryCommand; 14] = [
     LibraryCommand::Open,
     LibraryCommand::Enable,
     LibraryCommand::Toggle,
@@ -60,6 +60,9 @@ const COMMANDS: [LibraryCommand; 11] = [
     LibraryCommand::EditBoost,
     LibraryCommand::CopyBoost,
     LibraryCommand::OpenBackground,
+    LibraryCommand::Disable,
+    LibraryCommand::ShowInFolder,
+    LibraryCommand::CopyFile,
 ];
 
 /// Match kinds in ABI order.
@@ -79,6 +82,7 @@ pub(super) fn install(ui: &mut KrShellUI) {
     ui.set_library_history_state = Some(set_history_state);
     ui.confirm_library_command = Some(confirm);
     ui.show_routing_editor = Some(show_routing);
+    ui.set_library_media_preview = Some(set_media_preview);
 }
 
 extern "C" fn show(handle: *mut c_void, section: u32) -> KrResult {
@@ -191,6 +195,21 @@ extern "C" fn confirm(
     })
 }
 
+extern "C" fn set_media_preview(
+    handle: *mut c_void,
+    item: KrLibraryItemId,
+    image: KrImageId,
+) -> KrResult {
+    with_result(handle, |shell| {
+        let Some(item) = LibraryItemId::from_raw(item) else {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
+        };
+        publish(shell, move |store| {
+            Ok(store.set_media_preview_image(item, ImageId::from_raw(image)))
+        })
+    })
+}
+
 unsafe extern "C" fn show_routing(handle: *mut c_void, value: *const KrRoutingRule) -> KrResult {
     with_result(handle, |shell| {
         // SAFETY: The host keeps the record and its pattern readable for this call.
@@ -226,6 +245,8 @@ unsafe fn read_item(input: *const KrLibraryItem) -> Option<LibraryItem> {
         site: text(field!(row, KrLibraryItem, site).unwrap_or(EMPTY))?,
         folder_key: text(field!(row, KrLibraryItem, folder_key).unwrap_or(EMPTY))?,
         folder_name: text(field!(row, KrLibraryItem, folder_name).unwrap_or(EMPTY))?,
+        file_path: text(field!(row, KrLibraryItem, file_path).unwrap_or(EMPTY))?,
+        opener: text(field!(row, KrLibraryItem, opener).unwrap_or(EMPTY))?,
     })
 }
 

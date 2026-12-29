@@ -15,7 +15,7 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, Icon, IconView, MenuRow, TextInput, TextInputPolicy,
+    ActiveTheme as _, HoverFill, Icon, IconView, MenuRow, TextInput, TextInputPolicy,
     color::with_opacity,
     tokens::{
         library::LIBRARY,
@@ -292,13 +292,17 @@ impl RouteForm {
                         .justify_center()
                         .px(LIBRARY_DETAIL.form_chip_inline)
                         .py(LIBRARY_LIST.chip_padding_block)
+                        .relative()
                         .rounded(radius)
-                        .bg(if active {
-                            with_opacity(colors.text, LIBRARY_LIST.chip_active_alpha)
-                        } else {
-                            colors.pill
-                        })
-                        .when(!active, |el| el.hover(move |style| style.bg(hover)))
+                        .child(
+                            HoverFill::button(hover, radius)
+                                .base(if active {
+                                    with_opacity(colors.text, LIBRARY_LIST.chip_active_alpha)
+                                } else {
+                                    colors.pill
+                                })
+                                .enabled(!active),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.draft.match_kind = kind;
                             this.error = false;
@@ -321,6 +325,7 @@ impl RouteForm {
             |(name, glyph)| (name.into(), glyph),
         );
         let bounds = Rc::clone(&self.picker_bounds);
+        let radius = theme.corner(|corners| corners.field, LIBRARY_LIST.control_radius);
         let hover = colors.pill_hover;
         div()
             .id("library-route-picker")
@@ -334,13 +339,14 @@ impl RouteForm {
             .items_center()
             .gap(LIBRARY_LIST.control_gap)
             .px(LIBRARY_LIST.control_padding)
-            .rounded(theme.corner(|corners| corners.field, LIBRARY_LIST.control_radius))
-            .bg(if self.picker.is_open() {
-                hover
-            } else {
-                colors.pill
-            })
-            .hover(move |style| style.bg(hover))
+            .rounded(radius)
+            .child(
+                HoverFill::button(hover, radius).base(if self.picker.is_open() {
+                    hover
+                } else {
+                    colors.pill
+                }),
+            )
             .on_click(cx.listener(|this, _, window, cx| this.open_picker(window, cx)))
             .child(
                 canvas(
@@ -377,15 +383,17 @@ impl RouteForm {
             .theme()
             .corner(|corners| corners.field, LIBRARY_LIST.control_radius);
         let hover = colors.pill_hover;
-        let button = |id: &'static str, label: SharedString| {
+        let button = |id: &'static str, label: SharedString, fill: HoverFill| {
             div()
                 .id(id)
                 .role(Role::Button)
                 .aria_label(label.clone())
                 .px(LIBRARY_LIST.chip_padding_inline)
                 .py(LIBRARY_LIST.done_padding_block)
+                .relative()
                 .rounded(radius)
                 .font_weight(FontWeight::SEMIBOLD)
+                .child(fill)
                 .child(label)
         };
         let save = if self.editing() {
@@ -400,19 +408,25 @@ impl RouteForm {
             .gap(LIBRARY_DETAIL.form_gap)
             .pt(LIBRARY_DETAIL.form_buttons_top)
             .child(
-                button("library-route-cancel", t!("library-route-cancel"))
-                    .bg(colors.pill)
-                    .hover(move |style| style.bg(hover))
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                button(
+                    "library-route-cancel",
+                    t!("library-route-cancel"),
+                    HoverFill::button(hover, radius).base(colors.pill),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
             .child(
-                button("library-route-save", save)
-                    .bg(with_opacity(colors.text, LIBRARY_LIST.chip_active_alpha))
-                    .when(savable, |el| {
-                        el.hover(move |style| style.bg(hover))
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
-                    })
-                    .when(!savable, |el| el.opacity(LIBRARY_LIST.disabled_opacity)),
+                button(
+                    "library-route-save",
+                    save,
+                    HoverFill::button(hover, radius)
+                        .base(with_opacity(colors.text, LIBRARY_LIST.chip_active_alpha))
+                        .enabled(savable),
+                )
+                .when(savable, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+                })
+                .when(!savable, |el| el.opacity(LIBRARY_LIST.disabled_opacity)),
             )
     }
 }

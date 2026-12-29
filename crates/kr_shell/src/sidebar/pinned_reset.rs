@@ -10,7 +10,7 @@ use gpui::{
 };
 use kr_core::core::ids::TabId;
 use kr_i18n::t;
-use kr_ui::ActiveTheme as _;
+use kr_ui::{ActiveTheme as _, HoverFill};
 
 const FADE: Duration = Duration::from_millis(100);
 /// How far the title moves up to make room for the hint.
@@ -99,8 +99,11 @@ pub(super) fn button(
         .w(width)
         .h(row_height - INSET * 2.0)
         .rounded_l(radius)
-        .hover(move |style| style.bg(faded(ink, 0.1)))
-        .active(move |style| style.bg(faded(ink, 0.2)))
+        .child(
+            HoverFill::button(faded(ink, 0.1), radius)
+                .pressed(faded(ink, 0.2))
+                .square_right(),
+        )
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_hover(move |hovered, _, cx| {
             hover.update(cx, |state, cx| {
@@ -127,17 +130,18 @@ pub(crate) fn strip_button(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let radius = theme.resolve_radius(theme.radii.button);
     div()
         .id(("tab-reset", tab.get()))
         .role(Role::Button)
         .aria_label(t!("tabs-reset-pinned-tab"))
+        .relative()
         .flex_none()
         .size(theme.spacing.icon_size)
         .flex()
         .justify_center()
-        .rounded(theme.resolve_radius(theme.radii.button))
-        .hover(move |style| style.bg(faded(ink, 0.1)))
-        .active(move |style| style.bg(faded(ink, 0.2)))
+        .rounded(radius)
+        .child(HoverFill::button(faded(ink, 0.1), radius).pressed(faded(ink, 0.2)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |event, window, cx| {
             cx.stop_propagation();

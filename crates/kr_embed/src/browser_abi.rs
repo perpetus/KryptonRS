@@ -8,15 +8,20 @@
 mod anchors;
 mod chrome_actions;
 mod containers;
+mod dialogs;
 mod dictation;
 mod editors;
+mod extension_popup;
+mod find;
 mod inbox;
 mod library;
 mod local_models;
 mod look;
 mod onboarding;
+mod page_drag;
 mod privacy;
 mod quick_window;
+mod recovery;
 mod settings_calls;
 mod shortcuts;
 mod tabs;
@@ -201,6 +206,11 @@ pub(super) struct BrowserCallbacks {
     containers: containers::ContainerCalls,
     inbox: inbox::InboxCalls,
     quick_window: quick_window::QuickWindowCalls,
+    recovery: recovery::RecoveryCalls,
+    dialogs: dialogs::DialogCalls,
+    extension_popup: extension_popup::ExtensionPopupCalls,
+    page_drag: page_drag::PageDragCalls,
+    find: find::FindCalls,
     dictation: dictation::DictationCalls,
     look: look::LookCalls,
     onboarding: onboarding::OnboardingCalls,
@@ -335,6 +345,11 @@ impl BrowserCallbacks {
             containers: containers::ContainerCalls::read(record),
             inbox: inbox::InboxCalls::read(record),
             quick_window: quick_window::QuickWindowCalls::read(record),
+            recovery: recovery::RecoveryCalls::read(record),
+            dialogs: dialogs::DialogCalls::read(record),
+            extension_popup: extension_popup::ExtensionPopupCalls::read(record),
+            page_drag: page_drag::PageDragCalls::read(record),
+            find: find::FindCalls::read(record),
             dictation: dictation::DictationCalls::read(record),
             look: look::LookCalls::read(record),
             onboarding: onboarding::OnboardingCalls::read(record),

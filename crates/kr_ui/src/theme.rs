@@ -592,6 +592,7 @@ impl ActiveTheme for App {
 /// Installs the theme global. Call once, before opening a window.
 pub fn init(appearance: Appearance, cx: &mut App) {
     crate::symbol_font::register(cx);
+    crate::wheel_glide::register(cx);
     cx.set_global(Theme::new(appearance));
 }
 

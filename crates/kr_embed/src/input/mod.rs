@@ -13,7 +13,10 @@ use crate::{
     snapshot::ShellSnapshot,
 };
 use kr_abi_types::KrBrowser;
-use kr_core::model::focus_ownership::{FocusOwner, FocusOwnership, FocusSurface};
+use kr_core::{
+    core::ids::ActionId,
+    model::focus_ownership::{FocusOwner, FocusOwnership, FocusSurface},
+};
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -52,9 +55,13 @@ pub(crate) struct InputState {
     pub(crate) forwarding_key: Cell<bool>,
     pub(crate) switcher_keys: Cell<bool>,
     pub(crate) retracting_sidebar: Cell<bool>,
+    /// The docked sidebar is sliding out.
+    pub(crate) undocking_sidebar: Cell<bool>,
     pub(crate) retracting_toolbar: Cell<bool>,
     pub(crate) retracting_library: Cell<bool>,
     pub(crate) library_press: Cell<bool>,
+    /// The extension whose popup the current press on the chrome closes.
+    pub(crate) extension_popup_press: Cell<Option<ActionId>>,
     keyboard: keyboard_focus::KeyboardFocus,
     pub(crate) interaction: Cell<u64>,
     pub(crate) host_focus: Option<HostFocus>,
@@ -158,9 +165,11 @@ impl InputState {
             forwarding_key: Cell::new(false),
             switcher_keys: Cell::new(false),
             retracting_sidebar: Cell::new(false),
+            undocking_sidebar: Cell::new(false),
             retracting_toolbar: Cell::new(false),
             retracting_library: Cell::new(false),
             library_press: Cell::new(false),
+            extension_popup_press: Cell::new(None),
             keyboard: keyboard_focus::KeyboardFocus::default(),
             interaction: Cell::new(0),
             host_focus,
@@ -193,6 +202,7 @@ impl InputState {
         self.last_key.set(None);
         self.key_forwarded.set(false);
         self.retracting_sidebar.set(false);
+        self.undocking_sidebar.set(false);
         self.retracting_toolbar.set(false);
         self.retracting_library.set(false);
         self.reset_focus();
@@ -250,9 +260,10 @@ impl InputState {
             kr_shell::ChromeSurface::Library => {
                 self.retracting_library.replace(retracting) != retracting
             }
-            kr_shell::ChromeSurface::Sidebar
-            | kr_shell::ChromeSurface::Toolbar
-            | kr_shell::ChromeSurface::Onboarding => false,
+            kr_shell::ChromeSurface::Sidebar => {
+                self.undocking_sidebar.replace(retracting) != retracting
+            }
+            kr_shell::ChromeSurface::Toolbar | kr_shell::ChromeSurface::Onboarding => false,
         };
         if changed {
             self.sync_focus_surfaces();
@@ -264,9 +275,8 @@ impl InputState {
             kr_shell::ChromeSurface::SidebarReveal => self.retracting_sidebar.get(),
             kr_shell::ChromeSurface::ToolbarReveal => self.retracting_toolbar.get(),
             kr_shell::ChromeSurface::Library => self.retracting_library.get(),
-            kr_shell::ChromeSurface::Sidebar
-            | kr_shell::ChromeSurface::Toolbar
-            | kr_shell::ChromeSurface::Onboarding => false,
+            kr_shell::ChromeSurface::Sidebar => self.undocking_sidebar.get(),
+            kr_shell::ChromeSurface::Toolbar | kr_shell::ChromeSurface::Onboarding => false,
         }
     }
 
@@ -291,6 +301,12 @@ impl InputState {
     pub(crate) fn folder_menu_serial(&self) -> Option<u32> {
         let slot = self.snapshot.try_borrow().ok()?;
         slot.as_ref()?.try_borrow().ok()?.folder_menu_serial
+    }
+
+    /// The extension whose popup is open.
+    pub(crate) fn extension_popup(&self) -> Option<ActionId> {
+        let slot = self.snapshot.try_borrow().ok()?;
+        slot.as_ref()?.try_borrow().ok()?.extension_popup
     }
 
     pub(crate) fn open_menu_id(&self) -> Option<NonZeroU32> {
@@ -408,7 +424,10 @@ impl InputState {
 
     pub(crate) fn sync_focus_surfaces(&self) {
         let mut focus = self.focus.borrow_mut();
-        focus.set_surface(FocusSurface::SidebarReveal, self.retracting_sidebar.get());
+        focus.set_surface(
+            FocusSurface::SidebarReveal,
+            self.retracting_sidebar.get() || self.undocking_sidebar.get(),
+        );
         focus.set_surface(FocusSurface::ToolbarReveal, self.retracting_toolbar.get());
         if let Ok(slot) = self.snapshot.try_borrow()
             && let Some(snap) = slot.as_ref().and_then(|snap| snap.try_borrow().ok())

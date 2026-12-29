@@ -35,6 +35,9 @@ pub mod dialog {
     pub const CHECK_SIZE: Pixels = px(20.0);
     pub const CHECK_RADIUS: Pixels = px(3.0);
     pub const CHECK_INDENT: Pixels = px(14.0);
+    pub const CHECK_MARK_SIZE: Pixels = px(12.0);
+    pub const CHECK_GAP: Pixels = px(8.0);
+    pub const CHECK_OFFSET: Pixels = px(1.0);
     pub const ROW_GAP: Pixels = px(6.0);
     pub const ROW_MARGIN_INLINE: Pixels = px(4.0);
     pub const ROW_MARGIN_BLOCK: Pixels = px(2.0);

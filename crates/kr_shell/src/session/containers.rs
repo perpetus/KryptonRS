@@ -6,8 +6,15 @@ use std::rc::Rc;
 use gpui::Context;
 use kr_core::{
     core::{geometry::Rect, ids::ProfileId},
-    model::{containers::ContainerKey, menu::MenuKind, space::Space},
-    presentation::menus::containers::{container_menu, container_menu_choice},
+    model::{
+        containers::{ContainerChoice, ContainerKey},
+        menu::MenuKind,
+        settings::SettingsSection,
+        space::Space,
+    },
+    presentation::menus::containers::{
+        ContainerMenuAction, ContainerMenuLabels, container_menu, container_menu_action,
+    },
     state::{
         container_follow_up::{ContainerFollowUp, PendingContainerDefault},
         store::MenuUpdate,
@@ -16,10 +23,11 @@ use kr_core::{
 use kr_i18n::t;
 
 use super::ShellSession;
+use crate::address::effects::run_open_launcher;
 
 impl ShellSession {
     /// Shows the current Space's containers at `anchor`. Returns `None` when
-    /// there is nothing to pick.
+    /// containers are off.
     pub(super) fn show_container_menu(
         &mut self,
         anchor: Rect,
@@ -31,9 +39,12 @@ impl ShellSession {
         let space = self.store.workspaces().active()?;
         let profile = self.store.container_profile(Some(space))?;
         let catalog = self.store.containers().catalog(profile)?;
-        let tree = container_menu(catalog, |name| {
-            t!("containers-container-new-tab-in", name = name).to_string()
-        })?;
+        let labels = ContainerMenuLabels {
+            new_tab: t!("sidebar-new-tab").to_string(),
+            add: t!("containers-container-add").to_string(),
+            manage: t!("containers-container-manage").to_string(),
+        };
+        let tree = container_menu(catalog, labels)?;
         if self.local_folder_menu.is_some() {
             self.dismiss_folder_menu(None, cx);
         }
@@ -44,40 +55,79 @@ impl ShellSession {
         Some(update)
     }
 
-    /// Opens a tab in the picked container, once the menu has closed.
-    pub(super) fn open_container_tab(&self, command_id: i32, cx: &mut Context<Self>) {
+    /// Runs the picked row of the container menu, once the menu has closed.
+    pub(super) fn invoke_container_menu(&self, command_id: i32, cx: &mut Context<Self>) {
         let Some(space) = self.store.workspaces().active() else {
             return;
         };
         let Some(profile) = self.store.container_profile(Some(space)) else {
             return;
         };
-        let Some(container) = self
+        let container = match self
             .store
             .containers()
             .catalog(profile)
-            .and_then(|catalog| container_menu_choice(catalog, command_id))
-            .map(str::to_owned)
-        else {
-            return;
+            .and_then(|catalog| container_menu_action(catalog, command_id))
+        {
+            Some(ContainerMenuAction::Open(container)) => container.to_owned(),
+            Some(ContainerMenuAction::Add) => return Self::manage_containers(true, cx),
+            Some(ContainerMenuAction::Manage) => return Self::manage_containers(false, cx),
+            None => return,
+        };
+        let choice = ContainerChoice {
+            space,
+            container: ContainerKey {
+                profile,
+                id: container,
+            },
         };
         let session = cx.weak_entity();
         cx.defer(move |cx| {
-            let Some(session) = session.upgrade() else {
-                return;
-            };
-            let session = session.read(cx);
-            let store = session.store();
-            if !session.presented()
-                || store.workspaces().active() != Some(space)
-                || store.container_profile(Some(space)) != Some(profile)
-                || store.containers().find(profile, &container).is_none()
-            {
-                return;
-            }
-            let browser = Rc::clone(session.browser());
-            browser.new_tab_in_container(space, profile, &container, cx);
+            drop(session.update(cx, |session, cx| session.open_tab_in(choice, cx)));
         });
+    }
+
+    /// Opens a tab in the chosen container the way New Tab opens any other: with
+    /// the search bar first, or with the New Tab page.
+    fn open_tab_in(&mut self, choice: ContainerChoice, cx: &mut Context<Self>) {
+        let ContainerKey { profile, id } = &choice.container;
+        let current = self.presented()
+            && self.store.workspaces().active() == Some(choice.space)
+            && self.store.container_profile(Some(choice.space)) == Some(*profile)
+            && (id.is_empty() || self.store.containers().find(*profile, id).is_some());
+        if !current {
+            return;
+        }
+        if self.browser.can_choose_container() {
+            run_open_launcher(self, Some(choice), cx);
+        } else {
+            let browser = Rc::clone(&self.browser);
+            cx.defer(move |cx| browser.new_tab_in_container(&choice, cx));
+        }
+    }
+
+    /// Opens Settings on the containers, with the editor for a new one when
+    /// `add` is set.
+    fn manage_containers(add: bool, cx: &mut Context<Self>) {
+        let session = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _closed = session.update(cx, |session, cx| {
+                session.new_container_requested = add;
+                if let Err(error) = session.open_settings(Some(SettingsSection::Containers), cx) {
+                    session.new_container_requested = false;
+                    log::warn!("containers: Settings did not open: {error:?}");
+                }
+            });
+        });
+    }
+
+    /// Whether Settings should open the editor for a new container.
+    pub(crate) const fn new_container_requested(&self) -> bool {
+        self.new_container_requested
+    }
+
+    pub(crate) const fn new_container_editor_opened(&mut self) {
+        self.new_container_requested = false;
     }
 
     /// Remembers the container chosen for `draft`, which the browser is about

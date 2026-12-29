@@ -10,6 +10,15 @@ mod backend;
 #[path = "windows/mod.rs"]
 mod backend;
 
+#[cfg(windows)]
+#[path = "windows/call_stack.rs"]
+mod call_stack;
+#[cfg(unix)]
+#[path = "unix/call_stack.rs"]
+mod call_stack;
+
+pub(crate) use call_stack::call_stack;
+
 pub(crate) use backend::{
     AVAILABLE, BASE_DPI, NAME, NativeWindow, PageShare, SHARE_NAME, WindowKey, capture_window,
     configure_notification_popup, cursor_position, debug_output, drop_point, first_child,

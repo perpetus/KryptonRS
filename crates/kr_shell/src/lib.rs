@@ -9,12 +9,14 @@
 mod address;
 mod appearance_sync;
 mod browser;
+mod browser_dialog;
 mod browser_tools;
 mod calendar;
 mod chrome;
 mod chrome_root;
 mod command_bar;
 mod downloads;
+mod find_bar;
 mod header;
 mod host;
 mod inbox;

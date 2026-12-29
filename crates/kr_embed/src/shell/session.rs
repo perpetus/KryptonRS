@@ -6,6 +6,7 @@ use crate::{
 };
 use gpui::{App, AsyncApp};
 use kr_core::{
+    core::ids::ActionId,
     model::window::{Theme, WindowFlag, WindowState},
     state::store::{AutomaticAddressFocus, Changes, Store},
 };
@@ -190,6 +191,7 @@ impl Shell {
         let started = crate::stats::ui_stats_enabled().then(Instant::now);
         let snapshot = Rc::clone(&self.snapshot);
         let prev_menu = self.snapshot.borrow().menu_id;
+        let prev_popup = self.snapshot.borrow().extension_popup;
         let mut applied_changes = Changes::EMPTY;
         let result = self.session.update(cx, |s, cx| {
             s.update_store(cx, |store| {
@@ -215,6 +217,7 @@ impl Shell {
             self.reveals.bump_sidebar_serial();
         }
         let affects_reveals = menu_changed
+            || prev_popup != self.snapshot.borrow().extension_popup
             || [
                 kr_core::state::store::Dirty::Layout,
                 kr_core::state::store::Dirty::Window,
@@ -276,6 +279,11 @@ impl Shell {
     /// Whether the current press already closed the Library.
     pub(crate) fn take_library_press(&self) -> bool {
         self.input.state().take_library_press()
+    }
+
+    /// Whether the current press already closed the popup of `action`.
+    pub(crate) fn take_extension_popup_press(&self, action: ActionId) -> bool {
+        self.input.state().extension_popup_press.take() == Some(action)
     }
 
     pub(crate) fn defer_address_focus(&self, pending: AutomaticAddressFocus) {

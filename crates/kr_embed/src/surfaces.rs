@@ -50,6 +50,8 @@ pub(super) struct SurfacePlacement {
     sidebar_overlays: bool,
     sidebar: Rect,
     sidebar_island: Rect,
+    /// The window with the sidebar that is sliding out.
+    sidebar_leaving: Option<ChromeSurface>,
     toolbar_visible: bool,
     toolbar_overlays: bool,
     toolbar: Rect,
@@ -86,6 +88,7 @@ impl SurfacePlacement {
             sidebar_overlays: layout.sidebar_overlays,
             sidebar: layout.sidebar,
             sidebar_island: layout.sidebar_island,
+            sidebar_leaving: snapshot.sidebar_leaving,
             toolbar_visible: layout.toolbar_visible,
             toolbar_overlays: layout.toolbar_overlays,
             toolbar: layout.toolbar,
@@ -100,6 +103,16 @@ impl SurfacePlacement {
             onboarding: snapshot.onboarding.is_some(),
             client: snapshot.window.client,
         }
+    }
+
+    /// Whether this window's sidebar is sliding out and hides after that.
+    fn leaves(&self, window: ChromeSurface) -> bool {
+        self.presented && self.sidebar_leaving == Some(window)
+    }
+
+    /// Leaves a window where it is. Its own region is already gone.
+    const fn stay(&self) -> (Rect, SurfaceVisibility) {
+        (self.client, SurfaceVisibility::HoldForRetract)
     }
 }
 
@@ -584,6 +597,17 @@ impl SteadySurfaces {
         }
     }
 
+    /// Whether the browser window is on screen without having announced it.
+    ///
+    /// Windows announces every way of showing a window except setting its
+    /// visible style bit, and a shell that isn't presented hears nothing at
+    /// all. Without this check such a shell would never open a surface.
+    #[cfg(windows)]
+    #[must_use]
+    pub(super) fn missed_frame(&self) -> bool {
+        !self.frame_shown.get() && platform::window_visible(self.frame)
+    }
+
     /// Closes every surface, because the window they belong to lost its role.
     #[cfg(target_os = "linux")]
     pub(super) fn detach_frame(&self, cx: &mut App) {
@@ -630,9 +654,11 @@ impl SteadySurfaces {
     fn targets(&self, layout: SurfacePlacement) -> [SurfaceTarget<'_>; 6] {
         let steady_sidebar =
             if layout.presented && layout.sidebar_visible && !layout.sidebar_overlays {
-                SurfaceVisibility::Show
+                (layout.sidebar, SurfaceVisibility::Show)
+            } else if layout.leaves(ChromeSurface::Sidebar) {
+                layout.stay()
             } else {
-                SurfaceVisibility::Hide
+                (layout.sidebar, SurfaceVisibility::Hide)
             };
         let steady_toolbar =
             if layout.presented && layout.toolbar_visible && !layout.toolbar_overlays {
@@ -640,12 +666,19 @@ impl SteadySurfaces {
             } else {
                 SurfaceVisibility::Hide
             };
-        let reveal_sidebar = reveal_visibility(
-            layout.presented,
-            layout.sidebar_overlays,
-            layout.sidebar_visible,
-            layout.sidebar_island,
-        );
+        let reveal_sidebar = if layout.leaves(ChromeSurface::SidebarReveal) {
+            layout.stay()
+        } else {
+            (
+                layout.sidebar_island,
+                reveal_visibility(
+                    layout.presented,
+                    layout.sidebar_overlays,
+                    layout.sidebar_visible,
+                    layout.sidebar_island,
+                ),
+            )
+        };
         let (reveal_toolbar_region, reveal_toolbar) = if layout.caption_bar {
             (
                 layout.caption_strip,
@@ -679,9 +712,9 @@ impl SteadySurfaces {
             SurfaceVisibility::Hide
         };
         [
-            (&self.sidebar, layout.sidebar, steady_sidebar),
+            (&self.sidebar, steady_sidebar.0, steady_sidebar.1),
             (&self.toolbar, layout.toolbar, steady_toolbar),
-            (&self.sidebar_reveal, layout.sidebar_island, reveal_sidebar),
+            (&self.sidebar_reveal, reveal_sidebar.0, reveal_sidebar.1),
             (&self.toolbar_reveal, reveal_toolbar_region, reveal_toolbar),
             (&self.library, layout.library, library),
             (&self.onboarding, layout.client, onboarding),
@@ -704,7 +737,7 @@ impl SteadySurfaces {
         }
         for (window, region, visibility) in targets {
             let cx = cx.as_deref_mut();
-            if window.raised {
+            if window.raised || window.kind == ChromeSurface::Sidebar {
                 self.place_reveal(window, region, visibility, scale, &weak_self, cx);
             } else {
                 window.place(region, visibility, scale, &weak_self, cx);
@@ -931,6 +964,8 @@ impl SteadySurfaces {
             .set_reveal_retracting(ChromeSurface::ToolbarReveal, false);
         self.input
             .set_reveal_retracting(ChromeSurface::SidebarReveal, false);
+        self.input
+            .set_reveal_retracting(ChromeSurface::Sidebar, false);
         self.input
             .set_reveal_retracting(ChromeSurface::Library, false);
         self.onboarding.close(cx);

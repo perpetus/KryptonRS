@@ -25,11 +25,11 @@ use kr_core::{
     },
 };
 use kr_ui::{
-    ActiveTheme as _, IconArtwork, IconButton, IconRole,
+    ActiveTheme as _, HoverFill, IconArtwork, IconButton, IconRole,
     tokens::{library::DOWNLOAD_STACK, motion::DOWNLOAD_COMPLETE_MS},
 };
 
-use crate::{ShellSession, downloads::badge::DownloadBadge};
+use crate::{ShellSession, chrome::drag_picture::drag_picture, downloads::badge::DownloadBadge};
 
 #[derive(Default)]
 struct RowInput {
@@ -232,6 +232,7 @@ impl RenderOnce for DownloadEntry {
                     )
                 })
         });
+        let radius = theme.corner(|corners| corners.card, t.entry_radius);
         div()
             .id(key)
             .when(self.interactive, |el| {
@@ -244,9 +245,9 @@ impl RenderOnce for DownloadEntry {
             .w_full()
             .h(t.entry_height)
             .px(t.entry_padding_inline)
-            .rounded(theme.corner(|corners| corners.card, t.entry_radius))
+            .rounded(radius)
             .when(self.interactive, |el| {
-                el.hover(|el| el.bg(theme.palette.button_hover))
+                el.child(HoverFill::button(theme.palette.button_hover, radius))
                     .on_hover(move |entered, window, _| {
                         if hover.hovered.replace(*entered) != *entered {
                             window.refresh();
@@ -395,6 +396,10 @@ fn start_drag(
     let Some(mut lifecycle) = model.host().download_file_drag(window) else {
         return;
     };
+    lifecycle.picture = download
+        .icon
+        .and_then(|icon| model.resolve_image(icon))
+        .and_then(|icon| drag_picture(&icon, window));
     let shelf = model.download_shelf();
     if shelf.read(cx).file_drag.is_some() {
         return;

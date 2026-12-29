@@ -7,6 +7,9 @@
 //! - it is centred on the pointer, 20 DIP above it, and flips below when the
 //!   work area has no room;
 //! - a press, the pointer leaving its owner, or five seconds closes it.
+//!
+//! The first one fades in. The next along a row of buttons take its place at
+//! once, and closing is instant.
 
 use std::{
     rc::Rc,
@@ -15,18 +18,20 @@ use std::{
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, ElementId, Font, Global, IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, Styled as _, Task, TextRun, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
+    ParentElement as _, Pixels, Render, SharedString, Styled as _, Task, TextRun, WeakEntity,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div,
+    point,
     popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
-    px, size,
+    px, size, transformed,
 };
 use kr_ui::{
     ActiveTheme as _,
     layout_rounding::round_layout,
+    popup_entrance::AnchoredEntrance,
     tokens::{menus::MENU_LINE_HEIGHT, tooltip::TOOLTIP},
 };
 
-use crate::ShellHost;
+use crate::{ShellHost, ShellSession};
 
 /// The process-wide tooltip: its owner, the pending open, and the open popup.
 #[derive(Default)]
@@ -65,7 +70,7 @@ pub(crate) fn tooltip_hover(
     let delay = Duration::from_millis(TOOLTIP.hover_time_ms * if reshow { 1 } else { 2 });
     let pending = cx.spawn(async move |cx| {
         cx.background_executor().timer(delay).await;
-        cx.update(|cx| open(generation, parent, text, host, cx));
+        cx.update(|cx| open(generation, parent, text, !reshow, host, cx));
     });
     cx.global_mut::<ChromeTooltip>().pending = Some(pending);
 }
@@ -77,6 +82,24 @@ pub(crate) fn tooltip_leave(owner: &ElementId, cx: &mut App) {
         .is_some_and(|state| state.owner.as_ref() == Some(owner))
     {
         tooltip_dismiss(cx);
+    }
+}
+
+/// A hover listener that shows `label` in the chrome tooltip.
+pub(crate) fn hover_tooltip(
+    session: &WeakEntity<ShellSession>,
+    id: impl Into<ElementId>,
+    label: SharedString,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    let session = session.clone();
+    let id = id.into();
+    move |hovered, window, cx| {
+        if !*hovered {
+            tooltip_leave(&id, cx);
+        } else if let Some(session) = session.upgrade() {
+            let host = Rc::clone(session.read(cx).host());
+            tooltip_hover(id.clone(), label.clone(), host, window, cx);
+        }
     }
 }
 
@@ -155,6 +178,7 @@ fn open(
     generation: u64,
     parent: AnyWindowHandle,
     text: SharedString,
+    fades: bool,
     host: Rc<dyn ShellHost>,
     cx: &mut App,
 ) {
@@ -191,12 +215,20 @@ fn open(
         is_resizable: false,
         is_minimizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
+        topmost_direct_composition: true,
         ..WindowOptions::default()
     };
     let open = cx.open_window(options, move |window, cx| {
         host.configure_passive_popup(window);
+        let entrance = fades
+            .then(|| {
+                let mut entrance = AnchoredEntrance::on_new_window(window);
+                entrance.start_fade(TOOLTIP.fade_ms, cx).map(|_| entrance)
+            })
+            .flatten();
         cx.new(|_| TooltipView {
             text,
+            entrance,
             border: card.border,
             line_height: card.line_height,
         })
@@ -232,15 +264,21 @@ fn open(
 /// The tooltip card filling its popup window.
 struct TooltipView {
     text: SharedString,
+    entrance: Option<AnchoredEntrance>,
     border: Pixels,
     line_height: Pixels,
 }
 
 impl Render for TooltipView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layer = Bounds::new(gpui::Point::default(), window.viewport_size());
+        let sample = self
+            .entrance
+            .as_mut()
+            .and_then(|entrance| entrance.sample(layer, window, cx));
         let theme = cx.theme();
         let colors = theme.tooltip;
-        div()
+        let card = div()
             .size_full()
             .font_family(theme.typography.family.clone())
             .text_size(TOOLTIP.font_size)
@@ -254,6 +292,10 @@ impl Render for TooltipView {
             .pt(TOOLTIP.padding_top)
             .pr(TOOLTIP.padding_right)
             .pb(TOOLTIP.padding_bottom)
-            .child(self.text.clone())
+            .child(self.text.clone());
+        match sample {
+            Some(sample) => transformed(card, sample.transform).into_any_element(),
+            None => card.into_any_element(),
+        }
     }
 }

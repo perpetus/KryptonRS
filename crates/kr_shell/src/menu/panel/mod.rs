@@ -8,6 +8,7 @@ mod command;
 mod controls;
 mod footer;
 mod section;
+mod state_icon;
 mod tiles;
 
 use std::rc::Rc;

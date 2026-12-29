@@ -14,7 +14,7 @@ use kr_core::{
     presentation::library::{media::MediaCard, palette::LibraryPalette},
 };
 use kr_ui::{
-    ActiveTheme as _, IconRole, IconView, Theme,
+    ActiveTheme as _, HoverFill, IconRole, IconView, Theme,
     tokens::{library::MEDIA_CONTROLS, motion::MEDIA_ARTWORK_FADE_MS},
 };
 
@@ -132,6 +132,7 @@ impl MediaCardView {
         } else {
             theme.chrome_ink.icon
         };
+        let radius = theme.corner(|corners| corners.toolbar_button, t.button_radius);
         div()
             .id(("media-command", command as u64))
             .when(self.interactive, |el| {
@@ -144,10 +145,13 @@ impl MediaCardView {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(theme.corner(|corners| corners.toolbar_button, t.button_radius))
+            .relative()
+            .rounded(radius)
             .when(self.interactive && enabled, |el| {
-                el.hover(|s| s.bg(theme.palette.button_hover))
-                    .active(|s| s.bg(theme.palette.button_pressed))
+                el.child(
+                    HoverFill::button(theme.palette.button_hover, radius)
+                        .pressed(theme.palette.button_pressed),
+                )
             })
             .child(
                 IconView::new(icon)
@@ -220,13 +224,14 @@ impl MediaCardView {
                         .child(icon(fade.previous.as_ref())),
                 )
             });
+        let radius = theme.corner(|corners| corners.toolbar_button, t.button_radius);
         let focus = div()
             .id("media-focus-icon")
             .when(self.interactive, |el| {
                 el.role(Role::Button)
                     .aria_label(kr_i18n::text(Label::MediaFocus.fluent_id()))
                     .group("media-focus")
-                    .hover(|el| el.bg(theme.palette.button_hover))
+                    .child(HoverFill::button(theme.palette.button_hover, radius))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         send_command(&session, id, Command::Focus, cx);
@@ -238,7 +243,7 @@ impl MediaCardView {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(theme.corner(|corners| corners.toolbar_button, t.button_radius))
+            .rounded(radius)
             .child(face)
             .when(self.interactive && has_image, |el| {
                 el.child(

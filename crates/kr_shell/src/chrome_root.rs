@@ -171,7 +171,7 @@ impl ChromeSurfaceContent {
     fn render_sidebar_contents(&self, cx: &Context<Self>) -> AnyElement {
         let (layout, sidebar_entity, splitter_entity) = {
             let s = self.session.read(cx);
-            (s.layout(), s.sidebar_entity(), s.splitter_entity())
+            (s.sidebar_layout(), s.sidebar_entity(), s.splitter_entity())
         };
 
         let sidebar_view = sidebar_entity.cached(
@@ -193,7 +193,7 @@ impl ChromeSurfaceContent {
         let session = self.session.read(cx);
         let layout = session.layout();
         let surface = if home == CaptionHome::Sidebar {
-            layout.sidebar
+            session.sidebar_layout().sidebar
         } else {
             layout.caption_strip
         };
@@ -370,6 +370,11 @@ impl Render for ChromeSurfaceContent {
     }
 }
 
+/// Keeps the pointer off chrome that is on its way out.
+fn input_shield() -> Div {
+    div().absolute().inset_0().occlude()
+}
+
 /// Events emitted by [`ChromeRoot`] after a compact reveal transition settles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChromeRootEvent {
@@ -423,8 +428,8 @@ impl ChromeRoot {
     fn new(session: Entity<ShellSession>, surface: ChromeSurface, cx: &mut Context<Self>) -> Self {
         let initial_motion = match surface {
             ChromeSurface::ToolbarReveal => RevealMotion::Clip,
-            ChromeSurface::Sidebar
-            | ChromeSurface::Toolbar
+            ChromeSurface::Sidebar => RevealMotion::DockSlide,
+            ChromeSurface::Toolbar
             | ChromeSurface::SidebarReveal
             | ChromeSurface::Library
             | ChromeSurface::Onboarding => RevealMotion::SidebarSlide,
@@ -495,13 +500,17 @@ impl ChromeRoot {
     fn sync_reveal(&mut self, cx: &Context<Self>) {
         if !matches!(
             self.surface,
-            ChromeSurface::SidebarReveal | ChromeSurface::ToolbarReveal
+            ChromeSurface::Sidebar | ChromeSurface::SidebarReveal | ChromeSurface::ToolbarReveal
         ) {
             return;
         }
         let session = self.session.read(cx);
         let layout = session.layout();
         let (revealed, motion) = match self.surface {
+            ChromeSurface::Sidebar => (
+                layout.sidebar_visible && !layout.sidebar_overlays,
+                RevealMotion::DockSlide,
+            ),
             ChromeSurface::SidebarReveal => (
                 layout.sidebar_visible && layout.sidebar_overlays,
                 RevealMotion::SidebarSlide,
@@ -516,10 +525,21 @@ impl ChromeRoot {
                 };
                 (revealed, motion)
             }
+            ChromeSurface::Toolbar | ChromeSurface::Library | ChromeSurface::Onboarding => return,
+        };
+        // The docked sidebar only slides after a click, and one that the
+        // layout doesn't keep for a slide out is gone at once.
+        let slides = match self.surface {
+            ChromeSurface::Sidebar if revealed => session.sidebar_docks(),
+            ChromeSurface::Sidebar | ChromeSurface::SidebarReveal if !revealed => {
+                session.sidebar_leaving() == Some(self.surface)
+            }
             ChromeSurface::Sidebar
+            | ChromeSurface::SidebarReveal
             | ChromeSurface::Toolbar
+            | ChromeSurface::ToolbarReveal
             | ChromeSurface::Library
-            | ChromeSurface::Onboarding => return,
+            | ChromeSurface::Onboarding => true,
         };
         let covered = if self.surface == ChromeSurface::SidebarReveal {
             session.library_motion().read(cx).sidebar_fade()
@@ -527,7 +547,7 @@ impl ChromeRoot {
             0.0
         };
         let theme = cx.theme();
-        let animate = theme.animations_enabled(cx);
+        let animate = slides && theme.animations_enabled(cx);
         let scale = theme.customization.motion_speed.scale();
         if self
             .reveal
@@ -558,10 +578,20 @@ impl ChromeRoot {
                     {
                         this.settled_visible = Some(visible);
                         cx.emit(ChromeRootEvent::RevealSettled { visible });
+                        this.put_sidebar_away(cx);
                     }
                 }));
             });
         }
+    }
+
+    /// Lets the layout go that a sidebar kept for its way out.
+    fn put_sidebar_away(&self, cx: &mut Context<Self>) {
+        let surface = Some(self.surface);
+        if self.reveal.is_revealed() || self.session.read(cx).sidebar_leaving() != surface {
+            return;
+        }
+        self.session.update(cx, ShellSession::put_sidebar_away);
     }
 
     /// Follows the Library opening and closing.
@@ -812,9 +842,8 @@ impl ChromeRoot {
             return surface;
         }
         let session = self.session.read(cx);
-        let layout = session.layout();
         let region = match self.surface {
-            ChromeSurface::SidebarReveal => layout.sidebar_island,
+            ChromeSurface::SidebarReveal => session.sidebar_layout().sidebar_island,
             // Kept while the bar slides out.
             ChromeSurface::ToolbarReveal => self.last_toolbar_island,
             ChromeSurface::Sidebar
@@ -843,16 +872,53 @@ impl ChromeRoot {
 
         match self.surface {
             ChromeSurface::Sidebar => {
-                if !layout.sidebar_visible || layout.sidebar_overlays {
+                // Only a window that moves as a whole slides in: its controls
+                // are measured where they end up.
+                if self.reveal.is_revealed() && !self.slide.has_compositor(window) {
+                    self.reveal.finish();
+                }
+                let sample = self.reveal.sample();
+                let session = self.session.read(cx);
+                let layout = session.sidebar_layout();
+                let hidden_dx = if layout.sidebar_on_right {
+                    layout.sidebar.width
+                } else {
+                    -layout.sidebar.width
+                };
+                let leaving = !self.reveal.is_revealed();
+                // Over the page, the window's own backdrop isn't behind it.
+                let floor = (leaving && session.backdrop_unpainted(self.surface))
+                    .then(|| core_color_to_rgba(session.active_gradient(cx).base));
+                let away = self.slide.draw(
+                    &self.reveal,
+                    sample,
+                    0.0,
+                    point(px(hidden_dx), px(0.0)),
+                    window,
+                    cx,
+                );
+                self.step_reveal(sample, window, cx);
+                if !sample.visible {
                     return div().into_any_element();
                 }
                 div()
                     .size_full()
+                    .overflow_hidden()
                     .on_key_down(cx.listener(Self::on_unhandled_key_down))
                     .child(self.edges.start())
-                    .child(self.cached_content(layout.sidebar.width, layout.sidebar.height))
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .left(px(hidden_dx * away))
+                            .when_some(floor, Styled::bg)
+                            .child(
+                                self.cached_content(layout.sidebar.width, layout.sidebar.height),
+                            ),
+                    )
                     .child(self.library_swipe_capture())
                     .child(self.edges.end())
+                    .when(leaving, |el| el.child(input_shield()))
                     .into_any_element()
             }
             ChromeSurface::Toolbar => {
@@ -868,6 +934,7 @@ impl ChromeRoot {
                     .into_any_element()
             }
             ChromeSurface::SidebarReveal => {
+                let layout = self.session.read(cx).sidebar_layout();
                 let sample = self.reveal.sample();
                 let hidden_dx = if layout.sidebar_on_right {
                     layout.sidebar_island.width
@@ -926,6 +993,7 @@ impl ChromeRoot {
                     )
                     .child(self.library_swipe_capture())
                     .child(self.edges.end())
+                    .when(!self.reveal.is_revealed(), |el| el.child(input_shield()))
                     .into_any_element()
             }
             ChromeSurface::ToolbarReveal => {

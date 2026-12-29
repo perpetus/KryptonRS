@@ -13,12 +13,13 @@ use kr_core::{
         appearance::AppearanceEdit,
         browser_settings::{BrowserSetting, SettingsAction},
         containers::{Container, ContainerEdit, ContainerIcon},
-        local_models::{LocalModelCommand, LocalModelKind},
+        local_models::{LocalModelCommand, LocalModelFlag, LocalModelKind},
         look::InterfaceLook,
         settings::{LayoutChoice, LayoutEdit, SettingsSection, ShortcutChord, ShortcutResult},
         space::Space,
         workspace_editor::WorkspaceEditKind,
     },
+    presentation::settings::local_models::ModelStatus,
 };
 
 use super::{
@@ -292,6 +293,36 @@ impl SettingsView {
         cx.defer(move |cx| {
             browser.edit_workspace(kind, &space, cx);
         });
+        cx.notify();
+    }
+
+    /// Points a dropdown at a pack. A voice pack that is already here is in use
+    /// from then on, without another button.
+    pub(super) fn choose_local_model(
+        &mut self,
+        kind: LocalModelKind,
+        id: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dropdown = None;
+        match kind {
+            LocalModelKind::Translation => self.model_choices.translation = Some(id),
+            LocalModelKind::Voice => {
+                self.model_choices.voice = Some(id);
+                let ready = self.session.upgrade().is_some_and(|session| {
+                    let session = session.read(cx);
+                    session.store().local_models().rows.iter().any(|row| {
+                        row.kind == kind
+                            && row.id == id
+                            && row.status() == ModelStatus::Downloaded
+                            && row.flags.has(LocalModelFlag::CanSelect)
+                    })
+                });
+                if ready {
+                    self.manage_local_model(kind, id, LocalModelCommand::Select, cx);
+                }
+            }
+        }
         cx.notify();
     }
 

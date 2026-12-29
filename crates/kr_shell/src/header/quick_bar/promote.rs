@@ -10,7 +10,9 @@ use gpui::{
 };
 use kr_core::model::menu::MenuKind;
 use kr_i18n::t;
-use kr_ui::{FocusStop, Icon, IconRole, IconView, Theme, tokens::settings::QUICK_WINDOW};
+use kr_ui::{
+    FocusStop, HoverFill, Icon, IconRole, IconView, Theme, tokens::settings::QUICK_WINDOW,
+};
 
 use super::{QuickHost, QuickPalette, with_tooltip};
 
@@ -91,8 +93,7 @@ fn space_chooser(host: &QuickHost, radius: Pixels, palette: &QuickPalette) -> im
         .h_full()
         .w(QUICK_WINDOW.chevron_padding * 2.0 + QUICK_WINDOW.chevron_size)
         .rounded(radius)
-        .hover(move |el| el.bg(hover))
-        .active(move |el| el.bg(pressed))
+        .child(HoverFill::button(hover, radius).pressed(pressed))
         .on_click(move |_, _, cx| {
             super::open_menu(&session, MenuKind::QuickWindowSpaces, &anchor, cx);
         })
@@ -136,6 +137,7 @@ fn promote_button(
         .id(ID)
         .role(Role::Button)
         .aria_label(full.clone())
+        .relative()
         .flex()
         .flex_initial()
         .min_w_0()
@@ -145,8 +147,7 @@ fn promote_button(
         .pl(QUICK_WINDOW.gap)
         .pr(QUICK_WINDOW.open_outer_padding)
         .rounded(radius)
-        .hover(move |el| el.bg(hover))
-        .active(move |el| el.bg(pressed))
+        .child(HoverFill::button(hover, radius).pressed(pressed))
         .on_click(move |_, _, cx| {
             let browser = Rc::clone(&browser);
             cx.defer(move |cx| browser.promote_quick_window(cx));

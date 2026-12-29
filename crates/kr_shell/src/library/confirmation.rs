@@ -12,7 +12,7 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _,
+    ActiveTheme as _, HoverFill,
     color::with_opacity,
     tokens::{
         library::LIBRARY,
@@ -52,7 +52,10 @@ fn wording(
         | LibraryCommand::MoreFromSite
         | LibraryCommand::EditBoost
         | LibraryCommand::CopyBoost
-        | LibraryCommand::OpenBackground => {
+        | LibraryCommand::OpenBackground
+        | LibraryCommand::Disable
+        | LibraryCommand::ShowInFolder
+        | LibraryCommand::CopyFile => {
             let archive = request.section == LibrarySection::History
                 && library.history.source == HistorySource::Archive;
             let (title, help) = if archive {
@@ -100,15 +103,17 @@ impl LibraryPanel {
         let palette = downloads::colors(session, cx);
         let radius = theme.corner(|corners| corners.button, LIBRARY_LIST.control_radius);
         let hover = colors.pill_hover;
-        let button = |id: &'static str, label: SharedString| {
+        let button = |id: &'static str, label: SharedString, fill: Option<HoverFill>| {
             div()
                 .id(id)
                 .role(Role::Button)
                 .aria_label(label.clone())
                 .px(LIBRARY_LIST.chip_padding_inline)
                 .py(LIBRARY_LIST.done_padding_block)
+                .relative()
                 .rounded(radius)
                 .font_weight(FontWeight::SEMIBOLD)
+                .children(fill)
                 .child(label)
         };
         let card = div()
@@ -150,15 +155,17 @@ impl LibraryPanel {
                     .gap(LIBRARY_DETAIL.form_gap)
                     .pt(LIBRARY_DETAIL.form_buttons_top)
                     .child(
-                        button("library-confirmation-cancel", t!("library-route-cancel"))
-                            .bg(colors.pill)
-                            .hover(move |style| style.bg(hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.answer(false, cx);
-                            })),
+                        button(
+                            "library-confirmation-cancel",
+                            t!("library-route-cancel"),
+                            Some(HoverFill::button(hover, radius).base(colors.pill)),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.answer(false, cx);
+                        })),
                     )
                     .child(
-                        button("library-confirmation-accept", text(action))
+                        button("library-confirmation-accept", text(action), None)
                             .bg(colors.accent)
                             .text_color(colors.accent_text)
                             .on_click(cx.listener(|this, _, _, cx| {

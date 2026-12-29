@@ -13,6 +13,12 @@ library-media-opt-in-button = Show Media
 library-media-opt-in-note = Media never leaves your computer and is not viewable by anyone but you.
 library-media-loading = Looking for media…
 library-media-empty = No media found
+library-media-close = Close preview
+library-media-previous = Previous file
+library-media-next = Next file
+# Opens the file in the app that Windows uses for it, such as Photos.
+library-media-open-in = Open in { $app }
+library-media-open = Open
 library-downloads-empty = No downloads found
 library-boosts-empty = No boosts yet
 library-history-empty = No history found
@@ -51,6 +57,11 @@ library-days-ago =
     { $count ->
         [one] { $count } day ago
        *[other] { $count } days ago
+    }
+library-weeks-ago =
+    { $count ->
+        [one] { $count } week ago
+       *[other] { $count } weeks ago
     }
 library-when = When was it visited?
 library-any-time = Any time

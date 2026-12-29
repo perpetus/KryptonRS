@@ -5,6 +5,7 @@ use crate::{
     model::{
         address::{AddressFlag, AddressSelection, address_text_length},
         address_key::{AddressKey, AddressKeyRoute, AddressModifier, route_address_key},
+        containers::ContainerChoice,
         navigation::Disposition,
         window::AnchorTarget,
     },
@@ -59,6 +60,8 @@ pub struct AddressEffects {
     pub cancel_suggestions: Option<NonZeroU32>,
     pub query_suggestions: Option<AddressQuery>,
     pub submit: AddressSubmitAction,
+    /// The container of the tab that `submit` opens, if the user picked one.
+    pub container: Option<ContainerChoice>,
     pub notify_address_state: bool,
     pub stop_dictation: bool,
     pub focus_page: bool,
@@ -263,10 +266,9 @@ impl Store {
             changes: Dirty::CommandBar.into(),
             cancel_suggestions,
             query_suggestions,
-            submit: AddressSubmitAction::None,
             notify_address_state: true,
             stop_dictation: true,
-            focus_page: false,
+            ..AddressEffects::default()
         }
     }
 
@@ -424,15 +426,16 @@ impl Store {
             AddressSubmitAction::None
         };
 
+        let container = self.command_bar.container.take();
         let changes = self.close_address();
         AddressEffects {
             changes,
             cancel_suggestions: request,
-            query_suggestions: None,
             submit,
+            container,
             notify_address_state: true,
-            stop_dictation: false,
             focus_page: !self.command_bar.open,
+            ..AddressEffects::default()
         }
     }
 
@@ -498,11 +501,9 @@ impl Store {
         AddressEffects {
             changes,
             cancel_suggestions,
-            query_suggestions: None,
-            submit: AddressSubmitAction::None,
             notify_address_state: true,
             stop_dictation: true,
-            focus_page: false,
+            ..AddressEffects::default()
         }
     }
 }

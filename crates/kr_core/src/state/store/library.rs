@@ -193,6 +193,14 @@ impl Store {
                         .has(LibrarySectionFlag::Enabled);
                 (Changes::EMPTY, eligible.then_some(request))
             }
+            LibraryCommand::Disable => {
+                let eligible = section == LibrarySection::Media
+                    && item.is_none()
+                    && library
+                        .section_flags(section)
+                        .has(LibrarySectionFlag::Enabled);
+                (Changes::EMPTY, eligible.then_some(request))
+            }
             LibraryCommand::Remove
             | LibraryCommand::ForgetSite
             | LibraryCommand::ClearDownloads => (
@@ -205,7 +213,9 @@ impl Store {
             | LibraryCommand::MoreFromSite
             | LibraryCommand::EditBoost
             | LibraryCommand::CopyBoost
-            | LibraryCommand::OpenBackground => {
+            | LibraryCommand::OpenBackground
+            | LibraryCommand::ShowInFolder
+            | LibraryCommand::CopyFile => {
                 let known = item
                     .and_then(|id| library.find_item(id))
                     .is_some_and(|value| value.section == section);
@@ -354,7 +364,10 @@ impl Store {
             | LibraryCommand::ClearDownloads
             | LibraryCommand::EditBoost
             | LibraryCommand::CopyBoost
-            | LibraryCommand::OpenBackground => false,
+            | LibraryCommand::OpenBackground
+            | LibraryCommand::Disable
+            | LibraryCommand::ShowInFolder
+            | LibraryCommand::CopyFile => false,
         }
     }
 }

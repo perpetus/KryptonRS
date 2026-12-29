@@ -1,7 +1,7 @@
 use crate::{
-    core::result::Result,
+    core::{ids::ActionId, result::Result},
     model::{
-        actions::Action,
+        actions::{Action, ActionFlag, ActionKind},
         loading_progress::{LoadProgressUpdate, LoadingProgressState},
         navigation::NavState,
     },
@@ -13,6 +13,18 @@ impl Store {
     #[must_use]
     pub fn actions(&self) -> &[Action] {
         &self.window.actions
+    }
+
+    /// The extension whose popup is open.
+    #[must_use]
+    pub fn extension_popup(&self) -> Option<ActionId> {
+        self.window
+            .actions
+            .iter()
+            .find(|action| {
+                action.kind == ActionKind::Extension && action.flags.has(ActionFlag::Active)
+            })
+            .map(|action| action.id)
     }
 
     /// Current active page navigation state from the browser.

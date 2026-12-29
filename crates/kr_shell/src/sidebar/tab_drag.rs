@@ -2,12 +2,18 @@
 //! overlays for both the vertical sidebar and horizontal tab strip
 //! (ported from `tab_list_drag.cpp:1-999` and `tab_drag_visuals.cpp:1-245`).
 //!
-//! No focus is requested, no popup is opened, and no timers run. Escape,
-//! window deactivation, missing primary button, capture loss, profile hide, or
-//! removal of the dragged item cancels the drag cleanly.
+//! No focus is requested, no popup is opened, and the only timers are the waits
+//! before a tab offers a split and a side its Space. Escape, window deactivation, missing primary
+//! button, capture loss, profile hide, or removal of the dragged item cancels
+//! the drag cleanly.
 
+pub(crate) mod ghost;
 mod motion;
+pub(crate) mod page_join;
 pub(crate) mod scroll_anchor;
+pub(crate) mod space_reach;
+pub(crate) mod split_preview;
+mod split_rest;
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -28,13 +34,11 @@ use kr_core::{
         tab_drop::TabDropSection,
     },
     presentation::{folders::folder_row_inset, multi_page::SplitDrop},
-    state::folder_state::FolderState,
+    state::{folder_state::FolderState, store::drag::SplitSide},
 };
-use kr_ui::{
-    Appearance, Icon, IconRole, IconSurface, IconView, Theme, color::mix, tokens::tabs::TAB_DRAG,
-};
+use kr_ui::{Appearance, Theme, color::mix, tokens::tabs::TAB_DRAG};
 
-use crate::sidebar::tab_row::render_site_icon;
+use ghost::{DragGhostLayer, GhostShape};
 
 /// What kind of item initiated the drag (`tab_list_drag.cpp:151-183`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +154,23 @@ impl DragSlotRecorder {
         self.slots.get(at).filter(|slot| slot.key == row.slot_key())
     }
 
+    /// Follows `count` rows that left the list at `at`, before the next paint
+    /// measures the rows behind them.
+    pub(crate) fn close_up(&mut self, at: usize, count: usize) {
+        self.slots
+            .retain(|slot| slot.index < at || slot.index >= at + count);
+        for slot in self.slots.iter_mut().filter(|slot| slot.index >= at) {
+            slot.index -= count;
+        }
+    }
+
+    /// Follows `count` rows that came back to the list at `at`.
+    pub(crate) fn open_up(&mut self, at: usize, count: usize) {
+        for slot in self.slots.iter_mut().filter(|slot| slot.index >= at) {
+            slot.index += count;
+        }
+    }
+
     pub(crate) fn retain_below(&mut self, len: usize) {
         self.slots.retain(|slot| slot.index < len);
     }
@@ -261,8 +282,9 @@ pub(crate) enum DropTarget {
         folder: FolderId,
     },
     Split {
+        row: TabId,
         pane: TabId,
-        bounds: Rect,
+        side: SplitSide,
     },
     SplitBlocked {
         pane: TabId,
@@ -298,70 +320,6 @@ pub(crate) struct DragPressInfo {
     pub(crate) height: f32,
 }
 
-/// One input-transparent ghost layer for this chrome surface.
-#[derive(Default)]
-struct DragGhostLayer {
-    surface: Option<gpui::CompositionSurfaceId>,
-    offset: Option<GpuiPoint<Pixels>>,
-    failed: bool,
-}
-
-impl DragGhostLayer {
-    fn move_to<T: 'static>(
-        &mut self,
-        offset: GpuiPoint<Pixels>,
-        window: &gpui::Window,
-        cx: &Context<T>,
-    ) -> bool {
-        if self.failed {
-            return false;
-        }
-        let Some(composition) = window.window_composition() else {
-            return false;
-        };
-        if self.offset == Some(offset) {
-            return self.surface.is_some();
-        }
-        let result = (|| {
-            let surface = if let Some(surface) = self.surface {
-                surface
-            } else {
-                let surface = composition.create_gpui_surface(None)?.id();
-                self.surface = Some(surface);
-                let handle = window.window_handle();
-                cx.on_release(move |_, cx| {
-                    cx.defer(move |cx| {
-                        drop(handle.update(cx, |_, window, _| {
-                            if let Some(composition) = window.window_composition() {
-                                drop(composition.remove_surface(surface));
-                            }
-                        }));
-                    });
-                })
-                .detach();
-                surface
-            };
-            composition.set_compositor_offset(surface, offset)
-        })();
-        if let Err(error) = result {
-            self.failed = true;
-            self.offset = None;
-            if let Some(surface) = self.surface.take() {
-                drop(composition.remove_surface(surface));
-            }
-            report_ghost_fallback(&error);
-            return false;
-        }
-        self.offset = Some(offset);
-        true
-    }
-}
-
-fn report_ghost_fallback(error: &dyn std::fmt::Display) {
-    static LOGGED: std::sync::Once = std::sync::Once::new();
-    LOGGED.call_once(|| log::warn!("tabs: using same-scene drag tracking: {error}"));
-}
-
 /// Shared tab/folder/split drag controller state for vertical sidebar or
 /// horizontal tab strip.
 pub(crate) struct TabDragState {
@@ -378,10 +336,18 @@ pub(crate) struct TabDragState {
     pub(crate) row_width: f32,
     pub(crate) row_height: f32,
     pub(crate) target: DropTarget,
-    pub(crate) show_tile: bool,
+    pub(crate) shape: GhostShape,
+    reshaping: Option<ghost::Reshape>,
     ghost: DragGhostLayer,
     ghost_return: Option<motion::GhostReturn>,
     held_for_drop: bool,
+    /// The row that opened for the tab stands for it now.
+    landed: bool,
+    /// Set once the pointer leaves the dragged row's own place.
+    left_home: bool,
+    split_rest: Option<split_rest::SplitRest>,
+    space_reach: space_reach::SpaceReach,
+    page_join: page_join::PageJoin,
     pub(crate) recorder: Rc<RefCell<DragSlotRecorder>>,
 }
 
@@ -406,10 +372,16 @@ impl TabDragState {
             row_width: 0.0,
             row_height: 0.0,
             target: DropTarget::None,
-            show_tile: false,
+            shape: GhostShape::default(),
+            reshaping: None,
             ghost: DragGhostLayer::default(),
             ghost_return: None,
             held_for_drop: false,
+            landed: false,
+            left_home: false,
+            split_rest: None,
+            space_reach: space_reach::SpaceReach::default(),
+            page_join: page_join::PageJoin::default(),
             recorder: Rc::new(RefCell::new(DragSlotRecorder::default())),
         }
     }
@@ -444,33 +416,6 @@ impl TabDragState {
         }
     }
 
-    /// Move the ghost without painting it again when its dimensions and target
-    /// stay the same. A missing system layer uses the original scene geometry.
-    pub(crate) fn move_ghost<T: 'static>(
-        &mut self,
-        window: &gpui::Window,
-        cx: &Context<T>,
-    ) -> bool {
-        if !self.is_dragging() {
-            return false;
-        }
-        let grab = if self.show_tile {
-            self.tile_grab
-        } else {
-            self.row_grab
-        };
-        let origin = self
-            .recorder
-            .borrow()
-            .surface_bounds
-            .map(|bounds| bounds.origin);
-        let Some(origin) = origin else {
-            return false;
-        };
-        let offset = self.pointer - origin - gpui::point(px(grab.x), px(grab.y));
-        self.ghost.move_to(offset, window, cx)
-    }
-
     pub(crate) const fn shows_ghost(&self) -> bool {
         self.is_dragging() || self.held_for_drop || self.ghost_return.is_some()
     }
@@ -479,15 +424,57 @@ impl TabDragState {
         if !self.shows_ghost() || self.pane.is_some() {
             return None;
         }
+        self.source_row()
+    }
+
+    /// The row the drag took hold of. A pane leaves its row in place.
+    const fn source_row(&self) -> Option<DragSlotKey> {
         match self.source {
-            Some(DragSource::Tab(id)) => Some(DragSlotKey::Tab(id)),
+            Some(DragSource::Tab(id)) if self.pane.is_none() => Some(DragSlotKey::Tab(id)),
             Some(DragSource::Folder(id)) => Some(DragSlotKey::Folder(id)),
-            Some(DragSource::Essential(_)) | None => None,
+            Some(DragSource::Tab(_) | DragSource::Essential(_)) | None => None,
         }
+    }
+
+    /// The row that left the list for the pointer, with a folder's contents.
+    /// The other rows close up behind it.
+    pub(crate) fn lifted(&self) -> Option<DragSlotKey> {
+        (self.left_home && (self.is_dragging() || self.held_for_drop))
+            .then(|| self.source_row())
+            .flatten()
+    }
+
+    /// Whether the pointer still is at the dragged row's own place. The row
+    /// keeps it until then, so that a short pull moves nothing.
+    pub(crate) fn is_home(&self, rows: &[DisplayedRow], scroll: &ScrollHandle) -> bool {
+        let Some(key) = self.source_row().filter(|_| !self.left_home) else {
+            return false;
+        };
+        let mut recorder = self.recorder.borrow_mut();
+        let y = f32::from(self.pointer.y);
+        recorder
+            .surface_bounds
+            .is_none_or(|bounds| bounds.contains(&self.pointer))
+            && recorder
+                .measured_slots(rows, Some(scroll))
+                .iter()
+                .any(|slot| slot.key == key && slot.start <= y && y < slot.end)
+    }
+
+    /// Takes the row along. Returns whether it only just left its place.
+    pub(crate) fn leave_home(&mut self) -> bool {
+        !std::mem::replace(&mut self.left_home, true)
+    }
+
+    /// Puts the dragged row back in the list, where the ghost returns to it.
+    pub(crate) fn go_home(&mut self) {
+        self.left_home = false;
+        self.landed = false;
     }
 
     /// The decorative ghost can stay put while a host move is in flight.
     pub(crate) fn hold_ghost_for_drop(&mut self) {
+        self.landed = matches!(self.target, DropTarget::Split { .. });
         self.phase = DragPhase::Idle;
         self.target = DropTarget::None;
         self.held_for_drop = true;
@@ -517,6 +504,10 @@ impl TabDragState {
             }
         };
         self.held_for_drop = false;
+        self.go_home();
+        self.split_rest = None;
+        self.space_reach = space_reach::SpaceReach::default();
+        self.page_join = page_join::PageJoin::default();
         self.phase = DragPhase::Pressed;
         self.source = Some(info.source);
         self.pane = info.pane;
@@ -529,7 +520,8 @@ impl TabDragState {
         self.row_width = info.width;
         self.row_height = info.height;
         self.target = DropTarget::None;
-        self.show_tile = matches!(info.source, DragSource::Essential(_));
+        self.shape = self.resting_shape();
+        self.reshaping = None;
     }
 
     /// Checks whether pointer motion crossed `SM_CXDRAG` / `SM_CYDRAG`
@@ -551,20 +543,24 @@ impl TabDragState {
         self.phase = DragPhase::Dragging;
         self.pointer = pointer;
         self.target = DropTarget::None;
-        self.show_tile = matches!(self.source, Some(DragSource::Essential(_)));
+        self.shape = self.resting_shape();
     }
 
     /// Resets all drag state (`tab_list_drag.cpp:831-885`).
     pub(crate) fn clear(&mut self) {
         self.ghost_return = None;
         self.held_for_drop = false;
+        self.go_home();
+        self.split_rest = None;
+        self.space_reach = space_reach::SpaceReach::default();
         self.phase = DragPhase::Idle;
         self.source = None;
         self.pane = None;
         self.label = SharedString::default();
         self.favicon = None;
         self.target = DropTarget::None;
-        self.show_tile = false;
+        self.shape = GhostShape::default();
+        self.reshaping = None;
     }
 }
 
@@ -827,9 +823,15 @@ pub(crate) fn list_target(
         {
             match split_drop_at(dragged_tab, target) {
                 SplitDrop::Available => {
+                    let side = if point.x < target_bounds.x + target_bounds.width / 2.0 {
+                        SplitSide::Before
+                    } else {
+                        SplitSide::After
+                    };
                     return DropTarget::Split {
+                        row: tab,
                         pane: target,
-                        bounds: target_bounds,
+                        side,
                     };
                 }
                 SplitDrop::Blocked => {
@@ -1145,7 +1147,7 @@ pub(crate) fn render_drag_overlay(
     rtl: bool,
     theme: &Theme,
 ) -> Option<AnyElement> {
-    if !drag.shows_ghost() {
+    if !drag.shows_ghost() || drag.landed || drag.over_page() {
         return None;
     }
     let ox = f32::from(surface_origin.x);
@@ -1254,114 +1256,16 @@ pub(crate) fn render_drag_overlay(
                 }
             }
         }
-        DropTarget::Split { bounds, .. } => {
-            // Split target outline (`tab_drag_visuals.cpp:221-233`).
-            let radius = theme.resolve_radius(theme.radii.tab);
-            overlay_children.push(
-                div()
-                    .absolute()
-                    .left(px(bounds.x - ox))
-                    .top(px(bounds.y - oy))
-                    .w(px(bounds.width.max(0.0)))
-                    .h(px(bounds.height.max(0.0)))
-                    .rounded(radius)
-                    .border(px(thickness))
-                    .border_color(ink)
-                    .into_any_element(),
-            );
-        }
-        DropTarget::None
+        // The row under the pointer opens for a split (`split_preview`).
+        DropTarget::Split { .. }
+        | DropTarget::None
         | DropTarget::Essentials { .. }
         | DropTarget::Folder { .. }
         | DropTarget::SplitBlocked { .. } => {}
     }
 
     // Floating ghost preview (`tab_drag_visuals.cpp:79-176`).
-    let layer = drag.ghost.surface.filter(|_| drag.ghost.offset.is_some());
-    let grab = if drag.show_tile {
-        drag.tile_grab
-    } else {
-        drag.row_grab
-    };
-    let left = if layer.is_some() {
-        0.0
-    } else {
-        f32::from(drag.pointer.x) - ox - grab.x
-    };
-    let top = if layer.is_some() {
-        0.0
-    } else {
-        f32::from(drag.pointer.y) - oy - grab.y
-    };
-    let icon = if matches!(drag.source, Some(DragSource::Folder(_))) {
-        IconView::new(Icon::Role(IconRole::Folder))
-            .size(theme.spacing.icon_size)
-            .color(theme.palette.icon)
-            .surface(IconSurface::Chrome)
-            .into_any_element()
-    } else {
-        render_site_icon(
-            drag.favicon.clone(),
-            theme.palette.icon,
-            IconSurface::Chrome,
-            theme.spacing.icon_size,
-        )
-    };
-
-    let ghost = if drag.show_tile {
-        let (tw, th) = tile_size;
-        let w = if tw > 0.0 { tw } else { th.max(44.0) };
-        let h = th.max(32.0);
-        div()
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(w))
-            .h(px(h))
-            .rounded(theme.resolve_radius(theme.radii.favorite))
-            .bg(theme.palette.favorite)
-            .opacity(TAB_DRAG.ghost_opacity)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icon)
-            .into_any_element()
-    } else {
-        let w = drag.row_width.max(40.0);
-        let h = drag.row_height.max(28.0);
-        div()
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(w))
-            .h(px(h))
-            .px(theme.spacing.tab_padding)
-            .rounded(theme.resolve_radius(theme.radii.tab))
-            .bg(theme.palette.tab_active)
-            .opacity(TAB_DRAG.ghost_opacity)
-            .flex()
-            .items_center()
-            .gap(theme.spacing.tab_icon_gap)
-            .overflow_hidden()
-            .text_color(theme.palette.text)
-            .font_family(theme.typography.family.clone())
-            .text_size(theme.scale_font(theme.typography.size))
-            .child(icon)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(drag.label.clone()),
-            )
-            .into_any_element()
-    };
-    overlay_children.push(if let Some(layer) = layer {
-        kr_ui::composition_layer::CompositionLayer::new(ghost, layer).into_any_element()
-    } else {
-        ghost
-    });
+    overlay_children.push(drag.render_ghost(surface_origin, tile_size, theme));
 
     Some(
         div()

@@ -188,8 +188,13 @@ impl ThemeSurfaceKey {
                     })
             })
         };
-        let control_accent = (presented.control_accent.a() != 0)
-            .then(|| crate::chrome::backdrop::core_color_to_rgba(presented.control_accent));
+        let control_accent = system
+            .accent
+            .filter(|_| prefs.flags.has(AppearanceFlag::WindowsAccent))
+            .or_else(|| {
+                (presented.accent.a() != 0)
+                    .then(|| crate::chrome::backdrop::core_color_to_rgba(presented.accent))
+            });
         let look = settings.look();
         let (spacing, radii) = chrome_sizes(look);
         Self(ThemeInputs {

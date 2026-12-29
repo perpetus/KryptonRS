@@ -115,6 +115,12 @@ impl InputState {
             })
     }
 
+    /// Claims input for a popup that opens. Only Windows tells a popup that
+    /// rests on the page from one that takes it over.
+    pub(crate) fn open_popup(&self, window: NativeWindow, _rests: bool) {
+        self.set_popup_visible(window, true);
+    }
+
     pub(crate) fn set_popup_visible(&self, window: NativeWindow, visible: bool) {
         let changed =
             ROUTER.with_borrow_mut(|router| router.surfaces.set_popup_visible(window, visible));

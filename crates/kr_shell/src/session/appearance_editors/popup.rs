@@ -1,7 +1,6 @@
 //! Lazy, generation-checked owned editor panels.
 
 mod boost;
-mod field;
 mod focus;
 mod theme;
 mod workspace;
@@ -253,7 +252,7 @@ impl AppearanceHost {
         );
         self.covered = client;
         if self.dialog.is_shown() {
-            self.dialog.cover(area, cx);
+            self.dialog.cover(parent, area, cx);
             return;
         }
         let geometry = parent.update(cx, |_, window, _| {

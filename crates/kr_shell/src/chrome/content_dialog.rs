@@ -2,6 +2,8 @@
 //! centred card with its scrolling body and command row, and the motion in and
 //! out.
 
+use std::time::Duration;
+
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, Pixels, Rgba, Role, SharedString, Size, Stateful,
@@ -88,8 +90,25 @@ impl DialogLook {
             .overflow_hidden()
     }
 
+    pub(crate) const fn base(&self) -> Rgba {
+        self.base
+    }
+
+    pub(crate) const fn rule(&self) -> Rgba {
+        self.rule
+    }
+
+    pub(crate) const fn stroke(&self) -> Rgba {
+        self.stroke
+    }
+
     /// The scrolling part of the card, starting with its title.
     pub(crate) fn body(&self, id: &'static str, title: SharedString) -> Stateful<Div> {
+        self.scrolling(id).child(dialog_title(title))
+    }
+
+    /// The scrolling part of a card with a header of its own.
+    pub(crate) fn scrolling(&self, id: &'static str) -> Stateful<Div> {
         div()
             .id(id)
             .overflow_y_scroll()
@@ -102,18 +121,19 @@ impl DialogLook {
             .flex()
             .flex_col()
             .gap(dialog::HEADER_GAP)
-            .child(
-                div()
-                    .text_size(dialog::TITLE_SIZE)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
     }
 
     /// The layer that dims the window behind the card.
     pub(crate) fn smoke(&self, opacity: f32) -> Div {
         div().absolute().size_full().bg(self.smoke.opacity(opacity))
     }
+}
+
+pub(crate) fn dialog_title(title: SharedString) -> Div {
+    div()
+        .text_size(dialog::TITLE_SIZE)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
 }
 
 /// The row of commands under a card's body.
@@ -206,13 +226,46 @@ impl DialogPresence {
         let Some(duration) = self.motion.retire(window, theme, cx) else {
             return false;
         };
+        self.finish_after(duration, window, finish, cx);
+        true
+    }
+
+    /// `enter` for a dialog that draws its own opening motion.
+    pub(crate) fn enter_drawn(&mut self, window: &Window) {
+        self.exit = None;
+        window.set_anchored_popup_hit_bounds(None);
+        self.motion.reset(window);
+    }
+
+    /// `leave` for a dialog that draws its own closing motion, which takes
+    /// `duration`.
+    pub(crate) fn leave_drawn<T: 'static>(
+        &mut self,
+        duration: Duration,
+        window: &Window,
+        finish: impl FnOnce(&mut Window, &mut App) + 'static,
+        cx: &mut Context<T>,
+    ) -> bool {
+        if duration.is_zero() || !window.retire_anchored_popup_input() {
+            return false;
+        }
+        self.finish_after(duration, window, finish, cx);
+        true
+    }
+
+    fn finish_after<T: 'static>(
+        &mut self,
+        duration: Duration,
+        window: &Window,
+        finish: impl FnOnce(&mut Window, &mut App) + 'static,
+        cx: &mut Context<T>,
+    ) {
         let handle = window.window_handle();
         self.exit = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(duration).await;
             drop(handle.update(cx, |_, window, cx| finish(window, cx)));
         }));
         cx.notify();
-        true
     }
 
     /// The card at this moment of its motion, with the smoke's opacity.

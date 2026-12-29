@@ -29,7 +29,7 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, FocusStop, Icon, IconArtwork, IconButton, IconRole, Theme,
+    ActiveTheme as _, FocusStop, HoverFill, Icon, IconArtwork, IconButton, IconRole, Theme,
     tokens::settings::{QUICK_WINDOW, QuickWindowPalette},
 };
 
@@ -583,10 +583,12 @@ fn profile_button(
         .px(QUICK_WINDOW.profile_padding_inline)
         .gap(QUICK_WINDOW.profile_gap)
         .rounded(radius)
-        .bg(palette.chip)
         .text_color(palette.ink)
-        .hover(move |el| el.bg(hover))
-        .active(move |el| el.bg(pressed))
+        .child(
+            HoverFill::button(hover, radius)
+                .base(palette.chip)
+                .pressed(pressed),
+        )
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             open_menu(&session, MenuKind::QuickWindowProfiles, &anchor, cx);

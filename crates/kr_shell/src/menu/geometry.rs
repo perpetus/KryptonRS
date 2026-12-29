@@ -897,14 +897,11 @@ fn measure_panel_menu(
                             .first()
                             .is_some_and(|first| first.kind == MenuItemType::Check);
                     if has_toggle {
-                        let checked = controls.first().is_some_and(|control| control.checked);
-                        let trailing = if checked { icon_size + icon_gap } else { 0.0 };
                         let text_w = (inner_w
                             - 2.0 * row_margin_in
                             - border_slot
                             - status_icon_size
-                            - icon_gap
-                            - trailing)
+                            - icon_gap)
                             .max(1.0);
                         let label_h = if panel_app {
                             small_line_h
@@ -961,16 +958,45 @@ fn measure_panel_menu(
                 }
             }
             MenuItemType::Section => {
-                let has_actions = item
+                // The heading wraps in what its actions leave of the row
+                // (`render_section`).
+                let actions = item
                     .submenu
                     .and_then(|sub| tree.menus.get(sub))
-                    .is_some_and(|rows| rows.iter().any(MenuItem::is_visible));
-                let title_h = small_line_h.max(if item.role_icon.is_some() {
-                    icon_size
-                } else {
-                    0.0
-                });
-                let action_h = if has_actions {
+                    .map_or(&[][..], Vec::as_slice);
+                let mut actions_w = 0.0_f32;
+                for action in actions.iter().filter(|action| action.is_visible()) {
+                    let icon = action.role_icon.is_some() || !action.glyph.is_empty();
+                    let label_w = if icon && action.role_icon.is_none() {
+                        0.0
+                    } else {
+                        measure_text_width(&action.label, &font, small_size, window)
+                    };
+                    let icon_w = match (icon, label_w > 0.0) {
+                        (true, true) => icon_size + icon_gap,
+                        (true, false) => icon_size,
+                        (false, _) => 0.0,
+                    };
+                    let check_w = if action.checked {
+                        icon_gap + icon_size
+                    } else {
+                        0.0
+                    };
+                    actions_w += 2.0 * section_pad + border_slot + icon_w + label_w + check_w;
+                }
+                let has_icon = item.role_icon.is_some();
+                let title_w =
+                    inner_w - actions_w - if has_icon { icon_size + icon_gap } else { 0.0 };
+                let title_h = measure_wrapped_height(
+                    &item.label,
+                    &semibold_font,
+                    small_size,
+                    title_w.max(1.0),
+                    small_line_h,
+                    window,
+                )
+                .max(if has_icon { icon_size } else { 0.0 });
+                let action_h = if actions_w > 0.0 {
                     (small_line_h.max(icon_size) + border_slot).max(app_min_h)
                 } else {
                     0.0

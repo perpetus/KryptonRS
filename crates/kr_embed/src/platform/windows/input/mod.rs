@@ -43,6 +43,7 @@ mod focus;
 mod frame;
 mod glance_prompt;
 mod hooks;
+mod popup_follow;
 mod surface;
 mod wake;
 
@@ -86,6 +87,8 @@ struct Frame {
     identity: Rc<()>,
     metrics: FrameMetrics,
     caption_buttons: [Rect; 2],
+    /// Where its client area was when its open popups were last placed.
+    popups_from: Option<POINT>,
 }
 
 pub(crate) fn queue_hover_refresh_by_frame(frame: HWND, id: ShellId) {

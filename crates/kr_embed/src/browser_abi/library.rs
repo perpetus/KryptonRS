@@ -1,5 +1,5 @@
 //! Outbound Library callbacks: section visibility, row commands, history
-//! queries, Boost switches and routing rules.
+//! queries, Boost switches, routing rules and the media on screen.
 
 #![expect(
     unsafe_code,
@@ -10,13 +10,15 @@ use std::{ffi::c_void, mem::size_of};
 
 use gpui::App;
 use kr_abi_types::{
-    KrBrowser, KrLibraryHistoryQuery, KrLibraryItemId, KrResult, KrResult_KR_OK, KrRoutingRule,
+    KrBrowser, KrLibraryHistoryQuery, KrLibraryItemId, KrLibraryMediaView, KrRect, KrResult,
+    KrResult_KR_OK, KrRoutingRule,
 };
 use kr_core::{
     core::ids::{LibraryItemId, SpaceId},
     model::{
         library::{LibraryCommand, LibrarySection},
         library_history::LibraryCapabilities,
+        library_media::LibraryMediaView,
         routing::RoutingDraft,
     },
     state::store::LibraryHistoryQuery,
@@ -35,6 +37,7 @@ type SetQuery = unsafe extern "C" fn(*mut c_void, *const KrLibraryHistoryQuery) 
 type LoadMore = unsafe extern "C" fn(*mut c_void, u64) -> KrResult;
 type SetEnabled = unsafe extern "C" fn(*mut c_void, u32, KrLibraryItemId, bool) -> KrResult;
 type SaveRule = unsafe extern "C" fn(*mut c_void, *const KrRoutingRule) -> KrResult;
+type SetMediaView = unsafe extern "C" fn(*mut c_void, *const KrLibraryMediaView);
 
 pub(super) struct LibraryCalls {
     visibility_changed: Option<VisibilityChanged>,
@@ -43,6 +46,7 @@ pub(super) struct LibraryCalls {
     load_more: Option<LoadMore>,
     set_enabled: Option<SetEnabled>,
     save_rule: Option<SaveRule>,
+    set_media_view: Option<SetMediaView>,
 }
 
 impl LibraryCalls {
@@ -54,6 +58,7 @@ impl LibraryCalls {
             load_more: field!(record, KrBrowser, load_more_library_history).flatten(),
             set_enabled: field!(record, KrBrowser, set_library_item_enabled).flatten(),
             save_rule: field!(record, KrBrowser, save_routing_rule).flatten(),
+            set_media_view: field!(record, KrBrowser, set_library_media_view).flatten(),
         }
     }
 }
@@ -152,6 +157,37 @@ impl BrowserCallbacks {
             unsafe { callback(self.context, section as u32, item.get(), enabled) }
         });
         result == KrResult_KR_OK
+    }
+
+    pub(crate) fn set_library_media_view(&self, cx: &mut App, view: &LibraryMediaView) {
+        let Some(callback) = self.library.set_media_view else {
+            return;
+        };
+        let items: Vec<KrLibraryItemId> = view.items.iter().map(|item| item.get()).collect();
+        let place = view.player.map_or_default(|player| player.bounds);
+        let value = KrLibraryMediaView {
+            struct_size: size_of::<KrLibraryMediaView>(),
+            items: items.as_ptr(),
+            item_count: items.len(),
+            item_pixels: view.item_pixels,
+            preview: view.preview.map_or(0, LibraryItemId::get),
+            preview_width: view.preview_pixels.0,
+            preview_height: view.preview_pixels.1,
+            player: KrRect {
+                x: place.x,
+                y: place.y,
+                width: place.width,
+                height: place.height,
+            },
+            player_radius: view.player.map_or(0.0, |player| player.radius),
+            player_owner: view
+                .player
+                .map_or(std::ptr::null_mut(), |player| player.owner as *mut c_void),
+        };
+        host_call(cx, || {
+            // SAFETY: The record and its items outlive this synchronous call into the live host.
+            unsafe { callback(self.context, &raw const value) };
+        });
     }
 
     pub(crate) fn save_routing_rule(&self, cx: &mut App, draft: &RoutingDraft) -> bool {

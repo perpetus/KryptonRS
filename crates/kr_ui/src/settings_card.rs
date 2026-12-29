@@ -137,6 +137,8 @@ impl RenderOnce for SettingsCard {
 #[derive(IntoElement)]
 pub struct SettingsRow {
     label: SharedString,
+    /// A symbol before the label and the font that has it.
+    glyph: Option<(SharedString, SharedString)>,
     description: Option<SharedString>,
     extra_description: Option<SharedString>,
     state: Option<SharedString>,
@@ -153,6 +155,7 @@ impl SettingsRow {
     pub fn new(label: impl Into<SharedString>, text_color: Rgba, secondary_color: Rgba) -> Self {
         Self {
             label: label.into(),
+            glyph: None,
             description: None,
             extra_description: None,
             state: None,
@@ -162,6 +165,15 @@ impl SettingsRow {
             stacked: false,
             control: None,
         }
+    }
+
+    /// Shows a symbol before the label, in the font `family`. The label's own
+    /// font has no icon symbols and draws an empty box for them.
+    #[must_use]
+    pub fn glyph(mut self, glyph: impl Into<SharedString>, family: SharedString) -> Self {
+        let glyph: SharedString = glyph.into();
+        self.glyph = (!glyph.is_empty()).then_some((glyph, family));
+        self
     }
 
     /// Sets the secondary help line beneath the label.
@@ -236,6 +248,15 @@ impl RenderOnce for SettingsRow {
                 div()
                     .text_size(theme.settings_font(SETTINGS.body_size))
                     .text_color(self.text_color)
+                    .when_some(self.glyph, |el, (glyph, family)| {
+                        el.flex().items_center().gap(SETTINGS.row_gap).child(
+                            div()
+                                .flex_none()
+                                .font_family(family)
+                                .text_size(theme.spacing.icon_size)
+                                .child(glyph),
+                        )
+                    })
                     .child(self.label),
             )
             .when_some(self.description, |el, desc| {

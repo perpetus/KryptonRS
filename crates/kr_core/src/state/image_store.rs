@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use crate::core::ids::ImageId;
 
-const MAX_IMAGE_SIDE: usize = 1024;
+/// Fits a picture that fills a large preview on a display with a high scale.
+const MAX_IMAGE_SIDE: usize = 4096;
 const BYTES_PER_PIXEL: usize = 4;
 
 /// Validates a browser image's dimensions and returns its required byte extent.

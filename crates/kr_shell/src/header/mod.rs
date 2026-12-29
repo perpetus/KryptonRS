@@ -18,8 +18,8 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Entity, Font, FontWeight, IntoElement, Pixels, Rgba, SharedString, WeakEntity,
-    Window, div, px,
+    AnyElement, App, ClickEvent, Entity, Font, FontWeight, IntoElement, Pixels, Rgba, SharedString,
+    WeakEntity, Window, div, px,
 };
 use kr_core::{
     core::color::Color,
@@ -229,6 +229,7 @@ pub(crate) fn render_navigation_buttons(
 /// Renders the compact/sidebar toggle button (`chrome_header.cpp:227-235, 1131-1144`).
 pub(crate) fn render_sidebar_toggle(
     browser: &Rc<dyn Browser>,
+    session: &WeakEntity<ShellSession>,
     layout: &ShellLayout,
     colors: ToolbarColors,
     theme: &Theme,
@@ -243,6 +244,7 @@ pub(crate) fn render_sidebar_toggle(
         t!("layout-compact-mode")
     };
     let browser = Rc::clone(browser);
+    let session = session.clone();
     let btn = IconButton::new(
         "header-sidebar-toggle",
         Icon::Role(IconRole::Sidebar),
@@ -254,9 +256,17 @@ pub(crate) fn render_sidebar_toggle(
     .color(colors.icon)
     .surface(colors.surface)
     .enabled(!layout.sidebar_creating_space)
-    .on_click(move |_, _, cx| {
+    .on_click(move |event, _, cx| {
         let browser = Rc::clone(&browser);
-        cx.defer(move |cx| browser.toggle_sidebar(SidebarToggle::Compact, cx));
+        let session = session.clone();
+        // The keyboard shows and hides it at once.
+        let slides = matches!(event, ClickEvent::Mouse(_));
+        cx.defer(move |cx| {
+            if slides && let Some(session) = session.upgrade() {
+                session.update(cx, |session, _| session.note_sidebar_click());
+            }
+            browser.toggle_sidebar(SidebarToggle::Compact, cx);
+        });
     });
     div()
         .flex_none()
@@ -568,6 +578,7 @@ pub(crate) fn render_single_sidebar_header(
                         ))
                         .child(render_sidebar_toggle(
                             browser,
+                            session,
                             layout,
                             colors,
                             theme,

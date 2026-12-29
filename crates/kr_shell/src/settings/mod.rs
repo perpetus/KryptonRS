@@ -46,6 +46,7 @@ use kr_core::{
     presentation::{
         privacy_features::PrivacyFeatureRows,
         settings::{
+            local_models::ModelChoices,
             pages::{SettingsPages, SettingsSources, present_settings},
             sections::{SettingsSectionIcon, settings_description},
         },
@@ -73,7 +74,7 @@ use self::{
     containers::{ContainerCallbacks, ContainersUiState, render_containers},
     general::{GeneralCallbacks, render_general},
     links::render_links,
-    local_models::LocalModelCommandHandler,
+    local_models::{LocalModelChoiceHandler, LocalModelCommandHandler, LocalModelsPage},
     privacy::{PrivacyCallbacks, render_privacy},
     search::search_settings,
     shortcuts::{ShortcutCallbacks, ShortcutsUiState, keystroke_to_chord, render_shortcuts},
@@ -323,6 +324,7 @@ pub struct SettingsView {
     expanded_privacy: HashSet<PrivacyFeatureId>,
     shortcuts_ui: ShortcutsUiState,
     containers_ui: ContainersUiState,
+    model_choices: ModelChoices,
     space_drag: Option<reorder::RowDrag<SpaceId>>,
     workspace_dialog: Option<WorkspaceDialogDraft>,
     search_open: bool,
@@ -534,6 +536,7 @@ impl SettingsView {
             expanded_privacy: HashSet::new(),
             shortcuts_ui: ShortcutsUiState::default(),
             containers_ui: ContainersUiState::default(),
+            model_choices: ModelChoices::default(),
             space_drag: None,
             workspace_dialog: None,
             search_open: false,
@@ -554,7 +557,7 @@ impl SettingsView {
         let Some(session_entity) = self.session.upgrade() else {
             return;
         };
-        let (section, width_text) = {
+        let (section, width_text, new_container) = {
             let guard = session_entity.read(cx);
             let store = guard.store();
             let sources = SettingsSources {
@@ -584,7 +587,11 @@ impl SettingsView {
                 .unwrap_or(240.0)
                 .max(0.0)
                 .round() as u32;
-            (store.settings().section, format!("{width}"))
+            let new_container = guard
+                .new_container_requested()
+                .then_some(store.containers().primary_profile)
+                .flatten();
+            (store.settings().section, format!("{width}"), new_container)
         };
         if section != self.last_section {
             if self.shortcuts_ui.recording.is_some() {
@@ -604,6 +611,12 @@ impl SettingsView {
             } else {
                 self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
             }
+        }
+        if let Some(profile) = new_container
+            && section == SettingsSection::Containers
+        {
+            session_entity.update(cx, |session, _| session.new_container_editor_opened());
+            self.open_container_editor(profile, None, false, cx);
         }
         let current = self.sidebar_width_input.read(cx).value().to_owned();
         if current != width_text {
@@ -870,6 +883,12 @@ impl Render for SettingsView {
                 });
             })
         };
+        let on_model_choice: LocalModelChoiceHandler = {
+            let entity = view_entity.clone();
+            Rc::new(move |kind, id, _, cx| {
+                entity.update(cx, |this, cx| this.choose_local_model(kind, id, cx));
+            })
+        };
         let on_workspace_open_editor: workspaces::WorkspaceOpenEditorHandler = {
             let entity = view_entity.clone();
             Rc::new(move |existing, remove, _, cx| {
@@ -1064,10 +1083,16 @@ impl Render for SettingsView {
                 SettingsSection::Downloads => render_downloads(&panel, style, &browser_cb, cx),
                 SettingsSection::Languages => render_languages(
                     &panel,
-                    store.local_models(),
-                    can_manage_models,
-                    &on_model_command,
-                    style,
+                    &LocalModelsPage {
+                        state: store.local_models(),
+                        choices: self.model_choices,
+                        can_manage: can_manage_models,
+                        style,
+                        open_dropdown: browser_cb.open_dropdown.as_ref(),
+                        on_toggle_dropdown: &browser_cb.on_toggle_dropdown,
+                        on_command: &on_model_command,
+                        on_choice: &on_model_choice,
+                    },
                     &browser_cb,
                     cx,
                 ),

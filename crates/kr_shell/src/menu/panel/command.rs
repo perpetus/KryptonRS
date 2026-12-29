@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ElementId, FontWeight, Pixels, Rgba, SharedString, div, px};
+use gpui::{AnyElement, ElementId, FontWeight, Pixels, Rgba, Role, SharedString, Toggled, div, px};
 use kr_core::model::menu::{MenuItem, MenuItemType};
 use kr_ui::{
     IconRole, IconSurface, IconView,
@@ -12,6 +12,7 @@ use kr_ui::{
 
 use super::{
     PanelContext, focus_ring_color, render_role_icon, render_shortcut_hint, resolve_item_icon,
+    state_icon::{StateIcon, circle},
     subview_title, translation_border_width,
 };
 use crate::{
@@ -27,6 +28,12 @@ pub(super) struct CommandOptions {
     pub(super) compact: bool,
     pub(super) show_shortcut: bool,
     pub(super) icon_only: bool,
+    /// Draws the label without the item's icon, on one line that shortens when
+    /// the row is too narrow.
+    pub(super) label_only: bool,
+    /// Shows whether the item is on with its round icon instead of a check
+    /// mark; the whole row flips it.
+    pub(super) state_icon: bool,
     pub(super) tile_icon: Option<AnyElement>,
     pub(super) bg_override: Option<Rgba>,
     pub(super) fg_override: Option<Rgba>,
@@ -50,6 +57,8 @@ impl Default for CommandOptions {
             compact: false,
             show_shortcut: true,
             icon_only: false,
+            label_only: false,
+            state_icon: false,
             tile_icon: None,
             bg_override: None,
             fg_override: None,
@@ -168,9 +177,12 @@ pub(super) fn render_command(
         }
     });
     let icon_size = opts.icon_size_override.unwrap_or(APP_MENU.icon_size);
-    let icon = opts
-        .tile_icon
-        .or_else(|| resolve_item_icon(item, icon_size, ink, ctx.images, theme));
+    let icon = if opts.label_only {
+        None
+    } else {
+        opts.tile_icon
+            .or_else(|| resolve_item_icon(item, icon_size, ink, ctx.images, theme))
+    };
 
     let secondary = item
         .metadata
@@ -253,7 +265,7 @@ pub(super) fn render_command(
             .text_size(theme.scale_font(theme.typography.size_small))
             .text_color(ink)
             .when(semibold, |el| el.font_weight(FontWeight::SEMIBOLD))
-            .when(is_app, Styled::truncate)
+            .when(is_app || opts.label_only, Styled::truncate)
             .child(SharedString::from(item.label.clone()))
     };
 
@@ -322,17 +334,10 @@ pub(super) fn render_command(
         let mut row = div().w_full().flex().flex_row().items_center().gap(col_gap);
 
         if icon_col_w > px(0.0) {
-            let slot = if status {
-                div()
-                    .w(SITE_DATA_MENU.status_icon_size)
-                    .h(SITE_DATA_MENU.status_icon_size)
-                    .flex_shrink_0()
-                    .rounded(SITE_DATA_MENU.status_icon_size / 2.0)
-                    .bg(theme.palette.pill)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when_some(icon, ParentElement::child)
+            let slot = if opts.state_icon {
+                StateIcon::new(item, icon, ctx).into_any_element()
+            } else if status {
+                circle(theme.palette.pill, icon).into_any_element()
             } else {
                 div()
                     .w(APP_MENU.icon_size)
@@ -343,6 +348,7 @@ pub(super) fn render_command(
                     .justify_center()
                     .when(callout, Styled::self_start)
                     .when_some(icon, ParentElement::child)
+                    .into_any_element()
             };
             row = row.child(slot);
         }
@@ -390,7 +396,7 @@ pub(super) fn render_command(
                         .surface(IconSurface::Menu),
                 ),
             );
-        } else if item.checked {
+        } else if item.checked && !opts.state_icon {
             row = row.child(
                 div().flex_shrink_0().child(
                     IconView::new(IconRole::Check)
@@ -416,9 +422,20 @@ pub(super) fn render_command(
 
     let row = div()
         .id(id)
-        .role(gpui::Role::Button)
+        .map(|el| {
+            if opts.state_icon {
+                el.role(Role::Switch).aria_toggled(if item.checked {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+            } else {
+                el.role(Role::Button)
+            }
+        })
         .aria_label(aria_label)
         .when(opts.flex_grow, |el| el.flex_1().min_w_0())
+        .when(opts.label_only, Styled::min_w_0)
         .when(!opts.compact && !opts.flex_grow, Styled::self_stretch)
         .when(ctx.flags.app && opts.height_override.is_none(), |el| {
             el.min_h(theme.sizes.app_menu.app_row_min_height)

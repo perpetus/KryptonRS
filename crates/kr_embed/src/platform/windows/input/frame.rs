@@ -329,6 +329,7 @@ pub(crate) unsafe extern "system" fn frame_proc(
     if hover_message == Some(message) {
         if let Some(owner) = owner.filter(|owner| owner.id.value() == wparam.0) {
             owner.hover_refresh_queued.set(false);
+            crate::shell::chrome::open_surfaces_if_missed(owner.id);
             crate::shell::chrome::trigger_hover_refresh(owner.id);
         }
         return LRESULT(0);
@@ -400,9 +401,16 @@ pub(crate) unsafe extern "system" fn frame_proc(
             refresh_frame_metrics(hwnd);
             if let Some(owner) = &owner {
                 crate::shell::chrome::refresh_titlebar_from_frame(owner.id);
+                if message == WM_WINDOWPOSCHANGED {
+                    super::popup_follow::frame_moved(owner);
+                }
                 if frame_presentation_changed(message, lparam) {
                     if message == WM_WINDOWPOSCHANGED {
                         crate::shell::chrome::open_surfaces_with_frame(owner.id);
+                    } else {
+                        // The visible bit can be set without any other message.
+                        // The refresh opens what that left out, after this call.
+                        owner.queue_hover_refresh();
                     }
                     crate::shell::chrome::restack_surfaces(owner.id);
                 }

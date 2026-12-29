@@ -1,7 +1,7 @@
 //! Spaces as a strip of cards, each a small copy of the sidebar.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
@@ -23,7 +23,8 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, Icon, IconRole, IconView, ProgressRing, TextInput, TextInputPolicy,
+    ActiveTheme as _, FadeTextCache, Icon, IconRole, IconView, ProgressRing, TextInput,
+    TextInputPolicy,
     tokens::{library::LIBRARY_SPACES, library_panel::PANEL_EASE},
 };
 
@@ -93,6 +94,7 @@ pub(super) struct SpacesSection {
     pub(super) session: WeakEntity<ShellSession>,
     pub(super) spaces: LibrarySpaces,
     pub(super) cards: HashMap<SpaceId, CardView>,
+    pub(super) titles: RefCell<FadeTextCache>,
     /// Folders opened or closed here only. The sidebar keeps its own state.
     pub(super) folders: HashMap<FolderId, bool>,
     pub(super) renaming: Option<(SpaceId, Entity<TextInput>)>,
@@ -153,6 +155,7 @@ impl SpacesSection {
             session: weak,
             spaces: LibrarySpaces::default(),
             cards: HashMap::new(),
+            titles: RefCell::new(FadeTextCache::with_capacity(64)),
             folders: HashMap::new(),
             renaming: None,
             icon_picker,

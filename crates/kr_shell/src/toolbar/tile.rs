@@ -19,7 +19,7 @@ use kr_core::{
     },
 };
 use kr_ui::{
-    ActiveTheme as _, FocusStop, Icon, IconRole, IconView, Sprite, SpriteIcon, Theme,
+    ActiveTheme as _, FocusStop, HoverFill, Icon, IconRole, IconView, Sprite, SpriteIcon, Theme,
     tokens::{
         chrome::{ACTION_BADGE, ADDRESS_CONTROLS},
         menus::TRANSLATION,
@@ -322,7 +322,6 @@ impl RenderOnce for ActionTile {
         let radius = theme.resolve_radius(theme.radii.button);
         let color = self.colors;
         let pressed = theme.palette.button_pressed;
-        let active = theme.palette.tab_active;
         let anchor = self.collector.as_ref().map(|collector| {
             host_anchor_probe(Rc::clone(collector), sidebar, AnchorTarget::Action(id))
         });
@@ -354,6 +353,14 @@ impl RenderOnce for ActionTile {
         // A drag owns the pointer: siblings show no hover or press state, as
         // the strip's pointer capture keeps them from seeing it.
         let interactive = enabled && !visual.dragging;
+        let base = if zoom {
+            color.field
+        } else if self.active && !matches!(self.kind, ActionKind::SiteTools | ActionKind::Translate)
+        {
+            theme.palette.tab_active
+        } else {
+            Rgba::default()
+        };
         let (offset_x, offset_y) = visual.offset;
         let tile = div()
             .id(key)
@@ -364,9 +371,7 @@ impl RenderOnce for ActionTile {
             .flex_none()
             .h(size)
             .when(!self.field, |el| el.mx(margin).my(margin))
-            .when(zoom, |el| {
-                el.px(ADDRESS_CONTROLS.zoom_chip_padding).bg(color.field)
-            })
+            .when(zoom, |el| el.px(ADDRESS_CONTROLS.zoom_chip_padding))
             .when(translation_chip, |el| el.px(margin))
             .when(!zoom && !translation_chip, |el| el.w(size))
             .flex()
@@ -374,22 +379,16 @@ impl RenderOnce for ActionTile {
             .justify_center()
             .text_color(color.icon)
             .rounded(radius)
-            .when(
-                self.active
-                    && !matches!(
-                        self.kind,
-                        ActionKind::SiteTools | ActionKind::Translate | ActionKind::ZoomReset
-                    ),
-                |el| el.bg(active),
+            .child(
+                HoverFill::button(color.hover, radius)
+                    .base(base)
+                    .pressed(pressed)
+                    .enabled(interactive),
             )
             .when(offset_x != 0.0 || offset_y != 0.0, |el| {
                 el.left(px(offset_x)).top(px(offset_y))
             })
             .when(visual.lifted, |el| el.opacity(TAB_DRAG.ghost_opacity))
-            .when(interactive, |el| {
-                el.hover(move |style| style.bg(color.hover))
-                    .active(move |style| style.bg(pressed))
-            })
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 if click_reorder

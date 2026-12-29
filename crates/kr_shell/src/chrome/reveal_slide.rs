@@ -45,6 +45,11 @@ impl RevealSlide {
         self.running.is_some()
     }
 
+    /// Whether the compositor can move this window's surfaces.
+    pub(crate) fn has_compositor(&self, window: &Window) -> bool {
+        self.owns_window && window.window_composition().is_some()
+    }
+
     /// How far out to draw the chrome in this frame: `0.0` in place, `1.0` at
     /// `hidden`. `covered` is how far the Library pushes the sidebar out.
     pub(crate) fn draw<V: SlidingReveal>(

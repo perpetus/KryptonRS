@@ -11,6 +11,24 @@ use crate::{
     state::store::Store,
 };
 
+/// Where a dropped tab lands beside the tab under the pointer, in display order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitSide {
+    Before,
+    After,
+}
+
+impl SplitSide {
+    /// The new member's index, given its neighbour's.
+    #[must_use]
+    pub const fn index(self, neighbour: usize) -> usize {
+        match self {
+            Self::Before => neighbour,
+            Self::After => neighbour + 1,
+        }
+    }
+}
+
 /// The multi-page browser command produced by a drag.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SplitDropCommand {
@@ -71,20 +89,25 @@ impl Store {
         &self,
         dragged: TabId,
         target: TabId,
+        side: SplitSide,
         can_multi_page: bool,
     ) -> Option<SplitDropCommand> {
         if self.split_drop_at(dragged, target, can_multi_page) != SplitDrop::Available {
             return None;
         }
         let Some(group) = self.multi_page.split_for_tab(target) else {
+            let (first, second) = match side {
+                SplitSide::Before => (dragged, target),
+                SplitSide::After => (target, dragged),
+            };
             return Some(SplitDropCommand::Create {
                 dragged,
-                members: [Some(target), Some(dragged), None, None],
+                members: [Some(first), Some(second), None, None],
                 layout: SplitLayout::Columns,
             });
         };
         let members = group.tabs();
-        let index = members.iter().position(|&tab| tab == target)? + 1;
+        let index = side.index(members.iter().position(|&tab| tab == target)?);
         let source = self.tabs.find(dragged)?;
         let target = self.tabs.find(target)?;
         let saved = Flags::from(TabFlag::Favorite) | TabFlag::Pinned.into();

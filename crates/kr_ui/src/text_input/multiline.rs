@@ -2,8 +2,9 @@
 
 use super::{
     App, Bounds, Context, Element, ElementId, ElementInputHandler, GlobalElementId,
-    InspectorElementId, LayoutId, Pixels, Point, Range, Role, ShapedLine, SharedString, TextAlign,
-    TextInput, TextInputElement, Window, accesskit, build_text_runs, fill, point, px, size,
+    InspectorElementId, LayoutId, Pixels, Point, Range, Role, ShapedLine, SharedString, Stop,
+    TextAlign, TextInput, TextInputElement, Window, accesskit, build_text_runs, fill, point, px,
+    size,
 };
 
 #[derive(Clone)]
@@ -117,7 +118,11 @@ impl TextInput {
             return;
         };
         let delta = event.delta.pixel_delta(layout.line_height).y;
-        let lines = (-f32::from(delta) / f32::from(layout.line_height)).round() as isize;
+        // A wheel notch comes in pieces smaller than a line.
+        let moved = self.code_scroll_rest.get() - f32::from(delta) / f32::from(layout.line_height);
+        let whole = moved.round();
+        self.code_scroll_rest.set(moved - whole);
+        let lines = whole as isize;
         let last = self.value.bytes().filter(|byte| *byte == b'\n').count();
         let next = self
             .first_code_line
@@ -246,13 +251,15 @@ impl Element for CodeInputElement {
             scroll_x = scroll_x.min(x).max(x - width).max(Pixels::ZERO);
             *input.scroll_x.borrow_mut() = scroll_x;
         }
-        CodeLayout {
+        let layout = CodeLayout {
             text: element.value.clone(),
             bounds,
             line_height,
             scroll_x,
             lines: lines.into(),
-        }
+        };
+        self.0.caret.prepaint(window, cx);
+        layout
     }
 
     fn paint(
@@ -270,6 +277,8 @@ impl Element for CodeInputElement {
         let focus = input.focus_handle.clone();
         let selection = input.selection.clone();
         let cached = input.code_layout.clone();
+        let caret_link = input.caret_link.clone();
+        let text = (input.caret(), input.value.len());
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, element.input.clone()),
@@ -292,13 +301,16 @@ impl Element for CodeInputElement {
                     cx,
                 ));
             }
-            if selection.is_empty()
-                && focus.is_focused(window)
-                && let Some(caret) = layout.range_bounds(selection).next()
-            {
-                window.paint_quad(fill(caret, element.ink));
-            }
         });
+        let caret = (selection.is_empty() && focus.is_focused(window))
+            .then(|| layout.range_bounds(selection).next())
+            .flatten();
+        caret_link.set(caret.map(|caret| Stop {
+            text,
+            bounds: caret - bounds.origin,
+            ink: element.ink,
+        }));
+        self.0.caret.paint(window, cx);
         *cached.borrow_mut() = Some(layout.clone());
     }
 }

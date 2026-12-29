@@ -209,6 +209,8 @@ fn item(id: u64, section: LibrarySection, title: &str, subtitle: &str) -> Option
         site: String::new(),
         folder_key: String::new(),
         folder_name: String::new(),
+        file_path: String::new(),
+        opener: String::new(),
     })
 }
 
@@ -415,6 +417,7 @@ impl FakeBrowser {
         let id = item.map_or(0, LibraryItemId::get);
         match command {
             LibraryCommand::Enable => self.library.media_enabled.set(true),
+            LibraryCommand::Disable => self.library.media_enabled.set(false),
             LibraryCommand::Remove => self.library.remove(section, id),
             LibraryCommand::Toggle => self.library.toggle_boost(id, None),
             LibraryCommand::ClearDownloads => {
@@ -444,7 +447,9 @@ impl FakeBrowser {
             | LibraryCommand::MoreFromSite
             | LibraryCommand::ForgetSite
             | LibraryCommand::EditBoost
-            | LibraryCommand::CopyBoost => {
+            | LibraryCommand::CopyBoost
+            | LibraryCommand::ShowInFolder
+            | LibraryCommand::CopyFile => {
                 log::info!("preview: Library {command:?} on {section:?} item {id}");
                 return;
             }

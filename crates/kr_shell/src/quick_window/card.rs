@@ -16,7 +16,7 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_ui::{
-    ActiveTheme as _, Icon, IconView, ProgressRing, Theme, color::with_opacity,
+    ActiveTheme as _, HoverFill, Icon, IconView, ProgressRing, Theme, color::with_opacity,
     tokens::settings::QUICK_WINDOW,
 };
 
@@ -403,6 +403,7 @@ impl CardView {
         } else {
             QUICK_WINDOW.dismiss_opacity
         };
+        let radius = theme.corner(|corners| corners.small, QUICK_WINDOW.dismiss_radius);
         div()
             .id(ID)
             .role(Role::Button)
@@ -411,9 +412,9 @@ impl CardView {
             .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .flex_none()
             .p(QUICK_WINDOW.dismiss_padding)
-            .rounded(theme.corner(|corners| corners.small, QUICK_WINDOW.dismiss_radius))
-            .hover(move |el| el.bg(hover))
-            .active(move |el| el.bg(pressed))
+            .relative()
+            .rounded(radius)
+            .child(HoverFill::button(hover, radius).pressed(pressed))
             .on_click(move |_, _, cx| {
                 let session = session.clone();
                 cx.defer(move |cx| {

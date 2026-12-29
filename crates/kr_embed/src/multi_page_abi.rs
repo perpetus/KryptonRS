@@ -11,9 +11,9 @@ mod output;
 mod split;
 
 use kr_abi_types::{
-    KrMultiPageCapability_KR_MULTI_PAGE_COMPLETE, KrMultiPageCapability_KR_MULTI_PAGE_SNAP_LAYOUTS,
-    KrRect, KrResult, KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_ERR_PLATFORM, KrResult_KR_OK,
-    KrShellUI,
+    KrMultiPageCapability_KR_MULTI_PAGE_COMPLETE, KrMultiPageCapability_KR_MULTI_PAGE_PLACEMENT,
+    KrMultiPageCapability_KR_MULTI_PAGE_SNAP_LAYOUTS, KrRect, KrResult,
+    KrResult_KR_ERR_INVALID_ARGUMENT, KrResult_KR_ERR_PLATFORM, KrResult_KR_OK, KrShellUI,
 };
 use kr_core::{
     core::{geometry::Rect, result::Result},
@@ -45,7 +45,8 @@ pub(super) fn install(ui: &mut KrShellUI) {
 
 extern "C" fn capabilities(_: *mut std::ffi::c_void) -> u32 {
     (KrMultiPageCapability_KR_MULTI_PAGE_COMPLETE
-        | KrMultiPageCapability_KR_MULTI_PAGE_SNAP_LAYOUTS)
+        | KrMultiPageCapability_KR_MULTI_PAGE_SNAP_LAYOUTS
+        | KrMultiPageCapability_KR_MULTI_PAGE_PLACEMENT)
         .cast_unsigned()
 }
 

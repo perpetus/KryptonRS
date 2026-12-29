@@ -284,6 +284,8 @@ pub const TEXT_SHIMMER: TextShimmerTokens = TextShimmerTokens {
 
 /// Dictation microphone glyph (`dictation.glyph`).
 pub const DICTATION_GLYPH: &str = "\u{E720}";
+/// The ring around the microphone while a voice pack downloads.
+pub const DICTATION_RING_STROKE: Pixels = px(2.0);
 
 /// Voice glow theme palette (`dictation.voiceGlow.light` / `.dark`).
 #[derive(Clone, Copy, Debug, PartialEq)]

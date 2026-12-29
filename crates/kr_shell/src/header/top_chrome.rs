@@ -23,7 +23,9 @@ use kr_core::{
     },
 };
 use kr_i18n::t;
-use kr_ui::{ActiveTheme as _, FadeTextCache, FocusStop, Icon, IconButton, IconRole, SpriteIcon};
+use kr_ui::{
+    ActiveTheme as _, FadeTextCache, FocusStop, HoverFill, Icon, IconButton, IconRole, SpriteIcon,
+};
 
 use crate::{
     Browser, ShellSession,
@@ -278,6 +280,7 @@ fn render_toolbar_row(
     let leading_toggle = show_left_toggle.then(|| {
         let toggle = render_sidebar_toggle(
             browser,
+            session_weak,
             layout,
             toggle_colors,
             theme,
@@ -323,7 +326,7 @@ fn render_toolbar_row(
             .items_center()
             .justify_center()
             .rounded(radius)
-            .hover(move |s| s.bg(hover))
+            .child(HoverFill::button(hover, radius))
             .on_click(move |_, _, cx| {
                 let browser = Rc::clone(&browser);
                 cx.defer(move |cx| browser.toggle_library(cx));
@@ -350,6 +353,7 @@ fn render_toolbar_row(
     let trailing_toggle = show_right_toggle.then(|| {
         render_sidebar_toggle(
             browser,
+            session_weak,
             layout,
             toggle_colors,
             theme,

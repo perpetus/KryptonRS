@@ -8,6 +8,7 @@ pub mod chrome_layout;
 pub mod clear_tabs;
 pub mod extension_reorder;
 pub mod favorite_layout;
+pub mod folder_guides;
 pub mod folders;
 pub mod glass;
 pub mod icon_accent;

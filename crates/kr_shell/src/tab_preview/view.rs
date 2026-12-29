@@ -1,21 +1,22 @@
 //! Passive tab hover card view (`tab_hover_card.cpp:176-331`).
+//!
+//! On the way to another tab the card shows both tabs, the last one's text
+//! fading out over the next one's.
 
-use std::{cell::Cell, sync::Arc, time::Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, ImageSource, ObjectFit, Pixels, Render, RenderImage, Rgba, SharedString,
-    WeakEntity, Window, canvas, div, img, px,
+    App, Context, Div, FontWeight, ImageSource, ObjectFit, Pixels, Point, Render, Rgba,
+    SharedString, WeakEntity, Window, canvas, div, img, px,
 };
-use kr_core::{
-    model::ui_text::tab_preview::TabPreviewText,
-    presentation::{
-        tab_preview::{
-            PreviewMemoryAmount, PreviewMemoryLine, PreviewStatus, TabPreviewTheme,
-            present_tab_preview, resolve_tab_preview_colors,
-        },
-        theme::present_theme,
-    },
+use kr_core::presentation::{
+    tab_preview::{TabPreviewTheme, resolve_tab_preview_colors},
+    theme::present_theme,
 };
 use kr_ui::{ActiveTheme as _, Icon, IconRole, IconView, tokens::tabs::TAB_HOVER};
 
@@ -24,18 +25,39 @@ use crate::{
     chrome::backdrop::{core_color_to_rgba, rgba_to_core_color},
 };
 
+use super::{
+    motion::CardMotion,
+    picture::{Picture, PictureFade, PictureTiming},
+    snapshot::PreviewSnapshot,
+};
+
 const CONTAINER_DOT_SIZE: Pixels = px(8.0);
 
-struct PreviewSnapshot {
-    title: SharedString,
-    domain: SharedString,
-    /// The name and color of the container the tab is open in.
-    container: Option<(SharedString, Rgba)>,
-    favicon: Option<Arc<RenderImage>>,
-    thumbnail: Option<Arc<RenderImage>>,
-    show_image: bool,
-    memory: SharedString,
-    status: SharedString,
+/// How the card's window is on screen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stage {
+    /// It is hidden and about to be shown.
+    Hidden,
+    /// It moves, and the card in it moves along.
+    Moving,
+    /// It stays where it is.
+    Ready,
+}
+
+/// Size and place of the card in its window.
+#[derive(Clone, Copy)]
+pub(super) struct CardGeometry {
+    pub(super) place: Point<Pixels>,
+    pub(super) width: f32,
+    pub(super) thumbnail_height: f32,
+}
+
+/// The tab that the card comes from.
+struct LastTab {
+    snapshot: PreviewSnapshot,
+    /// Its picture, unless the next tab's fades in over it.
+    picture: Option<Picture>,
+    height: f32,
 }
 
 /// Passive display-only tab hover card rendered inside a click-through
@@ -44,358 +66,179 @@ pub(super) struct TabPreviewView {
     session: WeakEntity<ShellSession>,
     card_width: f32,
     thumbnail_height: f32,
-    last_request_id: u32,
-    fade_start: Option<Instant>,
-    fade_running: bool,
     snapshot: Option<PreviewSnapshot>,
-    measured_height: std::rc::Rc<Cell<f32>>,
+    last: Option<LastTab>,
+    picture: PictureFade,
+    motion: CardMotion,
+    /// The height of the card with what it shows now, at rest.
+    measured_height: Rc<Cell<f32>>,
     on_measure: Option<MeasureHandler>,
 }
 
-type MeasureHandler = std::rc::Rc<dyn Fn(f32, &mut App)>;
+type MeasureHandler = Rc<dyn Fn(f32, &mut App)>;
 
 impl TabPreviewView {
     pub(super) fn new(
         session: WeakEntity<ShellSession>,
-        card_width: f32,
-        thumbnail_height: f32,
-        allow_close: std::rc::Rc<Cell<bool>>,
+        card: CardGeometry,
+        allow_close: Rc<Cell<bool>>,
         window: &Window,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Self {
         window.on_window_should_close(cx, move |_, _| allow_close.get());
         let mut this = Self {
             session,
-            card_width,
-            thumbnail_height,
-            last_request_id: 0,
-            fade_start: None,
-            fade_running: false,
+            card_width: card.width,
+            thumbnail_height: card.thumbnail_height,
             snapshot: None,
-            measured_height: std::rc::Rc::default(),
+            last: None,
+            picture: PictureFade::default(),
+            motion: CardMotion::new(window),
+            measured_height: Rc::default(),
             on_measure: None,
         };
-        this.sync_from_session(card_width, thumbnail_height, cx);
+        // The first frame measures the card, so it needs its content already.
+        this.read_session(false, cx);
         this
     }
 
     pub(super) fn on_measure(&mut self, handler: impl Fn(f32, &mut App) + 'static) {
-        self.on_measure = Some(std::rc::Rc::new(handler));
+        self.on_measure = Some(Rc::new(handler));
     }
 
-    pub(super) fn clear(&mut self, cx: &mut Context<Self>) {
+    /// Empties the card of a window that was hidden.
+    pub(super) fn clear(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.snapshot = None;
-        self.last_request_id = 0;
-        self.fade_start = None;
-        self.fade_running = false;
+        self.last = None;
+        self.picture = PictureFade::default();
+        self.motion.park(window);
         cx.notify();
     }
 
-    pub(super) fn play_exit(&self, window: &Window, cx: &App) {
-        let Some(session) = self.session.upgrade() else {
-            return;
+    /// Shows what the session has now at the card's place, sliding there from
+    /// another tab.
+    pub(super) fn show(&mut self, card: CardGeometry, stage: Stage, cx: &mut Context<Self>) {
+        self.card_width = card.width;
+        self.thumbnail_height = card.thumbnail_height;
+        let enter = duration(TAB_HOVER.enter_ms, cx);
+        let slide = duration(TAB_HOVER.slide_ms, cx);
+        let follows = self.read_session(stage == Stage::Ready && !slide.is_zero(), cx);
+        match stage {
+            Stage::Hidden => self.motion.appear(card.place, enter),
+            Stage::Moving => self.motion.jump(card.place),
+            Stage::Ready if follows => self.motion.follow(card.place, slide),
+            Stage::Ready => self.motion.adjust(card.place),
+        }
+        self.motion.show(enter);
+        cx.notify();
+    }
+
+    /// Fades the card out and returns how long the window has to stay.
+    pub(super) fn leave(&mut self, cx: &mut Context<Self>) -> Duration {
+        cx.notify();
+        let fade = duration(TAB_HOVER.leave_ms, cx);
+        self.motion.leave(fade)
+    }
+
+    /// Takes the session's preview and returns whether the card goes on to
+    /// another tab, which it only does if it `slides`.
+    fn read_session(&mut self, slides: bool, cx: &Context<Self>) -> bool {
+        let Some(snapshot) = self
+            .session
+            .upgrade()
+            .and_then(|session| PreviewSnapshot::read(session.read(cx)))
+        else {
+            self.snapshot = None;
+            self.last = None;
+            self.picture = PictureFade::default();
+            return false;
         };
-        let session = session.read(cx);
-        if session.presented() {
-            crate::chrome::anchored_exit::play(
-                window,
-                gpui::Bounds::new(gpui::Point::default(), window.viewport_size()),
-                session.store().window().right_to_left,
-                kr_core::model::appearance::MenuMaterialKind::Solid,
-                None,
-                cx,
+        let height = self.height(Instant::now());
+        let old = self.snapshot.take();
+        let another_tab = old.as_ref().is_some_and(|old| old.tab != snapshot.tab);
+        let picture = if snapshot.show_image {
+            self.picture.show(
+                snapshot.thumbnail.clone(),
+                another_tab,
+                PictureTiming {
+                    fade: duration(TAB_HOVER.picture_ms, cx),
+                    wait: duration(TAB_HOVER.picture_wait_ms, cx),
+                },
             );
+            None
+        } else {
+            self.picture.take()
+        };
+        if another_tab {
+            self.last = old.filter(|_| slides).map(|snapshot| LastTab {
+                snapshot,
+                picture,
+                height,
+            });
         }
+        self.snapshot = Some(snapshot);
+        another_tab && slides
     }
 
-    pub(super) fn sync_from_session(
-        &mut self,
-        card_width: f32,
-        thumbnail_height: f32,
-        cx: &mut Context<Self>,
-    ) {
-        self.card_width = card_width;
-        self.thumbnail_height = thumbnail_height;
-        let Some(session_entity) = self.session.upgrade() else {
-            self.snapshot = None;
-            return;
-        };
-        let guard = session_entity.read(cx);
-        let store = guard.store();
-        let Some(preview) = present_tab_preview(
-            store.tab_preview(),
-            store.tabs(),
-            store.settings().appearance().flags,
-        ) else {
-            self.snapshot = None;
-            self.fade_start = None;
-            self.fade_running = false;
-            cx.notify();
-            return;
-        };
-        // Match `tab_preview_surface.cpp:98-99`: play `ContentFade` (`motion.fast_ms`)
-        // when switching tabs on an already-open preview surface.
-        let request_changed =
-            self.last_request_id != 0 && self.last_request_id != preview.request_id;
-        self.last_request_id = preview.request_id;
-        if request_changed && cx.theme().animations_enabled(cx) {
-            self.fade_start = Some(Instant::now());
-            self.fade_running = true;
-        } else if request_changed {
-            self.fade_start = None;
-            self.fade_running = false;
-        }
-        let memory = match preview.memory_line {
-            PreviewMemoryLine::Hidden => String::new(),
-            PreviewMemoryLine::Provided(text) => text.to_owned(),
-            PreviewMemoryLine::Localized => {
-                format_memory(preview.memory_label, preview.memory_amount)
-            }
-        };
-        let status = match preview.status {
-            PreviewStatus::Provided(text) => text.to_owned(),
-            PreviewStatus::Localized(parts) => format_status(parts),
-        };
-        let container = store
-            .containers()
-            .tab_container(preview.tab)
-            .filter(|container| !container.name.is_empty())
-            .map(|container| {
-                (
-                    SharedString::from(container.name.clone()),
-                    core_color_to_rgba(container.color),
-                )
-            });
-        self.snapshot = Some(PreviewSnapshot {
-            title: SharedString::from(preview.title.to_owned()),
-            domain: SharedString::from(preview.domain.to_owned()),
-            container,
-            favicon: preview.favicon.and_then(|id| guard.resolve_image(id)),
-            thumbnail: preview.thumbnail.and_then(|id| guard.resolve_image(id)),
-            show_image: preview.show_image,
-            memory: SharedString::from(memory),
-            status: SharedString::from(status),
-        });
-        cx.notify();
-    }
-    fn fade_opacity(&mut self, window: &Window, cx: &Context<Self>) -> f32 {
-        if !self.fade_running {
-            return 1.0;
-        }
-        let Some(start) = self.fade_start else {
-            self.fade_running = false;
-            return 1.0;
-        };
-        let duration = cx.theme().duration(cx.theme().motion.fast_ms);
-        if duration.is_zero() {
-            self.fade_running = false;
-            return 1.0;
-        }
-        let progress = (start.elapsed().as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
-        if progress >= 1.0 {
-            self.fade_running = false;
-            return 1.0;
-        }
-        let weak = cx.entity().downgrade();
-        window.on_next_frame(move |_, cx| {
-            drop(weak.update(cx, |this, cx| {
-                if this.fade_running {
-                    cx.notify();
-                }
-            }));
-        });
-        progress
+    /// The height of the card, on its way from the last tab's if there is one.
+    fn height(&self, now: Instant) -> f32 {
+        let height = self.measured_height.get();
+        self.last.as_ref().map_or(height, |last| {
+            last.height + (height - last.height) * self.motion.progress(now)
+        })
     }
 }
 
 impl Render for TabPreviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let opacity = self.fade_opacity(window, cx);
-        let Some(snap) = self.snapshot.as_ref() else {
+        let now = Instant::now();
+        let (place, opacity) = self.motion.draw(window, now);
+        let progress = self.motion.progress(now);
+        if progress >= 1.0 {
+            self.last = None;
+        }
+        if self.picture.advance(now) || self.last.is_some() {
+            window.request_animation_frame();
+        }
+        let Some(snapshot) = self.snapshot.as_ref() else {
             return div().id("tab-preview-empty").size_full().into_any_element();
         };
-        let gradient_start = self.session.upgrade().map_or_else(
-            || rgba_to_core_color(cx.theme().palette.gradient_base),
-            |session| {
-                let guard = session.read(cx);
-                let store = guard.store();
-                let theme = present_theme(
-                    store.window(),
-                    store.settings().appearance(),
-                    store.workspaces(),
-                    guard.active_workspace_theme(),
-                );
-                theme.gradient_start
-            },
-        );
-
+        let style = CardStyle::new(&self.session, cx);
         let theme = cx.theme();
-        let colors = resolve_tab_preview_colors(TabPreviewTheme {
-            dark: theme.appearance == kr_ui::Appearance::Dark,
-            high_contrast: theme.system.high_contrast,
-            gradient_start,
-            gradient_base: rgba_to_core_color(theme.palette.gradient_base),
-            overlay: rgba_to_core_color(theme.palette.overlay),
-            overlay_border: rgba_to_core_color(theme.palette.overlay_border),
-            page_background: rgba_to_core_color(theme.palette.page_background),
-        });
-        let bg = core_color_to_rgba(colors.background);
-        let border = core_color_to_rgba(colors.border);
-        let thumb_bg = if snap.thumbnail.is_some() {
-            core_color_to_rgba(colors.thumbnail)
-        } else {
-            bg
+        let thumbnail_height = px(self.thumbnail_height.max(1.0));
+        let measured_height = Rc::clone(&self.measured_height);
+        // The next tab brings its picture along if the last one had none.
+        let picture_opacity = match &self.last {
+            Some(last) if !last.snapshot.show_image => progress,
+            _ => 1.0,
         };
-        let high_contrast = theme.system.high_contrast;
-        let text_color = theme.palette.text;
-        let muted_color = theme.palette.text_muted;
-        let footer_bg = theme.palette.overlay;
-        let font_family = theme.typography.family.clone();
-        let title_size = theme.scale_font(TAB_HOVER.title_size);
-        let detail_size = theme.scale_font(TAB_HOVER.detail_size);
-        let favicon_size = theme.spacing.icon_size;
-        let has_footer = !snap.memory.is_empty() || !snap.status.is_empty();
-        let measured_height = self.measured_height.clone();
 
-        // The card keeps its content height inside the popup window so the
-        // measurement below reports the content, not the window it sizes.
-        let card = div()
-            .id("tab-hover-card")
-            .flex_none()
-            .role(gpui::Role::Tooltip)
-            .aria_label(snap.title.clone())
-            .w(px(self.card_width.max(1.0)))
+        // The content keeps its own height inside the card, so the measurement
+        // below reports the content and not the card it sizes.
+        let content = div()
             .relative()
+            .flex_none()
+            .w_full()
             .flex()
             .flex_col()
-            .overflow_hidden()
-            .bg(bg)
-            .shadow(theme.surface_shadows(Vec::new()))
-            .border(TAB_HOVER.border_width)
-            .border_color(border)
-            .rounded(
-                cx.theme()
-                    .corner(|corners| corners.popover, TAB_HOVER.radius),
-            )
-            .opacity(opacity)
-            .font_family(font_family)
-            .child(
-                div()
-                    .p(TAB_HOVER.padding)
-                    .flex()
-                    .flex_col()
-                    .gap(TAB_HOVER.title_gap)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(theme.spacing.tab_icon_gap)
-                            .when_some(snap.favicon.clone(), |el, icon| {
-                                el.child(
-                                    img(ImageSource::Render(icon))
-                                        .w(favicon_size)
-                                        .h(favicon_size)
-                                        .flex_shrink_0(),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .text_size(title_size)
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(text_color)
-                                    .child(snap.title.clone()),
-                            ),
-                    )
-                    .when(!snap.domain.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .truncate()
-                                .text_size(detail_size)
-                                .text_color(muted_color)
-                                .child(snap.domain.clone()),
-                        )
-                    })
-                    .when_some(snap.container.clone(), |el, (name, color)| {
-                        el.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(TAB_HOVER.status_gap)
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .size(CONTAINER_DOT_SIZE)
-                                        .rounded_full()
-                                        .bg(if high_contrast { text_color } else { color }),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .text_size(detail_size)
-                                        .text_color(text_color)
-                                        .child(name),
-                                ),
-                        )
-                    }),
-            )
-            .when(snap.show_image, |el| {
+            .child(style.header(snapshot).opacity(progress))
+            .when(snapshot.show_image, |el| {
                 el.child(
                     div()
+                        .relative()
                         .w_full()
-                        .h(px(self.thumbnail_height.max(1.0)))
-                        .bg(thumb_bg)
+                        .h(thumbnail_height)
                         .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .map(|viewport| {
-                            if let Some(image) = snap.thumbnail.clone() {
-                                viewport.child(
-                                    img(ImageSource::Render(image))
-                                        .size_full()
-                                        .object_fit(ObjectFit::Cover),
-                                )
-                            } else {
-                                viewport.child(
-                                    IconView::new(Icon::Role(IconRole::Globe))
-                                        .size(TAB_HOVER.placeholder_icon_size)
-                                        .color(text_color),
-                                )
-                            }
-                        }),
+                        .opacity(picture_opacity)
+                        .children(
+                            self.picture
+                                .layers(now)
+                                .map(|(picture, opacity)| style.picture(picture).opacity(opacity)),
+                        ),
                 )
             })
-            .when(has_footer, |el| {
-                el.child(
-                    div()
-                        .px(TAB_HOVER.footer_padding_inline)
-                        .py(TAB_HOVER.footer_padding_block)
-                        .bg(footer_bg)
-                        .flex()
-                        .flex_col()
-                        .gap(TAB_HOVER.status_gap)
-                        .when(!snap.memory.is_empty(), |footer| {
-                            footer.child(
-                                div()
-                                    .text_size(detail_size)
-                                    .text_color(muted_color)
-                                    .child(snap.memory.clone()),
-                            )
-                        })
-                        .when(!snap.status.is_empty(), |footer| {
-                            footer.child(
-                                div()
-                                    .text_size(detail_size)
-                                    .text_color(muted_color)
-                                    .child(snap.status.clone()),
-                            )
-                        }),
-                )
+            .when(snapshot.has_footer(), |el| {
+                el.child(style.footer(snapshot).opacity(progress))
             })
             .when_some(self.on_measure.clone(), |el, handler| {
                 el.child(
@@ -415,78 +258,218 @@ impl Render for TabPreviewView {
                     .inset_0(),
                 )
             });
-        div()
-            .size_full()
+        let last = self.last.as_ref().map(|last| {
+            let snapshot = &last.snapshot;
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .opacity(1.0 - progress)
+                .child(style.header(snapshot))
+                .when(snapshot.show_image, |el| {
+                    el.child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(thumbnail_height)
+                            .overflow_hidden()
+                            .children(last.picture.as_ref().map(|picture| style.picture(picture))),
+                    )
+                })
+                .when(snapshot.has_footer(), |el| el.child(style.footer(snapshot)))
+        });
+        let height = last.is_some().then(|| px(self.height(now)));
+
+        let card = div()
+            .id("tab-hover-card")
+            .role(gpui::Role::Tooltip)
+            .aria_label(snapshot.title.clone())
+            .absolute()
+            .left(place.x)
+            .top(place.y)
+            .w(px(self.card_width.max(1.0)))
+            .when_some(height, Styled::h)
             .flex()
             .flex_col()
-            .child(card)
-            .into_any_element()
+            .overflow_hidden()
+            .bg(style.background)
+            .shadow(theme.surface_shadows(Vec::new()))
+            .border(TAB_HOVER.border_width)
+            .border_color(style.border)
+            .rounded(theme.corner(|corners| corners.popover, TAB_HOVER.radius))
+            .opacity(opacity)
+            .font_family(theme.typography.family.clone())
+            .child(content)
+            .children(last);
+        div().relative().size_full().child(card).into_any_element()
     }
 }
 
-fn format_memory(label: TabPreviewText, amount: PreviewMemoryAmount) -> String {
-    let label = text_for(label);
-    let value = match amount {
-        PreviewMemoryAmount::Unavailable => {
-            return kr_i18n::t!("tab-preview-memory-unavailable").to_string();
-        }
-        PreviewMemoryAmount::Bytes(bytes) => {
-            let unit = kr_i18n::t!("tab-preview-memory-bytes");
-            let formatted = bytes.to_string();
-            kr_i18n::t!("tab-preview-memory-value", amount = formatted, unit = &unit).to_string()
-        }
-        PreviewMemoryAmount::Scaled { amount, unit } => {
-            let formatted = format!("{amount:.1}");
-            let unit = text_for(unit);
-            kr_i18n::t!("tab-preview-memory-value", amount = formatted, unit = &unit).to_string()
-        }
-    };
-    kr_i18n::t!(
-        "tab-preview-memory-with-label",
-        label = label,
-        value = value
-    )
-    .to_string()
+/// The colors and sizes both tabs are drawn with.
+struct CardStyle {
+    background: Rgba,
+    border: Rgba,
+    picture: Rgba,
+    footer: Rgba,
+    text: Rgba,
+    muted: Rgba,
+    high_contrast: bool,
+    title_size: Pixels,
+    detail_size: Pixels,
+    icon_size: Pixels,
+    icon_gap: Pixels,
 }
 
-fn format_status(parts: [Option<TabPreviewText>; 7]) -> String {
-    let sep = kr_i18n::t!("tab-preview-status-separator");
-    let mut out = String::new();
-    for part in parts.into_iter().flatten() {
-        if !out.is_empty() {
-            out.push_str(&sep);
+impl CardStyle {
+    fn new(session: &WeakEntity<ShellSession>, cx: &App) -> Self {
+        let theme = cx.theme();
+        let gradient_start = session.upgrade().map_or_else(
+            || rgba_to_core_color(theme.palette.gradient_base),
+            |session| {
+                let session = session.read(cx);
+                let store = session.store();
+                present_theme(
+                    store.window(),
+                    store.settings().appearance(),
+                    store.workspaces(),
+                    session.active_workspace_theme(),
+                )
+                .gradient_start
+            },
+        );
+        let colors = resolve_tab_preview_colors(TabPreviewTheme {
+            dark: theme.appearance == kr_ui::Appearance::Dark,
+            high_contrast: theme.system.high_contrast,
+            gradient_start,
+            gradient_base: rgba_to_core_color(theme.palette.gradient_base),
+            overlay: rgba_to_core_color(theme.palette.overlay),
+            overlay_border: rgba_to_core_color(theme.palette.overlay_border),
+            page_background: rgba_to_core_color(theme.palette.page_background),
+        });
+        Self {
+            background: core_color_to_rgba(colors.background),
+            border: core_color_to_rgba(colors.border),
+            picture: core_color_to_rgba(colors.thumbnail),
+            footer: theme.palette.overlay,
+            text: theme.palette.text,
+            muted: theme.palette.text_muted,
+            high_contrast: theme.system.high_contrast,
+            title_size: theme.scale_font(TAB_HOVER.title_size),
+            detail_size: theme.scale_font(TAB_HOVER.detail_size),
+            icon_size: theme.spacing.icon_size,
+            icon_gap: theme.spacing.tab_icon_gap,
         }
-        out.push_str(&text_for(part));
     }
-    out
+
+    fn header(&self, tab: &PreviewSnapshot) -> Div {
+        div()
+            .p(TAB_HOVER.padding)
+            .flex()
+            .flex_col()
+            .gap(TAB_HOVER.title_gap)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(self.icon_gap)
+                    .when_some(tab.favicon.clone(), |el, icon| {
+                        el.child(
+                            img(ImageSource::Render(icon))
+                                .w(self.icon_size)
+                                .h(self.icon_size)
+                                .flex_shrink_0(),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_size(self.title_size)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(self.text)
+                            .child(tab.title.clone()),
+                    ),
+            )
+            .when(!tab.domain.is_empty(), |el| {
+                el.child(self.detail(tab.domain.clone(), self.muted).truncate())
+            })
+            .when_some(tab.container.clone(), |el, (name, color)| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(TAB_HOVER.status_gap)
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(CONTAINER_DOT_SIZE)
+                                .rounded_full()
+                                .bg(if self.high_contrast { self.text } else { color }),
+                        )
+                        .child(
+                            self.detail(name, self.text)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate(),
+                        ),
+                )
+            })
+    }
+
+    fn picture(&self, picture: &Picture) -> Div {
+        let layer = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center();
+        match picture {
+            Picture::Page(image) => layer.bg(self.picture).child(
+                img(ImageSource::Render(image.clone()))
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            ),
+            Picture::Placeholder => layer.bg(self.background).child(
+                IconView::new(Icon::Role(IconRole::Globe))
+                    .size(TAB_HOVER.placeholder_icon_size)
+                    .color(self.text),
+            ),
+        }
+    }
+
+    fn footer(&self, tab: &PreviewSnapshot) -> Div {
+        div()
+            .px(TAB_HOVER.footer_padding_inline)
+            .py(TAB_HOVER.footer_padding_block)
+            .bg(self.footer)
+            .flex()
+            .flex_col()
+            .gap(TAB_HOVER.status_gap)
+            .when(!tab.memory.is_empty(), |el| {
+                el.child(self.detail(tab.memory.clone(), self.muted))
+            })
+            .when(!tab.status.is_empty(), |el| {
+                el.child(self.detail(tab.status.clone(), self.muted))
+            })
+    }
+
+    fn detail(&self, text: SharedString, color: Rgba) -> Div {
+        div()
+            .text_size(self.detail_size)
+            .text_color(color)
+            .child(text)
+    }
 }
 
-fn text_for(key: TabPreviewText) -> String {
-    match key {
-        TabPreviewText::MemoryUsage => kr_i18n::t!("tab-preview-memory-usage"),
-        TabPreviewText::MemoryEstimated => kr_i18n::t!("tab-preview-memory-estimated"),
-        TabPreviewText::MemoryUnavailable => kr_i18n::t!("tab-preview-memory-unavailable"),
-        TabPreviewText::MemoryValue => kr_i18n::t!("tab-preview-memory-value"),
-        TabPreviewText::MemoryWithLabel => kr_i18n::t!("tab-preview-memory-with-label"),
-        TabPreviewText::StatusSeparator => kr_i18n::t!("tab-preview-status-separator"),
-        TabPreviewText::PreviewUnavailable => kr_i18n::t!("tab-preview-preview-unavailable"),
-        TabPreviewText::PagePreview => kr_i18n::t!("tab-preview-page-preview"),
-        TabPreviewText::Bytes => kr_i18n::t!("tab-preview-memory-bytes"),
-        TabPreviewText::Kilobytes => kr_i18n::t!("tab-preview-memory-kilobytes"),
-        TabPreviewText::Megabytes => kr_i18n::t!("tab-preview-memory-megabytes"),
-        TabPreviewText::Gigabytes => kr_i18n::t!("tab-preview-memory-gigabytes"),
-        TabPreviewText::Terabytes => kr_i18n::t!("tab-preview-memory-terabytes"),
-        TabPreviewText::Petabytes => kr_i18n::t!("tab-preview-memory-petabytes"),
-        TabPreviewText::Exabytes => kr_i18n::t!("tab-preview-memory-exabytes"),
-        TabPreviewText::PreviewSample => kr_i18n::t!("tab-preview-preview-sample"),
-        TabPreviewText::Sleeping => kr_i18n::t!("tab-preview-tab-sleeping"),
-        TabPreviewText::TabCrashed => kr_i18n::t!("tab-preview-tab-crashed"),
-        TabPreviewText::TabLoading => kr_i18n::t!("tab-preview-tab-loading"),
-        TabPreviewText::PlayingAudio => kr_i18n::t!("tab-preview-playing-audio"),
-        TabPreviewText::AudioMuted => kr_i18n::t!("tab-preview-audio-muted"),
-        TabPreviewText::Recording => kr_i18n::t!("tab-preview-tab-recording"),
-        TabPreviewText::Capturing => kr_i18n::t!("tab-preview-tab-capturing"),
-        TabPreviewText::TabIconEditor => kr_i18n::t!("tab-preview-tab-icon-editor"),
+fn duration(ms: f32, cx: &App) -> Duration {
+    let theme = cx.theme();
+    if theme.animations_enabled(cx) {
+        theme.duration(ms)
+    } else {
+        Duration::ZERO
     }
-    .to_string()
 }

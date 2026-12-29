@@ -8,7 +8,7 @@ use gpui::{
     Role, ScrollHandle, Subscription, TextRun, Window, WindowBackgroundAppearance, WindowBounds,
     WindowHandle, WindowId, WindowKind, WindowOptions, div, point,
     popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
-    px, relative, size,
+    px, relative, size, transformed,
 };
 
 use super::{ComboBoxItem, SelectHandler, ToggleOpenHandler};
@@ -17,7 +17,8 @@ use crate::{
     PopupShadowDepth, PopupShadowInsets, PopupShadowSpec, Theme,
     color::argb,
     layout_rounding::round_layout,
-    tokens::{menus::MENU_LINE_HEIGHT, settings::SETTINGS},
+    popup_entrance::AnchoredEntrance,
+    tokens::{menus::MENU_LINE_HEIGHT, motion::PopupEntranceMotion, settings::SETTINGS},
 };
 
 // ComboBoxItem and ItemsPresenter stock templates.
@@ -77,8 +78,17 @@ impl RowSizes {
     }
 }
 
-/// Reports whether the system material is active or expected to attach.
-pub type DropdownMaterial = Box<dyn Fn(&App) -> bool>;
+/// Native material behind a popup card.
+pub trait PopupMaterial {
+    /// Whether the system material is active or expected to attach.
+    fn expected(&self, cx: &App) -> bool;
+
+    /// Moves the material on the card's clock, or tells that it cannot.
+    fn play_entrance(&self, motion: PopupEntranceMotion) -> bool;
+}
+
+/// The material one popup window owns.
+pub type DropdownMaterial = Box<dyn PopupMaterial>;
 /// Attaches native material to the popup card on supported platforms.
 pub type DropdownMaterialFactory =
     Rc<dyn Fn(&Window, Bounds<Pixels>, &mut App) -> Option<DropdownMaterial>>;
@@ -268,6 +278,7 @@ pub(super) fn open(owner: &mut Window, anchor: Bounds<Pixels>, request: Request,
         move |window, cx| {
             cx.new(|cx| {
                 let material = factory.and_then(|factory| factory(window, bounds, cx));
+                let entrance = enter(material.as_ref(), bounds, window, cx);
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 let toggle = request.on_toggle.clone();
@@ -300,6 +311,7 @@ pub(super) fn open(owner: &mut Window, anchor: Bounds<Pixels>, request: Request,
                     focus,
                     bounds,
                     material,
+                    entrance,
                     shadow,
                     radius,
                     border,
@@ -334,6 +346,23 @@ pub(super) fn open(owner: &mut Window, anchor: Bounds<Pixels>, request: Request,
         });
     })
     .detach();
+}
+
+/// The list grows out of the field it covers, together with its material.
+fn enter(
+    material: Option<&DropdownMaterial>,
+    card: Bounds<Pixels>,
+    window: &Window,
+    cx: &App,
+) -> AnchoredEntrance {
+    let mut entrance = AnchoredEntrance::on_new_window(window);
+    let motion = entrance.start_over(window.anchored_popup_anchor_bounds(), card, cx);
+    if motion.is_some_and(|motion| {
+        material.is_some_and(|material| material.expected(cx) && !material.play_entrance(motion))
+    }) {
+        entrance.stop();
+    }
+    entrance
 }
 
 fn measure(request: &Request, window: &Window, cx: &App) -> (Pixels, Pixels, Pixels) {
@@ -402,6 +431,7 @@ struct Dropdown {
     focus: FocusHandle,
     bounds: Bounds<Pixels>,
     material: Option<DropdownMaterial>,
+    entrance: AnchoredEntrance,
     shadow: Option<PopupShadowSpec>,
     radius: Pixels,
     border: Pixels,
@@ -474,7 +504,7 @@ impl Dropdown {
 }
 
 impl Render for Dropdown {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.weak_entity();
         let shadow = self.shadow.and_then(|spec| {
             PopupShadowCache::get_or_request(spec, cx, move |cx| {
@@ -482,7 +512,11 @@ impl Render for Dropdown {
             })
         });
         let theme = cx.theme();
-        let background = if self.material.as_ref().is_some_and(|material| material(cx)) {
+        let background = if self
+            .material
+            .as_ref()
+            .is_some_and(|material| material.expected(cx))
+        {
             gpui::transparent_black().into()
         } else {
             theme.menu.background
@@ -502,7 +536,7 @@ impl Render for Dropdown {
         let accent = theme.accent;
         let item_radius = theme.corner(|corners| corners.menu_item, ITEM_CORNER);
         let pill_radius = theme.resolve_radius(ACCENT_BAR_RADIUS);
-        div()
+        let popup = div()
             .relative()
             .size_full()
             .id("combo-box-popup")
@@ -662,6 +696,14 @@ impl Render for Dropdown {
                                 },
                             )),
                     ),
-            )
+            );
+        let layer = Bounds::new(gpui::Point::default(), window.viewport_size());
+        if let Some(sample) = self.entrance.sample(layer, window, cx) {
+            window.set_anchored_popup_hit_bounds(Some(sample.input_bounds(self.bounds)));
+            transformed(popup, sample.transform).into_any_element()
+        } else {
+            window.set_anchored_popup_hit_bounds(Some(self.bounds));
+            popup.into_any_element()
+        }
     }
 }

@@ -133,6 +133,10 @@ pub(crate) fn trace_boost_surface_message(
     }
 }
 
+fn popup_rests(hwnd: HWND) -> bool {
+    ROUTER.with_borrow(|router| router.surfaces.rests(window_key(hwnd)))
+}
+
 pub(crate) unsafe extern "system" fn surface_proc(
     hwnd: HWND,
     message: u32,
@@ -151,6 +155,9 @@ pub(crate) unsafe extern "system" fn surface_proc(
             && owner.owns_activation_target(hwnd)
         {
             owner.observe_window_activation(message, wparam, lparam);
+            if message == WM_ACTIVATE && popup_rests(hwnd) {
+                owner.set_popup_visible(hwnd, wparam.0 & 0xffff != 0);
+            }
         }
     }
     match message {
@@ -175,7 +182,9 @@ pub(crate) unsafe extern "system" fn surface_proc(
             }) = route(hwnd)
             {
                 let shown = wparam.0 != 0;
-                owner.set_popup_visible(hwnd, shown);
+                if !shown || !popup_rests(hwnd) {
+                    owner.set_popup_visible(hwnd, shown);
+                }
                 if shown {
                     owner.queue_popup_focus(hwnd);
                 }
@@ -227,6 +236,16 @@ impl InputState {
                             .as_bool()
                 })
             })
+    }
+
+    /// Counts an opening popup. One that `rests` counts from when its window
+    /// takes the keyboard, and only until it loses it.
+    pub(crate) fn open_popup(&self, hwnd: HWND, rests: bool) {
+        ROUTER.with_borrow_mut(|router| router.surfaces.set_rests(window_key(hwnd), rests));
+        super::popup_follow::popup_opened(self);
+        if !rests {
+            self.set_popup_visible(hwnd, true);
+        }
     }
 
     pub(crate) fn set_popup_visible(&self, hwnd: HWND, visible: bool) {
