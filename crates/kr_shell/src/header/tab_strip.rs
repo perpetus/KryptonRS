@@ -143,7 +143,9 @@ pub(crate) struct HorizontalTabStrip {
     last_layout: TabLayout,
     last_rtl: bool,
     pending_animate: bool,
-    animation_scheduled: bool,
+    /// The window whose next frame ticks the animations. A window that gets
+    /// hidden meanwhile has no next frame, and the strip moves to another one.
+    animation_scheduled: Option<WindowId>,
     chip_width_cache: HashMap<(String, u32), f32>,
     flare_cache: Rc<RefCell<FlarePathCache>>,
     caption_controls: Rc<RefCell<CaptionControlsCollector>>,
@@ -190,7 +192,7 @@ impl HorizontalTabStrip {
             last_layout: TabLayout::Vertical,
             last_rtl: false,
             pending_animate: false,
-            animation_scheduled: false,
+            animation_scheduled: None,
             chip_width_cache: HashMap::new(),
             flare_cache: Rc::new(RefCell::new(FlarePathCache::default())),
             caption_controls,
@@ -199,7 +201,7 @@ impl HorizontalTabStrip {
     }
 
     fn tick_animations(&mut self, cx: &mut Context<Self>) {
-        self.animation_scheduled = false;
+        self.animation_scheduled = None;
         let now = Instant::now();
         let width_changed = self.width_motion.tick(now);
         let icon_changed = self.icon_anims.tick(now);
@@ -1623,8 +1625,9 @@ impl Render for HorizontalTabStrip {
         .inset_0();
 
         let needs_frame = self.width_motion.is_animating() || self.icon_anims.is_animating();
-        if needs_frame && !self.animation_scheduled {
-            self.animation_scheduled = true;
+        let window_id = window.window_handle().window_id();
+        if needs_frame && self.animation_scheduled != Some(window_id) {
+            self.animation_scheduled = Some(window_id);
             let anim_weak = cx.entity().downgrade();
             window.on_next_frame(move |_, cx| {
                 drop(anim_weak.update(cx, HorizontalTabStrip::tick_animations));

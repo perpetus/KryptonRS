@@ -97,7 +97,7 @@ pub(crate) struct CaptionControlsCollector {
     window_buttons_raw: [Rect; 3],
     window_buttons_frame: WindowButtonTargets,
     host_anchors: HostAnchors,
-    publish_scheduled: bool,
+    publish_scheduled: Vec<WindowId>,
     observed_roots: Vec<EntityId>,
     pending_roots: Vec<Entity<ChromeRoot>>,
     assembled: Vec<Rect>,
@@ -132,7 +132,7 @@ impl Default for CaptionControlsCollector {
             window_buttons_raw: [Rect::default(); 3],
             window_buttons_frame: WindowButtonTargets::default(),
             host_anchors: HostAnchors::default(),
-            publish_scheduled: false,
+            publish_scheduled: Vec::new(),
             observed_roots: Vec::with_capacity(4),
             pending_roots: Vec::with_capacity(2),
             assembled: Vec::with_capacity(48),
@@ -487,9 +487,9 @@ impl CaptionControlsCollector {
         true
     }
 
-    /// Clears the one-shot post-frame publish flag when the scheduled callback runs.
-    pub(crate) fn finish_scheduled_publish(&mut self) {
-        self.publish_scheduled = false;
+    /// Forgets a window's one-shot post-frame publish when its callback runs.
+    pub(crate) fn finish_scheduled_publish(&mut self, window: WindowId) {
+        self.publish_scheduled.retain(|id| *id != window);
     }
 
     /// Current assembled slice, valid after [`Self::assemble`] returns `Changed`.
@@ -714,20 +714,22 @@ impl CaptionControlsCollector {
     }
 }
 
-/// Schedules one post-frame publish on `window.on_next_frame` if not already
-/// queued for the current frame. Must be called without holding a borrow on
-/// `collector`.
+/// Schedules one post-frame publish on `window.on_next_frame` if this window
+/// hasn't queued one for the current frame. A hidden window gets no frames, so
+/// its queued publish must not hold up another window's. Must be called without
+/// holding a borrow on `collector`.
 pub(crate) fn schedule_caption_publish(
     collector: &Rc<RefCell<CaptionControlsCollector>>,
     session: &WeakEntity<ShellSession>,
     window: &Window,
 ) {
+    let window_id = window.window_handle().window_id();
     let should_schedule = {
         let mut guard = collector.borrow_mut();
-        if guard.publish_scheduled {
+        if guard.publish_scheduled.contains(&window_id) {
             false
         } else {
-            guard.publish_scheduled = true;
+            guard.publish_scheduled.push(window_id);
             true
         }
     };
@@ -737,7 +739,7 @@ pub(crate) fn schedule_caption_publish(
     let collector = Rc::clone(collector);
     let session = session.clone();
     window.on_next_frame(move |_, cx| {
-        collector.borrow_mut().finish_scheduled_publish();
+        collector.borrow_mut().finish_scheduled_publish(window_id);
         drop(session.update(cx, |s, cx| {
             s.observe_pending_reveal_roots(cx);
             s.publish_caption_controls(cx);
