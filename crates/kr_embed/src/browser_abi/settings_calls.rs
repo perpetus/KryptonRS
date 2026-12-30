@@ -178,5 +178,6 @@ const fn section_to_abi(section: SettingsSection) -> u32 {
         SettingsSection::Links => 11,
         SettingsSection::BrowserIcon => 12,
         SettingsSection::Containers => 13,
+        SettingsSection::Sync => 14,
     }
 }

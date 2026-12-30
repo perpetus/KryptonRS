@@ -8,6 +8,7 @@ use gpui::{App, Global, Pixels, Rgba, WindowAppearance, px};
 
 use crate::assets::IconPack;
 use crate::color::{accent_ink, mix};
+use crate::glass::Glass;
 use crate::icon::IconAccents;
 use crate::look::{Corners, Look, LookColors, LookSizes, LookStyle, TextSizes};
 use crate::palette::{ChromeInk, Palette, SystemColors};
@@ -144,6 +145,7 @@ pub struct ThemeInputs {
     pub workspace_surface: Option<(Rgba, f32)>,
     /// Whether the window shows a native material (`IsNativeWindowMaterial`).
     pub native_window_material: bool,
+    pub glass: Glass,
     pub control_accent: Option<Rgba>,
 }
 
@@ -161,6 +163,7 @@ impl ThemeInputs {
             radii: Radii::KRYPTON,
             workspace_surface: None,
             native_window_material: false,
+            glass: Glass::Off,
             control_accent: None,
         }
     }
@@ -210,6 +213,8 @@ pub struct Theme {
     pub workspace_surface: Option<(Rgba, f32)>,
     /// Whether the window shows a native material (`IsNativeWindowMaterial`).
     pub native_window_material: bool,
+    /// The glass that popups and controls show.
+    pub glass: Glass,
     control_accent: Option<Rgba>,
 }
 
@@ -233,6 +238,7 @@ impl Theme {
             radii: self.radii,
             workspace_surface: self.workspace_surface,
             native_window_material: self.native_window_material,
+            glass: self.glass,
             control_accent: self.control_accent,
         }
     }
@@ -302,6 +308,7 @@ impl Theme {
             radii,
             workspace_surface,
             native_window_material,
+            glass,
             control_accent,
         } = inputs;
         let style = look.style();
@@ -469,6 +476,7 @@ impl Theme {
             customization,
             workspace_surface,
             native_window_material,
+            glass,
             control_accent,
         }
     }

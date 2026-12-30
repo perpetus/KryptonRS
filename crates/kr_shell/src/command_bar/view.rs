@@ -1,6 +1,8 @@
 //! Command bar popup view: search/URL editor, backdrop, shadow, and results
 //! (`command_bar.cpp:259-826`).
 
+mod leading_icon;
+
 use std::{cell::Cell, num::NonZeroU32, rc::Rc, time::Instant};
 
 use gpui::prelude::*;
@@ -14,6 +16,7 @@ use kr_core::{
         address::AddressSelection,
         address_key::{AddressKey, AddressKeyRoute, AddressModifier, route_address_key},
         appearance::MenuMaterialKind,
+        glass::GlassRole,
         navigation::Disposition,
         suggestions::Suggestion,
     },
@@ -24,8 +27,7 @@ use kr_core::{
     state::store::AddressKeyAction,
 };
 use kr_ui::{
-    ActiveTheme as _, Icon, IconRole, IconSurface, IconView, TextInput, TextInputPolicy,
-    TextInputVariant,
+    ActiveTheme as _, TextInput, TextInputPolicy, TextInputVariant,
     popup_shadow::{PopupShadowCache, PopupShadowDepth, PopupShadowSpec},
     tokens::search::OVERLAY,
     voice_glow::VoiceGlowPlacement,
@@ -43,6 +45,7 @@ use crate::{
 
 use super::{
     edge_shimmer::EdgeShimmer,
+    engine_menu::EngineMenu,
     geometry::{CommandBarGeometry, result_count},
     launcher_motion::{self, LauncherMotion},
     microphone::Microphone,
@@ -54,6 +57,7 @@ use super::{
     suggestion_motion::Before,
     voice_glow::{VoiceGlow, VoiceGlowRequest},
 };
+use leading_icon::LeadingIcon;
 
 /// Floating or address-attached command-bar popup view (`command_bar.cpp`).
 pub(crate) struct CommandBarView {
@@ -74,6 +78,9 @@ pub(crate) struct CommandBarView {
     launcher_motion: LauncherMotion,
     edge_shimmer: EdgeShimmer,
     voice_glow: VoiceGlow,
+    engine_menu: Option<EngineMenu>,
+    /// Where the button that opens the engine menu is in the window.
+    engine_button: Rc<Cell<Bounds<Pixels>>>,
     synced_edit_revision: u64,
     /// The browser's text likewise syncs on its own, and gives way to an empty
     /// field while the copied link is highlighted.
@@ -184,6 +191,7 @@ impl CommandBarView {
             if !this.hidden
                 && this.was_window_active
                 && !this.programmatic_close.get()
+                && this.engine_menu.is_none()
                 && !kr_ui::text_menu::is_open_for(
                     window.window_handle().window_id(),
                     this.input.entity_id(),
@@ -218,6 +226,8 @@ impl CommandBarView {
             launcher_motion: LauncherMotion::default(),
             edge_shimmer: EdgeShimmer::default(),
             voice_glow: VoiceGlow::default(),
+            engine_menu: None,
+            engine_button: Rc::default(),
             synced_edit_revision: 0,
             synced_browser_edit: (0, false),
             synced_voice_serial: 0,
@@ -276,6 +286,7 @@ impl CommandBarView {
         );
         let spec = PopupBackdropSpec {
             material: theme_pres.menu_material,
+            glass: GlassRole::Search,
             corner_radius_dip: geometry.corner_radius_dip,
             border_thickness_dip: f32::from(OVERLAY.border_width),
             content_rect: geometry.backdrop_rect_px,
@@ -318,6 +329,7 @@ impl CommandBarView {
         self.voice_glow.stop();
         crate::chrome::tooltip::tooltip_dismiss(cx);
         kr_ui::text_menu::close(window.window_handle().window_id(), cx);
+        self.close_engine_menu(cx);
         self.clipboard_link = None;
         self.clipboard_selected = false;
         self.was_window_active = false;
@@ -348,6 +360,7 @@ impl CommandBarView {
         self.hidden = false;
         if was_hidden || serial_changed {
             self.was_window_active = false;
+            self.close_engine_menu(cx);
         }
         self.open_serial = open_serial;
         self.geometry = geometry;
@@ -636,6 +649,7 @@ impl CommandBarView {
 
         let spec = PopupBackdropSpec {
             material: effective_material,
+            glass: GlassRole::Search,
             corner_radius_dip: self.geometry.corner_radius_dip,
             border_thickness_dip: f32::from(OVERLAY.border_width),
             content_rect: self.suggestion_backdrop_rect(window),
@@ -711,6 +725,8 @@ impl CommandBarView {
             });
             let placeholder = if bar.tab_search {
                 kr_i18n::t!("tabs-search-placeholder")
+            } else if let Some(keyword) = bar.keyword {
+                kr_i18n::t!("address-search-site", site = keyword.name.as_str())
             } else if let Some(container) = container {
                 kr_i18n::t!(
                     "containers-container-new-tab",
@@ -1084,6 +1100,11 @@ impl CommandBarView {
         let mut address_mods = Flags::<AddressModifier>::default();
         address_mods.set(AddressModifier::Shift, mods.shift);
         address_mods.set(AddressModifier::Control, mods.control);
+        if event.keystroke.key == "down" && mods.alt && !mods.control && !mods.shift {
+            self.open_engine_menu(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         let on_button = self.button_focused(window, cx);
         if on_button && event.keystroke.key != "escape" {
             if event.keystroke.key == "tab" && !mods.control && !mods.alt {
@@ -1171,9 +1192,20 @@ impl CommandBarView {
                 if route_address_key(AddressKey::Tab, address_mods) != AddressKeyRoute::Address {
                     return;
                 }
-                if !self.handle_address_key(AddressKey::Tab, address_mods, cx) {
-                    // The dictation button is the bar's only other stop.
+                if self.handle_address_key(AddressKey::Tab, address_mods, cx) {
+                    // The browser moved its selection or completed a shortcut.
+                } else if mods.shift {
+                    window.focus_prev(cx);
+                } else {
                     window.focus_next(cx);
+                }
+                cx.stop_propagation();
+            }
+            "backspace" if !mods.modified() && self.at_shown_keyword(cx) => {
+                // Holding the key down to clear the words must not go on to
+                // take the site as well.
+                if !event.is_held {
+                    let _ = self.handle_address_key(AddressKey::Backspace, address_mods, cx);
                 }
                 cx.stop_propagation();
             }
@@ -1376,7 +1408,7 @@ impl Render for CommandBarView {
             None
         };
 
-        let (menu_backdrop, address_only, suggestion_count, microphone) = {
+        let (menu_backdrop, address_only, suggestion_count, microphone, leading) = {
             let guard = session_entity.read(cx);
             let store = guard.store();
             let bar = present_command_bar(
@@ -1392,7 +1424,8 @@ impl Render for CommandBarView {
                 bar.microphone.as_ref().map(Microphone::new)
             };
             let count = result_count(&bar, self.clipboard_link.is_some() && bar.nothing_typed);
-            (bar.menu_backdrop, bar.address_only, count, mic)
+            let leading = LeadingIcon::new(bar.keyword, guard);
+            (bar.menu_backdrop, bar.address_only, count, mic, leading)
         };
 
         let has_results = suggestion_count > 0 && self.geometry.results_height > px(0.0);
@@ -1440,20 +1473,7 @@ impl Render for CommandBarView {
             .flex()
             .flex_row()
             .items_center()
-            .child(
-                div()
-                    .mr(OVERLAY.icon_gap)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .child(
-                        IconView::new(Icon::Role(IconRole::Search))
-                            .size(theme.spacing.icon_size)
-                            .color(theme.search.text)
-                            .surface(IconSurface::Menu),
-                    ),
-            )
+            .child(self.render_leading_icon(leading, Rc::clone(session_entity.read(cx).host()), cx))
             .child(
                 div()
                     .flex_1()
@@ -1525,10 +1545,11 @@ impl Render for CommandBarView {
             .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
                 kr_ui::text_menu::close(window.window_handle().window_id(), cx);
             })
-            .on_scroll(|_, window, cx| {
+            .on_scroll(cx.listener(|this, _, window, cx| {
                 crate::chrome::tooltip::tooltip_dismiss(cx);
                 kr_ui::text_menu::close(window.window_handle().window_id(), cx);
-            })
+                this.close_engine_menu(cx);
+            }))
             .capture_key_down(cx.listener(Self::on_preview_key_down))
             .on_key_down(cx.listener(Self::on_unhandled_key_down))
             .relative()

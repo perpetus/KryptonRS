@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 11:26:00 +0530
-Subject: [PATCH 35/99] Track the owner context of window updates and anchored
- popups
+Subject: [PATCH 035/104] Track the owner context of window updates and
+ anchored popups
 
 ---
  crates/gpui/src/app.rs    | 61 +++++++++++++++++++++++++++++++++++----

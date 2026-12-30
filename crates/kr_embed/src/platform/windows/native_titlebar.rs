@@ -469,7 +469,7 @@ impl NativeTitleBar {
         // First-run setup covers the chrome, so its caption buttons stay up
         // whatever the layout beneath does.
         let setup = snap.onboarding.is_some();
-        // The buttons of the other looks are the interface's own.
+        // Nothing here to show where the interface draws the buttons.
         let drawn = layout.native_titlebar.source == CaptionSource::Interface;
         if !sync_captions || setup || drawn {
             let revealed = !layout.caption_overlay || (snap.presented && layout.caption_visible);

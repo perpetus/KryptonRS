@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 12:23:01 +0530
-Subject: [PATCH 94/99] windows: Reuse the window a closing popup fades out in
+Subject: [PATCH 094/104] windows: Reuse the window a closing popup fades out
+ in
 
 ---
  .../src/fast/popup_exit.rs                    | 38 ++++++++++++++++---

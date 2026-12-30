@@ -925,4 +925,18 @@ pub trait Browser: 'static {
             "manage_local_model unsupported",
         ))
     }
+
+    /// Whether the browser reports sync and takes requests for it.
+    fn can_sync(&self) -> bool {
+        false
+    }
+
+    /// Tells the browser when something starts or stops showing sync. It
+    /// reports the state only while something does.
+    fn sync_visibility_changed(&self, _visible: bool, _cx: &mut App) {}
+
+    /// Passes on what the user asked for. The outcome arrives as a new state.
+    fn sync_action(&self, _action: &kr_core::model::sync::SyncAction, _cx: &mut App) -> CoreResult {
+        Err(Error::new(ErrorCode::Unsupported, "sync unsupported"))
+    }
 }

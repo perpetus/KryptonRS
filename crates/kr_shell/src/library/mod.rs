@@ -21,3 +21,4 @@ mod spaces;
 
 pub(crate) use media_pulse::PulseSurfaces;
 pub(crate) use panel::LibraryPanel;
+pub(crate) use row::visit_time;

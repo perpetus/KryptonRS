@@ -21,7 +21,6 @@ use kr_core::{
     },
     model::{
         appearance::WindowMaterialKind,
-        glass::glass_transparent_chrome,
         workspace_theme::{MAX_THEME_POINTS, WorkspaceTheme},
     },
     presentation::{
@@ -53,7 +52,6 @@ pub(super) struct WindowBackdropCache {
     theme: Option<(WorkspaceTheme, Option<SpaceId>, bool)>,
     pane_outline: Option<Color>,
     glance: Option<[Color; 5]>,
-    transparent_chrome: Option<bool>,
     material: Option<(WindowMaterialKind, Color)>,
     corner_radius: Option<f32>,
 }
@@ -88,7 +86,6 @@ impl WindowBackdropCache {
         // outlines a split's focused page can still change.
         sends.backdrop |= replace(&mut self.pane_outline, appearance.pane_outline);
         sends.backdrop |= replace(&mut self.glance, appearance.glance);
-        sends.backdrop |= replace(&mut self.transparent_chrome, appearance.transparent_chrome);
         sends.backdrop |= replace(
             &mut self.material,
             (appearance.material, appearance.material_tint),
@@ -119,7 +116,6 @@ struct WindowAppearance {
     high_contrast: bool,
     pane_outline: Color,
     glance: [Color; 5],
-    transparent_chrome: bool,
     material: WindowMaterialKind,
     material_tint: Color,
     /// Of the window's own corners. Zero where the system rounds them.
@@ -130,8 +126,7 @@ impl WindowAppearance {
     fn read(session: &ShellSession, cx: &App) -> Self {
         let store = session.store();
         let prefs = store.settings().appearance();
-        // Glass is always off (`SettingsState` forces it), so the customized
-        // workspace is the one `present_theme` keeps.
+        // Glass lies over this backdrop and never changes it.
         let theme = present_theme(
             store.window(),
             prefs,
@@ -187,7 +182,6 @@ impl WindowAppearance {
                 glance.shadow,
                 glance.button_shadow,
             ],
-            transparent_chrome: glass_transparent_chrome(prefs.glass_mode) && !theme.high_contrast,
             material: theme.material.kind,
             material_tint: theme.material.tint,
             corner_radius: browser_window_radius(session.resolved_theme(cx)).into(),
@@ -280,10 +274,8 @@ impl WindowAppearance {
         };
         let native = self.material.is_native();
         let mut flags = 0;
-        if self.transparent_chrome || native {
-            flags |= KrWindowBackdropFlags_KR_WINDOW_BACKDROP_TRANSPARENT.cast_unsigned();
-        }
         if native {
+            flags |= KrWindowBackdropFlags_KR_WINDOW_BACKDROP_TRANSPARENT.cast_unsigned();
             flags |= KrWindowBackdropFlags_KR_WINDOW_BACKDROP_NATIVE_MATERIAL.cast_unsigned();
         }
         let [button, button_hover, button_icon, shadow, button_shadow] = self.glance;

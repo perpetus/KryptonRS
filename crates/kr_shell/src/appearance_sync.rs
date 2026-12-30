@@ -16,14 +16,18 @@ use kr_core::{
             AnimationSpeed, CornerStyle as CoreCornerStyle, ReduceMotion as CoreReduceMotion,
             RowHeight as CoreRowHeight,
         },
+        glass::{GLASS_SUPPORTED, GlassAvailability, GlassMode, resolve_glass_mode},
         look::ResolvedLook,
     },
+    presentation::theme::{WindowMaterial, present_theme},
 };
 use kr_ui::{
     Appearance, AppearanceSettings, BUNDLED_FONTS, BundledFontLoader, BundledFontState,
-    CornerStyle, IconPack, Look, MenuDensity, MotionSpeed, Radii, ReduceMotion, RowHeight, Spacing,
-    Theme, ThemeInputs, Typography,
+    CornerStyle, Glass, IconPack, Look, MenuDensity, MotionSpeed, Radii, ReduceMotion, RowHeight,
+    Spacing, SystemColors, Theme, ThemeInputs, Typography, look::CaptionSizes,
 };
+
+use crate::session::look::desktop_look;
 
 /// The theme customization the browser's appearance preferences select.
 #[must_use]
@@ -105,16 +109,17 @@ pub const fn theme_look(look: ResolvedLook) -> Look {
     }
 }
 
-/// The layout's half of the theme's look.
-#[must_use]
-pub(crate) const fn look_metrics(look: Look) -> &'static ChromeMetrics {
-    match look {
-        Look::Windows => ResolvedLook::Windows,
-        Look::MacOs => ResolvedLook::MacOs,
-        Look::Gnome => ResolvedLook::Gnome,
-        Look::Plasma => ResolvedLook::Plasma,
-    }
-    .metrics()
+/// The sizes of the window buttons that the interface draws. They follow the
+/// desktop in every look.
+pub(crate) fn caption_metrics() -> &'static ChromeMetrics {
+    desktop_look().metrics()
+}
+
+/// How those buttons are drawn, or `None` for Krypton's own.
+pub(crate) fn caption_sizes() -> Option<&'static CaptionSizes> {
+    theme_look(desktop_look())
+        .style()
+        .map(|style| &style.captions)
 }
 
 /// The look's spacing and corners, with the sizes that the layout maths uses
@@ -146,6 +151,46 @@ fn chrome_sizes(look: ResolvedLook) -> (Spacing, Radii) {
     )
 }
 
+/// Whether the system lets windows show what lies behind them. A system that
+/// can't say keeps them solid.
+pub(crate) fn system_transparency(cx: &App) -> bool {
+    cx.global::<Theme>().system.advanced_effects == Some(true)
+}
+
+/// The glass that the system can show right now.
+fn presented_glass(requested: GlassMode, system: SystemColors, window_transparency: bool) -> Glass {
+    let available = GlassAvailability {
+        hardware: GLASS_SUPPORTED && !system.glass_unavailable,
+        transparency: window_transparency,
+        high_contrast: system.high_contrast,
+        energy_saver: system.energy_saver,
+    };
+    match resolve_glass_mode(requested, available) {
+        GlassMode::Off => Glass::Off,
+        GlassMode::Performance => Glass::Performance,
+        GlassMode::Quality => Glass::Quality,
+    }
+}
+
+impl crate::ShellSession {
+    /// The window's material for chrome that slides over the page, which then
+    /// leaves its backdrop unpainted.
+    pub(crate) fn reveal_material(&self) -> Option<WindowMaterial> {
+        self.backdrop_unpainted(crate::ChromeSurface::SidebarReveal)
+            .then(|| {
+                let store = self.store();
+                present_theme(
+                    store.window(),
+                    store.settings().appearance(),
+                    store.workspaces(),
+                    self.active_workspace_theme(),
+                )
+                .material
+            })
+            .filter(|material| material.kind.is_native())
+    }
+}
+
 /// What a window's theme was resolved from; it is rebuilt when this changes.
 #[derive(PartialEq)]
 pub(crate) struct ThemeSurfaceKey(ThemeInputs);
@@ -157,7 +202,7 @@ impl ThemeSurfaceKey {
         let prefs = settings.appearance();
         let mut system = cx.global::<Theme>().system;
         system.high_contrast |= store.window().theme.high_contrast;
-        let presented = kr_core::presentation::theme::present_theme(
+        let presented = present_theme(
             store.window(),
             prefs,
             store.workspaces(),
@@ -206,6 +251,7 @@ impl ThemeSurfaceKey {
             spacing,
             radii,
             workspace_surface: workspace,
+            glass: presented_glass(prefs.glass_mode, system, store.window().window_transparency),
             native_window_material: !system.high_contrast && presented.material.kind.is_native(),
             control_accent,
         })

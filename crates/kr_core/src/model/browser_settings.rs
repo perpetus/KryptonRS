@@ -11,6 +11,10 @@ pub enum BrowserSetting {
     InboxPreviews = 4,
     /// Which interface module the next start loads.
     LegacyInterface = 5,
+    /// Krypton's own services as a whole.
+    KryptonServices = 6,
+    /// `!bang` shortcuts in the address field. Off while services are off.
+    Bangs = 7,
 }
 
 /// Intent advertised by the browser settings host.
@@ -66,6 +70,8 @@ pub enum SettingsControl {
     ArchiveInactiveTabs = 8,
     InboxPreviews = 9,
     LegacyInterface = 10,
+    KryptonServices = 11,
+    Bangs = 12,
 }
 
 impl Flag for SettingsControl {
@@ -85,6 +91,8 @@ impl BrowserSetting {
             Self::ArchiveInactiveTabs => SettingsControl::ArchiveInactiveTabs,
             Self::InboxPreviews => SettingsControl::InboxPreviews,
             Self::LegacyInterface => SettingsControl::LegacyInterface,
+            Self::KryptonServices => SettingsControl::KryptonServices,
+            Self::Bangs => SettingsControl::Bangs,
         }
     }
 }
@@ -122,6 +130,8 @@ pub struct BrowserSettingsSnapshot {
     pub archive_inactive_tabs: u32,
     pub inbox_previews: bool,
     pub legacy_interface: bool,
+    pub krypton_services: bool,
+    pub bangs: bool,
 }
 
 impl Default for BrowserSettingsSnapshot {
@@ -147,6 +157,8 @@ impl Default for BrowserSettingsSnapshot {
             archive_inactive_tabs: 0,
             inbox_previews: false,
             legacy_interface: false,
+            krypton_services: false,
+            bangs: false,
         }
     }
 }
@@ -160,6 +172,8 @@ pub enum BrowserSettingValue {
     ArchiveInactiveTabs(u32),
     InboxPreviews(bool),
     LegacyInterface(bool),
+    KryptonServices(bool),
+    Bangs(bool),
 }
 
 impl BrowserSettingsSnapshot {
@@ -183,6 +197,10 @@ impl BrowserSettingsSnapshot {
             BrowserSetting::LegacyInterface => {
                 BrowserSettingValue::LegacyInterface(self.legacy_interface)
             }
+            BrowserSetting::KryptonServices => {
+                BrowserSettingValue::KryptonServices(self.krypton_services)
+            }
+            BrowserSetting::Bangs => BrowserSettingValue::Bangs(self.bangs),
         }
     }
 }

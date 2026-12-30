@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 13:56:16 +0530
-Subject: [PATCH 85/99] wayland: Keep WSL's graphics driver loaded until the
+Subject: [PATCH 085/104] wayland: Keep WSL's graphics driver loaded until the
  process ends
 
 The presentation thread releases the driver and then ends. WSL's Direct3D library still has per-thread data to destroy at that point, and Mesa has unloaded it already, so every close crashed there. Does nothing outside WSL.

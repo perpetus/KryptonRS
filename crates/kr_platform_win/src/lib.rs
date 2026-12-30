@@ -17,6 +17,10 @@ mod composition_bitmap;
 #[cfg(windows)]
 mod date_text;
 #[cfg(windows)]
+mod energy_saver;
+#[cfg(windows)]
+pub mod glass;
+#[cfg(windows)]
 mod interface_fonts;
 mod library_calendar;
 #[cfg(windows)]

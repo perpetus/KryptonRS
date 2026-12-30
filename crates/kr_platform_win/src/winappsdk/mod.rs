@@ -18,6 +18,8 @@ mod backdrop;
 #[cfg(windows)]
 mod backdrop_motion;
 #[cfg(windows)]
+mod popup_glass;
+#[cfg(windows)]
 mod runtime;
 
 #[cfg(windows)]
@@ -68,6 +70,17 @@ pub struct BackdropFrost {
     pub dark_argb: Option<u32>,
 }
 
+/// A colour of the window's own over the system material, in place of the
+/// material's default tint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackdropTint {
+    /// Packed `0xAARRGGBB`. Its alpha is the tint's opacity, and none at all
+    /// leaves the material as the system has it.
+    pub argb: u32,
+    /// Packed opaque colour for when the system can't draw the material.
+    pub fallback_argb: u32,
+}
+
 /// Content rectangle inside an expanded popup HWND in physical pixels.
 ///
 /// Matches WinUI's windowed-popup layout where the HWND is expanded by shadow
@@ -86,6 +99,7 @@ pub struct PopupContentRect {
 pub struct PopupBackdropConfig {
     pub material: BackdropMaterial,
     pub frost: Option<BackdropFrost>,
+    pub tint: Option<BackdropTint>,
     /// Target content corner radius in DIPs (already resolved for `CornerStyle`).
     pub corner_radius_dip: f32,
     /// Uniform border thickness in DIPs (`1.0` for menus); the backdrop clip is
@@ -93,6 +107,9 @@ pub struct PopupBackdropConfig {
     /// WinUI's `CPopup::ApplyRootRoundedCornerClipToSystemBackdrop`
     /// (`Popup.cpp:1970-1982`).
     pub border_thickness_dip: f32,
+    /// The glass to draw over the material while the theme asks for live glass.
+    #[cfg(windows)]
+    pub glass: Option<crate::glass::GlassPreset>,
 }
 
 impl Default for PopupBackdropConfig {
@@ -100,8 +117,11 @@ impl Default for PopupBackdropConfig {
         Self {
             material: BackdropMaterial::AcrylicBase,
             frost: None,
+            tint: None,
             corner_radius_dip: 8.0,
             border_thickness_dip: 1.0,
+            #[cfg(windows)]
+            glass: None,
         }
     }
 }
@@ -169,6 +189,56 @@ impl BackdropSurface {
         {
             drop(target.stop());
         }
+    }
+
+    /// Moves the material as `motion` moves the window's own surfaces. Whether
+    /// it does, and won't stay in its place instead.
+    #[must_use]
+    pub fn play_slide(&self, motion: &gpui::CompositorMotion<'_>) -> bool {
+        #[cfg(windows)]
+        if let Some(target) = self
+            .inner
+            .as_ref()
+            .and_then(backdrop::BackdropSurfaceHandle::motion_target)
+        {
+            return match target.slide(motion) {
+                Ok(()) => true,
+                Err(error) => {
+                    static LOGGED: std::sync::Once = std::sync::Once::new();
+                    LOGGED.call_once(|| {
+                        log::warn!("winappsdk: a backdrop does not follow its slide: {error}");
+                    });
+                    drop(target.rest());
+                    false
+                }
+            };
+        }
+        #[cfg(not(windows))]
+        let _ = motion;
+        false
+    }
+
+    /// Puts the material back in its place after a slide.
+    pub fn stop_slide(&self) {
+        #[cfg(windows)]
+        if let Some(target) = self
+            .inner
+            .as_ref()
+            .and_then(backdrop::BackdropSurfaceHandle::motion_target)
+        {
+            drop(target.rest());
+        }
+    }
+
+    /// Sets how much of the material shows, whether or not its brush has
+    /// arrived.
+    pub fn set_opacity(&self, opacity: f32) {
+        #[cfg(windows)]
+        if let Some(inner) = self.inner.as_ref() {
+            inner.set_opacity(opacity);
+        }
+        #[cfg(not(windows))]
+        let _ = opacity;
     }
 
     /// Returns whether a live WinAppSDK Acrylic or Mica controller is currently
@@ -308,7 +378,8 @@ pub fn warm_up_if_needed(material: BackdropMaterial, cx: &mut App) {
 /// Attaches a WinAppSDK backdrop (clipped to `content_rect` with rounded
 /// corners) and sets `DWMWCP_DONOTROUND` + `DWMNCRP_DISABLED` on a GPUI popup
 /// window opened with `topmost_direct_composition: true` and
-/// `WindowBackgroundAppearance::Transparent`.
+/// `WindowBackgroundAppearance::Transparent`. A child window has no corners or
+/// border to set.
 pub fn attach_popup_backdrop(
     window: &Window,
     content_rect: PopupContentRect,

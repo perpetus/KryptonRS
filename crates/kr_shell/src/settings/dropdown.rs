@@ -1,7 +1,10 @@
 //! Routes the owned Settings ComboBox popup through the shared Menu material.
 
 use gpui::{App, AppContext as _, WeakEntity, Window};
-use kr_core::{model::appearance::MenuMaterialKind, presentation::theme::present_theme};
+use kr_core::{
+    model::{appearance::MenuMaterialKind, glass::GlassRole},
+    presentation::theme::present_theme,
+};
 use kr_ui::{
     ActiveTheme as _, combo_box::popup::set_dropdown_material, layout_rounding::round_layout,
 };
@@ -37,6 +40,7 @@ pub(crate) fn install(owner: &Window, session: WeakEntity<ShellSession>, cx: &mu
             let physical = |pixels: gpui::Pixels| (f32::from(pixels) * scale).round() as i32;
             let spec = PopupBackdropSpec {
                 material,
+                glass: GlassRole::Menu,
                 corner_radius_dip: f32::from(
                     cx.theme().resolve_radius(cx.theme().radii.overlay_resource),
                 ),

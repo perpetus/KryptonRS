@@ -23,7 +23,7 @@ use gpui::{
     size,
 };
 
-use crate::Appearance;
+use crate::{Appearance, tokens::chrome::COMPACT};
 
 /// WinUI 3 windowed-popup depth class (`CThemeShadow::DropShadowDepthClass` in
 /// `ThemeShadow.cpp:190-219`).
@@ -35,6 +35,9 @@ pub enum PopupShadowDepth {
     /// insets `(10, 2, 10, 18)` DIP, `Translation.Z = 32 + 8 * tier` DIP
     /// (`ElevationHelper.cpp:19-44`).
     Medium { tier: u8 },
+    /// Chrome that slides over the page, with the shadow of its own that
+    /// [`COMPACT`] gives it.
+    Reveal,
 }
 
 impl PopupShadowDepth {
@@ -44,16 +47,21 @@ impl PopupShadowDepth {
         match self {
             Self::Small => 16.0,
             Self::Medium { tier } => 32.0 + (tier as f32) * 8.0,
+            Self::Reveal => 0.0,
         }
     }
 
     /// Unscaled tight windowed-popup HWND margins in DIPs
     /// (`CThemeShadow::GetInsetsForWindowedPopup` in `ThemeShadow.cpp:190-219`).
     #[must_use]
-    pub const fn base_insets_dip(self) -> (f32, f32, f32, f32) {
+    pub fn base_insets_dip(self) -> (f32, f32, f32, f32) {
         match self {
             Self::Small => (4.0, 1.0, 4.0, 8.0),
             Self::Medium { .. } => (10.0, 2.0, 10.0, 18.0),
+            Self::Reveal => {
+                let padding = COMPACT.shadow_padding.as_f32();
+                (padding, padding, padding, padding)
+            }
         }
     }
 
@@ -61,6 +69,7 @@ impl PopupShadowDepth {
         match self {
             Self::Small => 0,
             Self::Medium { .. } => 1,
+            Self::Reveal => 2,
         }
     }
 }
@@ -371,6 +380,19 @@ struct ShadowPass {
 }
 
 fn build_recipe_passes(spec: PopupShadowSpec) -> (Option<ShadowPass>, Option<ShadowPass>) {
+    if spec.depth == PopupShadowDepth::Reveal {
+        let color = match spec.appearance {
+            Appearance::Dark => COMPACT.shadow_dark,
+            Appearance::Light => COMPACT.shadow_light,
+        };
+        let shadow = ShadowPass {
+            blur_radius_dip: COMPACT.shadow_blur.into(),
+            y_offset_dip: COMPACT.shadow_offset.into(),
+            alpha: color.a,
+        };
+        return (None, Some(shadow));
+    }
+
     // Exact `GetDropShadowRecipe` from `DropShadowRecipe.h:109-153`, plus the
     // +1 DIP blur-radius compensation from `HWCompNodeWinRT.cpp:1695, 1707`.
     let elevation = (spec.depth.translation_z_dip() * 0.5).min(64.0);

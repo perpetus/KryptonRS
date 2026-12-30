@@ -117,8 +117,15 @@ impl SettingsStyle {
 /// The fill behind the navigation. `None` lets Windows' material through.
 #[must_use]
 pub(crate) fn navigation_fill(theme: &Theme, style: &SettingsStyle) -> Option<Rgba> {
-    if style.high_contrast {
-        Some(style.background)
+    uncovered_fill(theme, style.high_contrast, style.background)
+}
+
+/// The fill of the parts of a tool window that show Windows' material, or
+/// `None` where it can. High contrast gets `solid`.
+#[must_use]
+pub(crate) fn uncovered_fill(theme: &Theme, high_contrast: bool, solid: Rgba) -> Option<Rgba> {
+    if high_contrast {
+        Some(solid)
     } else if cfg!(target_os = "windows") && theme.look == Look::Windows {
         None
     } else {

@@ -7,13 +7,15 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Div, KeyDownEvent, ObjectFit, Pixels, Rgba, Role, SharedString, div,
-    img, px, svg,
+    img, px,
 };
 use kr_core::presentation::onboarding::icons::OnboardingImage;
 use kr_ui::{
-    ActiveTheme as _, Appearance, FocusRing, IconRole, IconView, OnboardingArtwork,
-    assets::onboarding_artwork, color::argb, tokens::settings::ONBOARDING,
+    ActiveTheme as _, Appearance, FocusRing, IconRole, IconView, assets::onboarding_artwork,
+    color::argb, tokens::settings::ONBOARDING,
 };
+
+use crate::chrome::artwork::bundled;
 
 use super::{
     controls::{Control, probe},
@@ -319,7 +321,7 @@ impl Ui<'_, '_> {
                 },
                 |id| {
                     onboarding_artwork(id.manifest_id())
-                        .map(|artwork| bundled(artwork, size, style))
+                        .map(|artwork| bundled(artwork, size, style.appearance, style.text))
                 },
             )
             .unwrap_or_else(|| {
@@ -341,31 +343,6 @@ impl Ui<'_, '_> {
             .items_center()
             .justify_center()
             .child(icon)
-            .into_any_element()
-    }
-}
-
-/// Artwork shipped with the browser, tinted when it is a plain outline.
-fn bundled(
-    artwork: &'static OnboardingArtwork,
-    size: Pixels,
-    style: &OnboardingStyle,
-) -> AnyElement {
-    let file = match style.appearance {
-        Appearance::Dark => artwork.dark_file.unwrap_or(artwork.file),
-        Appearance::Light => artwork.file,
-    };
-    let path = SharedString::from(format!("icons/{file}"));
-    if artwork.tint {
-        svg()
-            .path(path)
-            .size(size)
-            .text_color(style.text)
-            .into_any_element()
-    } else {
-        img(path)
-            .size(size)
-            .object_fit(ObjectFit::Contain)
             .into_any_element()
     }
 }

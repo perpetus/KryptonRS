@@ -6,10 +6,11 @@ use crate::core::{flags::Flags, geometry::Rect};
 use crate::layout::shell_layout::ShellLayout;
 use crate::model::{
     actions::Action,
-    address::{AddressSelection, display_url_authority},
+    address::{AddressKeyword, AddressSelection, display_url_authority},
     appearance::{
         AppearanceFlag, AppearancePrefs, SearchBarBehavior, selected_search_bar_behavior,
     },
+    glass::wants_live_glass,
     layout::{LayoutFlag, TabLayout, tab_layout_of},
     loading_progress::is_progress_page,
     navigation::SecurityLevel,
@@ -109,6 +110,8 @@ pub struct CommandBar<'a> {
     pub show_glow: bool,
     pub address_only: bool,
     pub tab_search: bool,
+    /// The site the text is searched on, shown in place of the search icon.
+    pub keyword: Option<&'a AddressKeyword>,
     pub text: &'a str,
     pub select_all: bool,
     pub selection: AddressSelection,
@@ -162,10 +165,12 @@ pub fn present_command_bar<'a>(
         },
         anchor: bar.anchor,
         automatic_focus: bar.automatic_focus,
-        menu_backdrop: prefs.flags.has(AppearanceFlag::SearchBarMenuBackdrop),
+        menu_backdrop: prefs.flags.has(AppearanceFlag::SearchBarMenuBackdrop)
+            || wants_live_glass(prefs.glass_mode),
         show_glow: !prefs.flags.has(AppearanceFlag::HideAddressGlow),
         address_only: layout.address_only,
         tab_search: bar.tab_search,
+        keyword: bar.keyword.as_ref(),
         text: &bar.text,
         select_all: bar.select_all,
         selection: bar.selection,

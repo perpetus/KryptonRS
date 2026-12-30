@@ -21,6 +21,8 @@ use crate::model::{
 pub struct ShellLayout {
     /// The look whose sizes placed these regions.
     pub look: ResolvedLook,
+    /// The look of the desktop, which every look's window buttons keep.
+    pub system_look: ResolvedLook,
     pub caption_reveal: Rect,
     pub caption_strip: Rect,
     pub caption_overlay: bool,
@@ -82,6 +84,7 @@ impl Default for ShellLayout {
         let empty = Rect::default();
         Self {
             look: ResolvedLook::Windows,
+            system_look: ResolvedLook::Windows,
             caption_reveal: empty,
             caption_strip: empty,
             caption_overlay: false,
@@ -355,6 +358,7 @@ pub fn clamp_sidebar_width(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShellLayoutInput {
     pub look: ResolvedLook,
+    pub system_look: ResolvedLook,
     pub sidebar_revealed: bool,
     pub toolbar_revealed: bool,
     pub native_titlebar: NativeTitleBarMetrics,
@@ -369,6 +373,7 @@ impl Default for ShellLayoutInput {
     fn default() -> Self {
         Self {
             look: ResolvedLook::Windows,
+            system_look: ResolvedLook::Windows,
             sidebar_revealed: false,
             toolbar_revealed: false,
             native_titlebar: NativeTitleBarMetrics::default(),
@@ -427,6 +432,7 @@ fn quick_layout(window: &WindowState, input: ShellLayoutInput) -> ShellLayout {
     let address_only = input.quick_address_only;
     let mut layout = ShellLayout {
         look: input.look,
+        system_look: input.system_look,
         quick: true,
         address_only,
         card: window.client,
@@ -610,7 +616,7 @@ pub fn join_toolbar_to_page(layout: &mut ShellLayout, client: Rect, frame_margin
             height: row.height,
             ..client.inset_edges(frame_margin, 0.0, frame_margin, 0.0)
         };
-        layout.captions = DrawnCaptions::in_bar(CaptionHome::Toolbar, bar, layout.look.metrics());
+        layout.captions = DrawnCaptions::in_bar(CaptionHome::Toolbar, bar, layout.system_look);
         if vertical {
             layout.toolbar_controls =
                 beside_captions(layout.toolbar_controls, layout.native_titlebar);

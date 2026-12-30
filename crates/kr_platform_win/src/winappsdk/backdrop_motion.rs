@@ -155,6 +155,36 @@ impl Target {
         Ok(())
     }
 
+    /// Follows a motion of the window's own surfaces. Only its offsets apply.
+    pub(super) fn slide(&self, motion: &gpui::CompositorMotion<'_>) -> Result<()> {
+        let (x, y) = self.origin;
+        let compositor = self.visual.Compositor()?;
+        let easing = compositor.CreateLinearEasingFunction()?;
+        let offset = compositor.CreateVector3KeyFrameAnimation()?;
+        offset.SetDuration(TimeSpan {
+            duration: i64::try_from((motion.duration.as_nanos() / 100).max(1))
+                .map_err(|_| Error::from_hresult(E_INVALIDARG))?,
+        })?;
+        offset.SetStopBehavior(AnimationStopBehavior::SetToFinalValue)?;
+        for key in motion.keys {
+            let at = Vector3::new(
+                x + f32::from(key.offset.x) * self.dpi,
+                y + f32::from(key.offset.y) * self.dpi,
+                0.0,
+            );
+            offset.InsertKeyFrameWithEasingFunction(key.time, at, &easing)?;
+        }
+        self.visual.StopAnimation(h!("Offset"))?;
+        self.visual.StartAnimation(h!("Offset"), &offset)
+    }
+
+    /// Ends a slide in the material's place.
+    pub(super) fn rest(&self) -> Result<()> {
+        self.visual.StopAnimation(h!("Offset"))?;
+        self.visual
+            .SetOffset(Vector3::new(self.origin.0, self.origin.1, 0.0))
+    }
+
     pub(super) fn stop(&self) -> Result<()> {
         for key in [h!("Offset"), h!("Scale"), h!("Opacity")] {
             self.visual.StopAnimation(key)?;

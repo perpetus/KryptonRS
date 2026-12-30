@@ -82,6 +82,8 @@ pub struct Suggestion {
     pub selected: bool,
     pub rich_image: bool,
     pub tab_switch: bool,
+    /// Accepting it finishes the typed text and leaves the field open.
+    pub completes: bool,
     /// The open tab a local tab-search row selects.
     pub tab: Option<TabId>,
     pub contents_class: Vec<SuggestionClassification>,

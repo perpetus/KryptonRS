@@ -158,6 +158,7 @@ pub(super) struct ShellSnapshot {
     sidebar_visibility: Option<bool>,
     sidebar_creating_space: bool,
     pub(super) look: ResolvedLook,
+    pub(super) system_look: ResolvedLook,
     sidebar_revealed: bool,
     toolbar_revealed: bool,
     show_shadows: bool,
@@ -203,6 +204,7 @@ impl ShellSnapshot {
             self.sidebar_visibility = store.window().sidebar_visibility;
             self.native_titlebar = store.window().native_titlebar;
             self.look = store.settings().look();
+            self.system_look = store.settings().system_look();
         }
         if changes.has(Dirty::WorkspaceEditor) {
             self.sidebar_creating_space = store.workspace_editor().sidebar_creation.is_some();
@@ -253,6 +255,7 @@ impl ShellSnapshot {
             .is_some_and(|info| info.address_only);
         self.sidebar_creating_space = store.workspace_editor().sidebar_creation.is_some();
         self.look = store.settings().look();
+        self.system_look = store.settings().system_look();
         self.sidebar_revealed = session.sidebar_revealed();
         self.toolbar_revealed = session.toolbar_revealed();
         self.show_shadows = true;
@@ -615,6 +618,7 @@ impl ShellSnapshot {
     fn recompute_layout_snapshot(&mut self) {
         let input = ShellLayoutInput {
             look: self.look,
+            system_look: self.system_look,
             sidebar_revealed: self.sidebar_revealed,
             toolbar_revealed: self.toolbar_revealed,
             native_titlebar: self.native_titlebar,

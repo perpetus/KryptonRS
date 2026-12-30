@@ -16,6 +16,7 @@ use kr_core::{
         },
         appearance_controls::{MAXIMUM_CHROME_OPACITY, MINIMUM_CHROME_OPACITY},
         browser_settings::{BrowserSetting, SettingsControl},
+        glass::wants_live_glass,
         layout::{LayoutFlag, PageMargins, TabLayout, tab_layout_of},
         settings::LayoutEdit,
     },
@@ -35,6 +36,7 @@ use super::{
         AppearanceCallbacks, flag_on, render_corners_section, render_icons_section,
         render_interface_section, render_layout_section, toggle_row,
     },
+    glass_row::glass_row,
     interface_switch::interface_switch_rows,
     look_cards::look_row,
     style::SettingsStyle,
@@ -148,6 +150,9 @@ pub(crate) fn render_appearance(
             )
             .into_any_element(),
         );
+
+        // Liquid glass, which changes how the material above is drawn
+        rows.extend(glass_row(prefs.glass_mode, style, cb));
 
         // Menu density
         let density_idx = match menu_density_of(prefs.flags) {
@@ -429,12 +434,14 @@ pub(crate) fn render_appearance(
             .into_any_element(),
         );
         let on_backdrop = Rc::clone(&cb.on_appearance_edit);
+        // Glass always lies over the menu material.
+        let glass = wants_live_glass(prefs.glass_mode);
         address_rows.push(toggle_row(
             "settings-search-bar-backdrop",
             "settings-search-bar-menu-backdrop",
             Some("settings-menu-help"),
-            flag_on(prefs.flags, AppearanceFlag::SearchBarMenuBackdrop),
-            true,
+            flag_on(prefs.flags, AppearanceFlag::SearchBarMenuBackdrop) || glass,
+            !glass,
             px(0.0),
             style,
             move |next, window, cx| {

@@ -1,5 +1,7 @@
 //! WinUI's default horizontal `Slider`: a four-DIP track, a round thumb with
 //! an accent dot, step snapping and the arrow, Home and End keys.
+//!
+//! With liquid glass on, the track and thumb are a [`GlassSlider`].
 
 use std::{cell::Cell, rc::Rc};
 
@@ -11,7 +13,8 @@ use gpui::{
 };
 
 use crate::{
-    ActiveTheme as _, FocusRing, keyboard_focused,
+    ActiveTheme as _, FocusRing, GlassSlider, keyboard_focused,
+    tokens::glass_controls::ROW_SLIDER_TRACK,
     tokens::native_controls::{CONTROL_RADIUS, CONTROL_STROKE, color_picker, focus, slider},
 };
 
@@ -61,22 +64,35 @@ impl Range {
 }
 
 /// The pointer's hold on the thumb.
-#[derive(Default)]
 struct Hold {
     bounds: Cell<Bounds<Pixels>>,
     /// Pointer offset from the thumb's centre while pressed.
     grab: Cell<Option<f32>>,
     hovered: Cell<bool>,
+    /// The thumb's width, which bounds its travel.
+    thumb: Cell<f32>,
+}
+
+impl Default for Hold {
+    fn default() -> Self {
+        Self {
+            bounds: Cell::default(),
+            grab: Cell::default(),
+            hovered: Cell::default(),
+            thumb: Cell::new(slider::THUMB_SIZE),
+        }
+    }
 }
 
 impl Hold {
     /// The value under `x`, keeping the thumb's grab offset.
     fn value(&self, x: Pixels, grab: f32, range: Range) -> Option<f32> {
         let bounds = self.bounds.get();
-        let travel = f32::from(bounds.size.width) - slider::THUMB_SIZE;
+        let thumb = self.thumb.get();
+        let travel = f32::from(bounds.size.width) - thumb;
         (travel > 0.0).then(|| {
             let center = f32::from(x - bounds.origin.x) - grab;
-            let fraction = ((center - slider::THUMB_SIZE / 2.0) / travel).clamp(0.0, 1.0);
+            let fraction = ((center - thumb / 2.0) / travel).clamp(0.0, 1.0);
             range.snap(range.min + fraction * (range.max - range.min))
         })
     }
@@ -84,10 +100,11 @@ impl Hold {
     /// Where a press at `x` takes the thumb: on it, or centred on the pointer.
     fn grab_at(&self, x: Pixels, fraction: f32) -> f32 {
         let bounds = self.bounds.get();
-        let travel = f32::from(bounds.size.width) - slider::THUMB_SIZE;
-        let center = fraction * travel + slider::THUMB_SIZE / 2.0;
+        let thumb = self.thumb.get();
+        let travel = f32::from(bounds.size.width) - thumb;
+        let center = fraction * travel + thumb / 2.0;
         let offset = f32::from(x - bounds.origin.x) - center;
-        if offset.abs() <= slider::THUMB_SIZE / 2.0 {
+        if offset.abs() <= thumb / 2.0 {
             offset
         } else {
             0.0
@@ -187,6 +204,25 @@ impl RenderOnce for NativeSlider {
         let fraction = range.fraction(value);
         let accent = theme.accent;
         let look = theme.look.style().zip(theme.look_colors());
+        let glass = (theme.glass_controls() && self.gradient.is_none()).then(|| {
+            let slider = GlassSlider::new(
+                (self.id.clone(), "native-slider-glass"),
+                fraction,
+                hold.grab.get().is_some(),
+                ROW_SLIDER_TRACK,
+                accent,
+            );
+            match look {
+                Some((_, colors)) => slider.colors(colors.track.rest, colors.thumb),
+                None => slider,
+            }
+        });
+        hold.thumb.set(if glass.is_some() {
+            f32::from(GlassSlider::thumb_width(ROW_SLIDER_TRACK))
+        } else {
+            slider::THUMB_SIZE
+        });
+        let flat = glass.is_none();
         let (track_height, track_radius) = if self.gradient.is_some() {
             (color_picker::TRACK_HEIGHT, color_picker::TRACK_RADIUS)
         } else {
@@ -292,8 +328,8 @@ impl RenderOnce for NativeSlider {
             .flex_none()
             .w_full()
             .h(slider::HEIGHT)
-            .child(track)
-            .child(thumb)
+            .children(glass)
+            .when(flat, |control| control.child(track).child(thumb))
             .child(
                 canvas(
                     move |bounds, _, _| measured.bounds.set(bounds),

@@ -364,6 +364,8 @@ impl SpikePrefs {
         PopupBackdropConfig {
             material: self.material.get(),
             frost: None,
+            tint: None,
+            glass: None,
             corner_radius_dip: self.resolved_corner_radius_dip(),
             border_thickness_dip: MENU_BORDER_DIP,
         }

@@ -18,6 +18,7 @@ use kr_core::{
     model::{
         appearance::{AppearanceFlag, MenuMaterialKind},
         folder::{FolderCommand, FolderCommandKind},
+        glass::GlassRole,
         menu::{MenuKind, MenuTree},
         space::Space,
     },
@@ -578,6 +579,7 @@ impl MenuPopupView {
 
         let spec = PopupBackdropSpec {
             material,
+            glass: GlassRole::Menu,
             corner_radius_dip: self.geometry.corner_radius_dip,
             border_thickness_dip: self.geometry.border_thickness_dip,
             content_rect: self.geometry.backdrop_rect_px,
@@ -1510,6 +1512,7 @@ fn attach_initial_backdrop(
     }
     let spec = PopupBackdropSpec {
         material,
+        glass: GlassRole::Menu,
         corner_radius_dip: geometry.corner_radius_dip,
         border_thickness_dip: geometry.border_thickness_dip,
         content_rect: geometry.backdrop_rect_px,

@@ -18,7 +18,7 @@ use kr_abi_types::{
 };
 use kr_core::state::store::Changes;
 use kr_core::{
-    core::flags::Flags,
+    core::flags::{Flag as _, Flags},
     model::{
         appearance::{
             AppearancePrefs, BrowserIcon, ColorScheme, IconPack, MenuMaterialKind,
@@ -29,7 +29,7 @@ use kr_core::{
             MAXIMUM_INTERFACE_FONT, MINIMUM_CHROME_OPACITY, MINIMUM_INTERFACE_FONT, ReduceMotion,
             RowHeight, clamp_appearance_value,
         },
-        browser_settings::{BrowserSettingsSnapshot, Startup},
+        browser_settings::{BrowserSettingsSnapshot, SettingsControl, Startup},
         glass::GlassMode,
         local_models::{
             LocalModelFlag, LocalModelKind, LocalModelRow, LocalModelsState, VoiceModelSize,
@@ -258,6 +258,7 @@ fn section_from_abi(raw: u32) -> Option<SectionRequest> {
         11 => Some(SectionRequest::Section(SettingsSection::Links)),
         12 => Some(SectionRequest::Section(SettingsSection::BrowserIcon)),
         13 => Some(SectionRequest::Section(SettingsSection::Containers)),
+        14 => Some(SectionRequest::Section(SettingsSection::Sync)),
         _ => None,
     }
 }
@@ -360,6 +361,14 @@ unsafe extern "C" fn set_settings_snapshot(
             // SAFETY: Host owns string memory throughout this callback.
             unsafe { owned(raw) }
         };
+        // These sit in what an older host sends as padding, so only a host
+        // that offers the control has written them.
+        let later_switch = |control: SettingsControl, offset: usize| -> bool {
+            controls & u64::from(control.bits()) != 0
+                // SAFETY: Bounds checked against `reported_len`.
+                && unsafe { read_u32_field::<u8>(base, reported_len, offset) }
+                    .is_some_and(|value| value != 0)
+        };
         let snapshot = BrowserSettingsSnapshot {
             revision,
             // `Flags<T>` stores 32-bit masks; all defined control/action flags fit in `u32`.
@@ -421,6 +430,14 @@ unsafe extern "C" fn set_settings_snapshot(
                 )
             }
             .unwrap_or(false),
+            krypton_services: later_switch(
+                SettingsControl::KryptonServices,
+                offset_of!(KrSettingsSnapshot, krypton_services),
+            ),
+            bangs: later_switch(
+                SettingsControl::Bangs,
+                offset_of!(KrSettingsSnapshot, bangs),
+            ),
         };
         {
             if let Some(result) = shell.try_mutate_session(|store, _| {

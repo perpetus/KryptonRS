@@ -13,7 +13,7 @@ use gpui::{
 };
 use kr_core::{
     core::{geometry::Rect, ids::TabId},
-    model::{appearance::MenuMaterialKind, tab_switcher::TAB_SWITCHER_PAGE_SIZE},
+    model::{appearance::MenuMaterialKind, glass::GlassRole, tab_switcher::TAB_SWITCHER_PAGE_SIZE},
     presentation::tab_switcher::{TabSwitcherMetrics, present_tab_switcher},
 };
 use kr_ui::{
@@ -516,6 +516,7 @@ fn content_rect_px(rect: Rect, scale: f32) -> PopupBackdropRectPx {
 fn backdrop_spec(rect: Rect, scale: f32, cx: &gpui::App) -> PopupBackdropSpec {
     PopupBackdropSpec {
         material: MenuMaterialKind::AcrylicThin,
+        glass: GlassRole::Switcher,
         corner_radius_dip: f32::from(
             cx.theme()
                 .corner(|corners| corners.dialog, TAB_SWITCHER.radius),

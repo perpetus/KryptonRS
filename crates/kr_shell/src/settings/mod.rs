@@ -8,9 +8,10 @@ mod browser_icon;
 mod browser_pages;
 mod browser_rows;
 mod containers;
-mod control_style;
+pub(crate) mod control_style;
 pub(crate) mod dropdown;
 mod general;
+mod glass_row;
 mod interface_switch;
 pub(crate) mod layout_diagram;
 mod links;
@@ -19,6 +20,7 @@ mod look_cards;
 pub(crate) mod privacy;
 mod reorder;
 mod search;
+mod services;
 mod shortcuts;
 mod space_order;
 pub(crate) mod style;
@@ -64,6 +66,7 @@ use crate::{
         window_frame::{self, CaptionButtons, FrameButtons, TitleStrip, WindowFrame, framed},
     },
     host::forward_unhandled_root_key,
+    sync::{Place, SyncPanel},
 };
 
 use self::{
@@ -337,6 +340,7 @@ pub struct SettingsView {
     workspace_name_input: Entity<TextInput>,
     workspace_glyph_input: Entity<TextInput>,
     sidebar_width_input: Entity<TextInput>,
+    sync_panel: Entity<SyncPanel>,
     pages: SettingsPages,
     last_section: SettingsSection,
     section_transition_id: u64,
@@ -514,6 +518,10 @@ impl SettingsView {
         });
         // The frame shows whether the window is the active one.
         let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
+        let sync_panel = {
+            let session = session.clone();
+            cx.new(|cx| SyncPanel::new(session, Place::Settings, cx))
+        };
         let mut subscriptions = vec![search_sub, shortcuts_search_sub, activation];
         if let Some(session_entity) = session.upgrade() {
             let signal = session_entity.read(cx).settings_signal();
@@ -549,6 +557,7 @@ impl SettingsView {
             workspace_name_input,
             workspace_glyph_input,
             sidebar_width_input,
+            sync_panel,
             pages: SettingsPages::default(),
             last_section: SettingsSection::General,
             section_transition_id: 0,
@@ -658,6 +667,7 @@ fn section_icon_role(icon: SettingsSectionIcon) -> IconRole {
         SettingsSectionIcon::Settings => IconRole::Settings,
         SettingsSectionIcon::Apps => IconRole::Apps,
         SettingsSectionIcon::Archive => IconRole::Archive,
+        SettingsSectionIcon::Sync => IconRole::ArrowRepeatAll,
         SettingsSectionIcon::Link => IconRole::Link,
         SettingsSectionIcon::Color => IconRole::Color,
         SettingsSectionIcon::Image => IconRole::Image,
@@ -1096,6 +1106,7 @@ impl Render for SettingsView {
                     style,
                     &PrivacyCallbacks {
                         on_action: Rc::clone(&on_action),
+                        on_browser_setting: Rc::clone(&browser_cb.on_browser_setting),
                         on_site_settings,
                         on_toggle_expand: on_privacy_expand,
                         on_toggle_feature: on_privacy_toggle,
@@ -1141,6 +1152,7 @@ impl Render for SettingsView {
                 SettingsSection::Accessibility => {
                     render_accessibility(&panel, style, &browser_cb, cx)
                 }
+                SettingsSection::Sync => vec![self.sync_panel.clone().into_any_element()],
                 SettingsSection::About => render_about(&panel, style, &browser_cb, cx),
                 SettingsSection::BrowserIcon => {
                     let content_w = (viewport_w
@@ -1402,7 +1414,8 @@ impl Render for SettingsView {
                 .sidebar_width_input
                 .read(cx)
                 .focus_handle(cx)
-                .is_focused(window);
+                .is_focused(window)
+            || self.sync_panel.read(cx).typing(window, cx);
 
         let privacy_confirm_id = privacy_confirm.as_ref().map(|(id, _)| *id);
         let privacy_confirm_overlay = privacy_confirm.map(|(_, el)| el);
@@ -1468,6 +1481,13 @@ impl Render for SettingsView {
                         return;
                     }
                     if this.cancel_space_drag(cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if this
+                        .sync_panel
+                        .update(cx, |panel, cx| panel.close_question(window, cx))
+                    {
                         cx.stop_propagation();
                         return;
                     }

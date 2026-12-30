@@ -1,7 +1,8 @@
 //! Settings labels reuse their existing area-specific catalog entries.
 
 use crate::model::ui_text::{
-    containers::ContainersText, layout::LayoutText, settings::SettingsText, tabs::TabsText,
+    containers::ContainersText, glass::GlassText, layout::LayoutText, services::ServicesText,
+    settings::SettingsText, sync::SyncText, tabs::TabsText,
 };
 
 /// A label sourced from the Settings catalog or the feature it controls.
@@ -9,7 +10,10 @@ use crate::model::ui_text::{
 pub enum SettingsLabel {
     Settings(SettingsText),
     Containers(ContainersText),
+    Glass(GlassText),
     Layout(LayoutText),
+    Services(ServicesText),
+    Sync(SyncText),
     Tabs(TabsText),
 }
 
@@ -20,7 +24,10 @@ impl SettingsLabel {
         match self {
             Self::Settings(text) => text.fluent_id(),
             Self::Containers(text) => text.fluent_id(),
+            Self::Glass(text) => text.fluent_id(),
             Self::Layout(text) => text.fluent_id(),
+            Self::Services(text) => text.fluent_id(),
+            Self::Sync(text) => text.fluent_id(),
             Self::Tabs(text) => text.fluent_id(),
         }
     }

@@ -102,7 +102,7 @@ impl Store {
         if self.browser_settings.pending_engine == Some(id) || is_default {
             self.browser_settings.pending_engine = None;
         }
-        Ok(Changes::from(Dirty::Settings) | Dirty::Onboarding.into())
+        Ok(self.search_engines_changed())
     }
 
     /// Removes a browser-published search engine.
@@ -114,7 +114,13 @@ impl Store {
         if self.browser_settings.pending_engine == Some(id) {
             self.browser_settings.pending_engine = None;
         }
-        Ok(Changes::from(Dirty::Settings) | Dirty::Onboarding.into())
+        Ok(self.search_engines_changed())
+    }
+
+    fn search_engines_changed(&self) -> Changes {
+        Changes::from(Dirty::Settings)
+            | Dirty::Onboarding.into()
+            | change(Dirty::CommandBar, self.command_bar.open)
     }
 
     /// Updates authoritative default-browser status flags.
@@ -232,6 +238,9 @@ impl Store {
                 "Containers are unavailable",
             ));
         }
+        if section == SettingsSection::Sync && !self.settings.capabilities.sync_available {
+            return Err(Error::new(ErrorCode::Unsupported, "Sync is unavailable"));
+        }
         if section == SettingsSection::KeyboardShortcuts && !shortcuts_available {
             return Err(Error::new(
                 ErrorCode::Unsupported,
@@ -303,6 +312,7 @@ impl Store {
                     .appearance()
                     .flags
                     .has(AppearanceFlag::BrowserIconAvailable))
+            || (section == SettingsSection::Sync && !self.settings.capabilities.sync_available)
             || (section == SettingsSection::KeyboardShortcuts && !shortcuts_available)
         {
             return (Changes::EMPTY, None);
@@ -476,6 +486,16 @@ impl Store {
                 SettingsSection::Appearance,
                 1u32,
                 BrowserSettingValue::LegacyInterface(raw_value != 0),
+            ),
+            BrowserSetting::KryptonServices => (
+                SettingsSection::Privacy,
+                1u32,
+                BrowserSettingValue::KryptonServices(raw_value != 0),
+            ),
+            BrowserSetting::Bangs => (
+                SettingsSection::Search,
+                1u32,
+                BrowserSettingValue::Bangs(raw_value != 0),
             ),
         };
         if !self.settings.open || self.settings.section != required_section || raw_value > max_value

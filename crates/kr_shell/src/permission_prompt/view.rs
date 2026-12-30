@@ -12,6 +12,7 @@ use kr_core::{
     model::{
         appearance::MenuMaterialKind,
         browser_tools::{PermissionDecision, PermissionKind},
+        glass::GlassRole,
     },
 };
 use kr_ui::{
@@ -502,6 +503,7 @@ fn content_rect_px(rect: Rect, scale: f32) -> PopupBackdropRectPx {
 fn backdrop_spec(rect: Rect, scale: f32, cx: &gpui::App) -> PopupBackdropSpec {
     PopupBackdropSpec {
         material: MenuMaterialKind::Default,
+        glass: GlassRole::Menu,
         corner_radius_dip: f32::from(
             cx.theme()
                 .corner(|corners| corners.popover, BROWSER_TOOLS.prompt_radius),

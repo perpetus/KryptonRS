@@ -1,6 +1,6 @@
 //! The look that the interface draws its controls in.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::LazyLock};
 
 use gpui::Context;
 use kr_core::model::look::{InterfaceLook, ResolvedLook};
@@ -8,13 +8,16 @@ use kr_core::model::look::{InterfaceLook, ResolvedLook};
 use super::ShellSession;
 
 /// The look that matches the desktop this process runs on.
-pub(super) fn desktop_look() -> ResolvedLook {
+pub(crate) fn desktop_look() -> ResolvedLook {
+    static LINUX: LazyLock<ResolvedLook> = LazyLock::new(|| {
+        ResolvedLook::of_linux_desktop(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+    });
     if cfg!(target_os = "windows") {
         ResolvedLook::Windows
     } else if cfg!(target_os = "macos") {
         ResolvedLook::MacOs
     } else {
-        ResolvedLook::of_linux_desktop(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+        *LINUX
     }
 }
 

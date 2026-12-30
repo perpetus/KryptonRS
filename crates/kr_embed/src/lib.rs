@@ -26,6 +26,8 @@ mod dictation_abi;
 mod downloads_abi;
 mod find_abi;
 mod folder_abi;
+#[cfg(windows)]
+mod glass_abi;
 mod host;
 mod host_channel;
 mod import_abi;
@@ -53,6 +55,7 @@ mod settings_abi;
 mod snapshot;
 mod stats;
 mod surfaces;
+mod sync_abi;
 mod tab_abi;
 mod url_drop_target;
 mod window_abi;

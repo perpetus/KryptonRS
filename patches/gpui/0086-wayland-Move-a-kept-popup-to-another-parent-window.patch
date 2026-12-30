@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 14:58:16 +0530
-Subject: [PATCH 86/99] wayland: Move a kept popup to another parent window
+Subject: [PATCH 086/104] wayland: Move a kept popup to another parent window
 
 A kept popup is shown again with the parent the caller names now. The
 window it first opened from can be hidden by then, and mapping it to

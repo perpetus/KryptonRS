@@ -18,6 +18,8 @@ pub enum GlassRole {
     Panel,
     Menu,
     Search,
+    /// The tab switcher over the page.
+    Switcher,
 }
 
 /// Platform capabilities and accessibility settings that constrain glass.
@@ -66,10 +68,13 @@ pub const fn glass_eligible(mode: GlassMode, role: GlassRole) -> bool {
     }
 }
 
-/// Panels, menus and search use the same glass profile.
+/// Panels, menus, search and the tab switcher use the same glass profile.
 #[must_use]
 pub const fn glass_uses_panel_profile(role: GlassRole) -> bool {
-    matches!(role, GlassRole::Panel | GlassRole::Menu | GlassRole::Search)
+    matches!(
+        role,
+        GlassRole::Panel | GlassRole::Menu | GlassRole::Search | GlassRole::Switcher
+    )
 }
 
 /// Only Quality surfaces floating over a page can refract a live page copy.
@@ -78,10 +83,13 @@ pub const fn glass_uses_live_backdrop(mode: GlassMode, role: GlassRole) -> bool 
     matches!(mode, GlassMode::Quality) && glass_uses_panel_profile(role)
 }
 
-/// Quality leaves the window backdrop visible through steady controls.
+/// Whether this system's interface can draw glass at all.
+pub const GLASS_SUPPORTED: bool = cfg!(target_os = "windows");
+
+/// Whether popups were asked to show the page through glass.
 #[must_use]
-pub const fn glass_transparent_chrome(mode: GlassMode) -> bool {
-    matches!(mode, GlassMode::Quality)
+pub const fn wants_live_glass(mode: GlassMode) -> bool {
+    GLASS_SUPPORTED && matches!(mode, GlassMode::Quality)
 }
 
 /// Fixed resolution of a precomputed refraction profile.

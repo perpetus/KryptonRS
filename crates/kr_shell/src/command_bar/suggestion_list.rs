@@ -168,8 +168,8 @@ const fn suggestion_icon_role(kind: SuggestionKind) -> IconRole {
         SuggestionKind::Bookmark => IconRole::Bookmark,
         SuggestionKind::OpenTab => IconRole::Tab,
         SuggestionKind::Command => IconRole::Command,
-        SuggestionKind::Search | SuggestionKind::Bang => IconRole::Search,
-        SuggestionKind::Url => IconRole::Globe,
+        SuggestionKind::Search => IconRole::Search,
+        SuggestionKind::Url | SuggestionKind::Bang => IconRole::Globe,
     }
 }
 

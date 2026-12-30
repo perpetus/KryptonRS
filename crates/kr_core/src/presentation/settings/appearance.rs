@@ -8,7 +8,7 @@ use crate::model::{
     },
     glass::GlassMode,
     look::InterfaceLook,
-    ui_text::{settings::SettingsText, theme::ThemeText},
+    ui_text::{glass::GlassText, settings::SettingsText, theme::ThemeText},
 };
 use crate::presentation::appearance_controls::edit_appearance_controls;
 
@@ -40,6 +40,13 @@ pub const SETTINGS_MENU_MATERIALS: [(MenuMaterialKind, SettingsText); 5] = [
     ),
 ];
 
+/// Liquid glass choices, from none to the most.
+pub const SETTINGS_GLASS_MODES: [(GlassMode, GlassText); 3] = [
+    (GlassMode::Off, GlassText::GlassOff),
+    (GlassMode::Performance, GlassText::GlassPerformance),
+    (GlassMode::Quality, GlassText::GlassQuality),
+];
+
 /// Apply one edit. Browser availability gates icon selection and customization.
 pub fn edit_appearance(
     mut prefs: AppearancePrefs,
@@ -55,7 +62,7 @@ pub fn edit_appearance(
         Edit::HoverImages(show) => flags.set(Flag::HideHoverImages, !show),
         Edit::HoverMemory(show) => flags.set(Flag::HideHoverMemory, !show),
         Edit::IconPack(value) => prefs.icon_pack = value,
-        Edit::GlassMode(_) => prefs.glass_mode = GlassMode::Off,
+        Edit::GlassMode(value) => prefs.glass_mode = value,
         Edit::SearchBarBehavior(value) => {
             flags.set(Flag::AttachedSearchBar, value == SearchBarBehavior::Normal);
             flags.set(

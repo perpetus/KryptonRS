@@ -17,6 +17,7 @@ pub enum SettingsEntryKind {
     Permissions,
     WorkspaceSwipe,
     Containers,
+    Sync,
 }
 
 /// Static text keys and behavior for a Settings row.
@@ -43,14 +44,15 @@ const fn row(
 }
 
 /// The shared Settings catalog. Filtering a page preserves its row order.
-pub const SETTINGS_ENTRIES: [SettingsEntry; 80] = {
+pub const SETTINGS_ENTRIES: [SettingsEntry; 88] = {
     use crate::model::ui_text::{
-        containers::ContainersText, layout::LayoutText, settings::SettingsText, tabs::TabsText,
+        containers::ContainersText, glass::GlassText, layout::LayoutText, services::ServicesText,
+        settings::SettingsText, sync::SyncText, tabs::TabsText,
     };
     use SettingsAction as Action;
     use SettingsControl as Control;
     use SettingsEntryKind as Kind;
-    use SettingsLabel::{Containers, Layout, Settings, Tabs};
+    use SettingsLabel::{Containers, Glass, Layout, Services, Settings, Sync, Tabs};
     use SettingsSection as Section;
     [
         row(
@@ -96,10 +98,46 @@ pub const SETTINGS_ENTRIES: [SettingsEntry; 80] = {
             Kind::Containers,
         ),
         row(
+            Section::Sync,
+            Sync(SyncText::TurnOn),
+            Sync(SyncText::TurnOnHelp),
+            Kind::Sync,
+        ),
+        row(
+            Section::Sync,
+            Sync(SyncText::Items),
+            Sync(SyncText::ItemsHelp),
+            Kind::Sync,
+        ),
+        row(
+            Section::Sync,
+            Sync(SyncText::Folder),
+            Sync(SyncText::FolderHelp),
+            Kind::Sync,
+        ),
+        row(
+            Section::Sync,
+            Sync(SyncText::Devices),
+            Sync(SyncText::DevicesHelp),
+            Kind::Sync,
+        ),
+        row(
+            Section::Sync,
+            Sync(SyncText::RecoveryKey),
+            Sync(SyncText::RecoveryKeyHelp),
+            Kind::Sync,
+        ),
+        row(
             Section::Search,
             Settings(SettingsText::SettingsDefaultSearch),
             Settings(SettingsText::SettingsSearchHelp),
             Kind::Control(Control::Search),
+        ),
+        row(
+            Section::Search,
+            Services(ServicesText::Bangs),
+            Services(ServicesText::BangsHelp),
+            Kind::Control(Control::Bangs),
         ),
         row(
             Section::Downloads,
@@ -124,6 +162,12 @@ pub const SETTINGS_ENTRIES: [SettingsEntry; 80] = {
             Settings(SettingsText::SettingsReleaseNotes),
             Settings(SettingsText::SettingsReleaseNotesDetail),
             Kind::Control(Control::ReleaseNotes),
+        ),
+        row(
+            Section::Privacy,
+            Services(ServicesText::KryptonServices),
+            Services(ServicesText::KryptonServicesHelp),
+            Kind::Control(Control::KryptonServices),
         ),
         row(
             Section::Privacy,
@@ -285,6 +329,12 @@ pub const SETTINGS_ENTRIES: [SettingsEntry; 80] = {
             Section::Appearance,
             Settings(SettingsText::SettingsMenuMaterial),
             Settings(SettingsText::SettingsAppearanceHelp),
+            Kind::Appearance,
+        ),
+        row(
+            Section::Appearance,
+            Settings(SettingsText::SettingsGlass),
+            Glass(GlassText::GlassHelp),
             Kind::Appearance,
         ),
         row(

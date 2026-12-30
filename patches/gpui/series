@@ -101,3 +101,6 @@
 0099-gpui-Compare-only-the-last-id-of-a-cached-path.patch
 0100-wayland-Let-the-host-move-the-keyboard-past-open-pop.patch
 0101-wayland-Report-the-pointer-only-to-the-window-it-is-.patch
+0102-gpui-Skip-mouse-listeners-of-other-event-types.patch
+0103-gpui-Move-cached-element-ids-from-frame-to-frame.patch
+0104-gpui-Let-a-uniform-list-say-how-tall-its-items-are.patch

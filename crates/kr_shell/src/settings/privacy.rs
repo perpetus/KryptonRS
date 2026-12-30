@@ -26,7 +26,12 @@ use kr_ui::{
 };
 
 use super::control_style::{SettingsControlFrame as _, SettingsControlStates as _};
-use super::{browser_rows, general::SettingsActionHandler, style::SettingsStyle};
+use super::{
+    browser_rows,
+    general::{BrowserSettingHandler, SettingsActionHandler},
+    services::services_section,
+    style::SettingsStyle,
+};
 
 pub(crate) type PrivacyExpandHandler = Rc<dyn Fn(PrivacyFeatureId, &mut Window, &mut App)>;
 pub(crate) type PrivacyToggleHandler = Rc<dyn Fn(PrivacyFeatureId, bool, &mut Window, &mut App)>;
@@ -39,6 +44,7 @@ pub(crate) type SiteSettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 #[derive(Clone)]
 pub(crate) struct PrivacyCallbacks {
     pub on_action: SettingsActionHandler,
+    pub on_browser_setting: BrowserSettingHandler,
     pub on_site_settings: SiteSettingsHandler,
     pub on_toggle_expand: PrivacyExpandHandler,
     pub on_toggle_feature: PrivacyToggleHandler,
@@ -220,6 +226,8 @@ pub(crate) fn render_privacy(
     let mut sections: Vec<AnyElement> = Vec::new();
     let browser = panel.browser;
     let vm: PrivacyFeatures<'_> = rows_cache.present(privacy);
+
+    sections.extend(services_section(panel, style, &cb.on_browser_setting));
 
     // 1. Optional privacy features (when published by the host)
     if privacy.visible && !privacy.features().is_empty() {

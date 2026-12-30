@@ -24,6 +24,7 @@ use super::{
     browser_rows,
     general::{BrowserSettingHandler, DropdownToggleHandler, SettingsActionHandler},
     local_models::{LocalModelsPage, render_local_models},
+    services::bangs_section,
     style::SettingsStyle,
 };
 
@@ -139,6 +140,8 @@ pub(crate) fn render_search(
                 .into_any_element(),
         );
     }
+
+    sections.extend(bangs_section(panel, style, &cb.on_browser_setting));
 
     let mut action_rows: Vec<AnyElement> = Vec::new();
     push_action_rows(

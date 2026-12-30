@@ -2,8 +2,9 @@
 
 use crate::model::{
     browser_services::DefaultBrowserFlag,
-    onboarding::{ImportData, ImportPhase, OnboardingStep},
+    onboarding::{ImportData, ImportPhase, ONBOARDING_STEP_COUNT, OnboardingStep},
     privacy_features::PrivacyFeatureFlag,
+    sync::SyncState,
     ui_text::onboarding::OnboardingText,
 };
 use crate::state::{
@@ -12,11 +13,14 @@ use crate::state::{
     privacy_features::PrivacyFeaturesState,
 };
 
-const STEPS: [OnboardingStep; 8] = [
+/// The steps in the order they are asked. [`OnboardingStep`] itself follows the
+/// browser's numbers.
+const STEPS: [OnboardingStep; ONBOARDING_STEP_COUNT] = [
     OnboardingStep::Ignition,
     OnboardingStep::Shape,
     OnboardingStep::Color,
     OnboardingStep::Import,
+    OnboardingStep::Sync,
     OnboardingStep::Search,
     OnboardingStep::Privacy,
     OnboardingStep::DefaultBrowser,
@@ -30,6 +34,7 @@ pub struct OnboardingFlow<'a> {
     pub state: &'a OnboardingState,
     pub privacy: &'a PrivacyFeaturesState,
     pub services: &'a BrowserServicesState,
+    pub sync: Option<&'a SyncState>,
 }
 
 impl OnboardingFlow<'_> {
@@ -49,6 +54,7 @@ impl OnboardingFlow<'_> {
                         || !state.import_sources().is_empty()
                         || state.import.phase != ImportPhase::Idle)
             }
+            OnboardingStep::Sync => can.sync && self.sync.is_some_and(SyncState::usable),
             OnboardingStep::Search => {
                 can.search && !self.services.engines().is_empty() && !self.services.search_managed()
             }
@@ -80,25 +86,22 @@ impl OnboardingFlow<'_> {
         step: OnboardingStep,
         direction: Option<OnboardingDirection>,
     ) -> OnboardingStep {
-        let index = step as usize;
-        match direction {
-            None => step,
+        let applies = |candidate: &OnboardingStep| self.available(*candidate);
+        let found = match direction {
+            None => None,
             Some(OnboardingDirection::Forward) => STEPS
-                .split_at(index + 1)
-                .1
-                .iter()
-                .copied()
-                .find(|&candidate| self.available(candidate))
-                .unwrap_or(step),
+                .into_iter()
+                .skip_while(|&candidate| candidate != step)
+                .skip(1)
+                .find(applies),
             Some(OnboardingDirection::Back) => STEPS
-                .split_at(index)
-                .0
-                .iter()
+                .into_iter()
                 .rev()
-                .copied()
-                .find(|&candidate| self.available(candidate))
-                .unwrap_or(step),
-        }
+                .skip_while(|&candidate| candidate != step)
+                .skip(1)
+                .find(applies),
+        };
+        found.unwrap_or(step)
     }
 
     /// Keep the displayed question in the rail even if the capability just changed.
@@ -160,6 +163,7 @@ pub const fn onboarding_copy(step: OnboardingStep) -> [OnboardingText<'static>; 
         OnboardingStep::Shape => [Text::OnboardingShapeTitle, Text::OnboardingShapeBody],
         OnboardingStep::Color => [Text::OnboardingColorTitle, Text::OnboardingColorBody],
         OnboardingStep::Import => [Text::OnboardingImportTitle, Text::OnboardingImportBody],
+        OnboardingStep::Sync => [Text::OnboardingSyncTitle, Text::OnboardingSyncBody],
         OnboardingStep::Search => [Text::OnboardingSearchTitle, Text::OnboardingSearchBody],
         OnboardingStep::Privacy => [Text::OnboardingPrivacyTitle, Text::OnboardingPrivacyBody],
         OnboardingStep::DefaultBrowser => {

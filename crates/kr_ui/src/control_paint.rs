@@ -6,7 +6,7 @@ use gpui::{BoxShadow, Pixels, Rgba, StatefulInteractiveElement, StyleRefinement,
 use crate::{
     Theme,
     color::{rgb, wash},
-    look::{ControlFill, LookColors, MenuHighlight},
+    look::{ControlFill, LookColors, MenuHighlight, RimLight},
 };
 
 /// The glow under the bright line on a glass edge.
@@ -144,18 +144,9 @@ impl Theme {
     /// draws glass, the light on its upper and lower edges.
     #[must_use]
     pub fn surface_shadows(&self, mut shadows: Vec<BoxShadow>) -> Vec<BoxShadow> {
-        if let Some(rim) = self.look_colors().and_then(|colors| colors.rim) {
-            let light = |offset: Pixels, blur: Pixels, opacity: f32| {
-                BoxShadow::new(px(0.0), offset, wash(rgb(0xFF_FFFF), opacity).into())
-                    .blur_radius(blur)
-                    .inset()
-            };
-            shadows.extend([
-                light(rim.depth, px(0.0), rim.line),
-                light(-rim.depth, px(0.0), rim.line),
-                light(RIM_GLOW_DEPTH, RIM_GLOW_BLUR, rim.glow),
-                light(-RIM_GLOW_DEPTH, RIM_GLOW_BLUR, rim.glow),
-            ]);
+        let rim = self.look_colors().and_then(|colors| colors.rim);
+        if let Some(rim) = rim.or_else(|| self.popup_glass_rim()) {
+            light_edges(rim, &mut shadows);
         }
         shadows
     }
@@ -203,4 +194,19 @@ impl Theme {
             (self.palette.tab_active, None)
         }
     }
+}
+
+/// Lights the upper and lower edges of a surface from inside.
+pub(crate) fn light_edges(rim: RimLight, shadows: &mut Vec<BoxShadow>) {
+    let light = |offset: Pixels, blur: Pixels, opacity: f32| {
+        BoxShadow::new(px(0.0), offset, wash(rgb(0xFF_FFFF), opacity).into())
+            .blur_radius(blur)
+            .inset()
+    };
+    shadows.extend([
+        light(rim.depth, px(0.0), rim.line),
+        light(-rim.depth, px(0.0), rim.line),
+        light(RIM_GLOW_DEPTH, RIM_GLOW_BLUR, rim.glow),
+        light(-RIM_GLOW_DEPTH, RIM_GLOW_BLUR, rim.glow),
+    ]);
 }

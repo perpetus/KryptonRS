@@ -40,9 +40,10 @@ pub(crate) fn look_row(
         .selected_border_color(style.accent)
         .text_color(style.foreground)
         .secondary_color(style.secondary)
-        .preview(LookPreview::new(theme_look(
-            look.resolve(state.system_look()),
-        )))
+        .preview(LookPreview::new(
+            theme_look(look.resolve(state.system_look())),
+            theme_look(state.system_look()),
+        ))
         .on_select(move |window, cx| on_look(look, window, cx))
     });
     div()

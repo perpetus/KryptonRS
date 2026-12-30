@@ -1,7 +1,6 @@
 use crate::core::result::{Error, ErrorCode, Result};
 use crate::model::{
     appearance::{AppearanceFlag, AppearancePrefs},
-    glass::GlassMode,
     look::{InterfaceLook, ResolvedLook},
     settings::SettingsSection,
 };
@@ -15,6 +14,8 @@ pub struct SettingsCapabilities {
     pub default_editable: bool,
     /// The browser has a Site settings page to open.
     pub permissions_available: bool,
+    /// The browser reports sync and takes requests for it.
+    pub sync_available: bool,
 }
 
 /// Changes that the appearance snapshot can cause in dependent views.
@@ -105,7 +106,7 @@ impl SettingsState {
     /// Validates appearance and reports the dependent outputs that changed.
     pub fn set_appearance(
         &mut self,
-        mut prefs: AppearancePrefs,
+        prefs: AppearancePrefs,
         icon_pack_editable: bool,
         interface_font: Option<&str>,
     ) -> Result<AppearanceChange> {
@@ -117,8 +118,6 @@ impl SettingsState {
                 "Conflicting menu density flags",
             ));
         }
-        // The baseline keeps the feature off in its effective appearance.
-        prefs.glass_mode = GlassMode::Off;
         let mut change = AppearanceChange::default();
         if prefs != self.appearance {
             change.layout = prefs.flags.has(AppearanceFlag::HideShadows)

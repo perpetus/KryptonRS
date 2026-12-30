@@ -13,6 +13,7 @@ use kr_core::{
     layout::inbox_panel::InboxPanelPlacement,
     model::{
         appearance::MenuMaterialKind,
+        glass::GlassRole,
         inbox::{InboxCommand, InboxMessage, InboxPreview, InboxStatus},
     },
     presentation::theme::present_theme,
@@ -339,6 +340,7 @@ impl InboxView {
         let (left, top) = self.frame.margin();
         PopupBackdropSpec {
             material: self.material,
+            glass: GlassRole::Menu,
             corner_radius_dip: cx
                 .theme()
                 .resolve_radius(cx.theme().sizes.menu.radius)

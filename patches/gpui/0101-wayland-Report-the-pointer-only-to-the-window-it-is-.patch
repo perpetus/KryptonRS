@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 18:41:37 +0530
-Subject: [PATCH 101/101] wayland: Report the pointer only to the window it is
+Subject: [PATCH 101/104] wayland: Report the pointer only to the window it is
  in
 
 A window asked for the pointer position got the position in whichever window

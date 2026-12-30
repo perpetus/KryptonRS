@@ -96,6 +96,29 @@ pub fn open_dropdown<V: 'static + Render>(
     open_anchored_dropdown(placement, frame, cx, create)
 }
 
+/// Opens an interactive Menu card `gap` below `anchor_rect`, centred on it.
+pub fn open_centered_dropdown<V: 'static + Render>(
+    parent: AnyWindowHandle,
+    anchor_rect: Bounds<Pixels>,
+    gap: Pixels,
+    frame: DropdownFrame,
+    cx: &mut App,
+    create: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<gpui::Result<WindowHandle<V>>> {
+    let sides = frame.insets.right_dip() - frame.insets.left_dip();
+    let placement = PopupOptions {
+        parent,
+        anchor_rect,
+        anchor: PopupAnchor::Bottom,
+        gravity: PopupGravity::Bottom,
+        constraint_adjustment: PopupConstraintAdjustment::SLIDE_X
+            | PopupConstraintAdjustment::FLIP_Y,
+        offset: point(sides / 2.0, gap - frame.insets.top_dip()),
+        grab: true,
+    };
+    open_anchored_dropdown(placement, frame, cx, create)
+}
+
 /// Opens an interactive Menu card at the pointer.
 pub fn open_pointer_dropdown<V: 'static + Render>(
     parent: AnyWindowHandle,

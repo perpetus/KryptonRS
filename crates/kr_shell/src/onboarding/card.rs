@@ -5,7 +5,7 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Context, Div, Pixels, Role, ScrollHandle,
+    AnyElement, App, AvailableSpace, Bounds, Context, Div, Entity, Pixels, Role, ScrollHandle,
     SharedString, Size, Window, canvas, div, point, px, size,
 };
 use kr_core::{
@@ -37,6 +37,7 @@ use super::{
     title::{Title, TitleStyle},
     ui::{ButtonSpec, Ui, words},
 };
+use crate::sync::SyncPanel;
 
 const BLOCK: Pixels = rem(ONBOARDING.card_padding_block_rem);
 const INLINE: Pixels = rem(ONBOARDING.card_padding_inline_rem);
@@ -323,6 +324,7 @@ pub(super) fn first_screen(
 pub(super) struct CardParts<'a> {
     pub stage: &'a Stage,
     pub expanded: &'a Expanded,
+    pub sync: &'a Entity<SyncPanel>,
     pub widths: Widths,
     /// Where the pieces are once the card's surface has left them.
     pub lifted: Option<[Pose; 3]>,
@@ -452,12 +454,13 @@ fn step_panel(
         .body
         .pose(now)
         .apply(ui.aligned(ui.style.body(words(body))).w_full());
-    let controls = steps::controls(ui, panel.step, vm, parts.expanded).map(|controls| {
-        panel
-            .controls
-            .pose(now)
-            .apply(div().w_full().child(controls))
-    });
+    let controls =
+        steps::controls(ui, panel.step, vm, parts.expanded, parts.sync).map(|controls| {
+            panel
+                .controls
+                .pose(now)
+                .apply(div().w_full().child(controls))
+        });
     div()
         .flex()
         .flex_col()

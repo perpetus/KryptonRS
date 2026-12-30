@@ -144,6 +144,8 @@ impl Store {
             bar.open && self.navigation.address_focused(),
         );
         flags.set(AddressFlag::NewTab, bar.open && bar.launcher);
+        flags.set(AddressFlag::ShowsKeywords, true);
+        flags.set(AddressFlag::Keyword, bar.open && bar.keyword.is_some());
         let reported = bar.open && !bar.tab_search;
         AddressStateSnapshot {
             flags,
@@ -389,12 +391,20 @@ impl Store {
         let submit = if let Some(index) = suggestion {
             if supports_snapshots {
                 if let Some((req, generation)) = valid_snapshot(index) {
-                    AddressSubmitAction::AcceptSuggestionSnapshot {
+                    let submit = AddressSubmitAction::AcceptSuggestionSnapshot {
                         request: req,
                         generation,
                         index,
                         disposition,
+                    };
+                    if self.command_bar.completes(generation, index) {
+                        // The browser finishes the text, and the field goes on.
+                        return AddressEffects {
+                            submit,
+                            ..AddressEffects::default()
+                        };
                     }
+                    submit
                 } else if !self.command_bar.text.is_empty() {
                     AddressSubmitAction::Navigate {
                         text: self.command_bar.text.clone(),
@@ -417,7 +427,8 @@ impl Store {
             } else {
                 AddressSubmitAction::None
             }
-        } else if !self.command_bar.text.is_empty() {
+        } else if !self.command_bar.text.is_empty() || self.command_bar.keyword.is_some() {
+            // Without words, the browser opens the chosen site itself.
             AddressSubmitAction::Navigate {
                 text: self.command_bar.text.clone(),
                 disposition,

@@ -10,7 +10,7 @@ use kr_ui::{
 
 use super::{QuickHost, with_tooltip};
 use crate::{
-    appearance_sync::look_metrics,
+    appearance_sync::{caption_metrics, caption_sizes},
     header::{
         drawn_captions::{lit_together, separate_button},
         window_buttons::{ButtonLook, send, window_buttons},
@@ -18,16 +18,15 @@ use crate::{
 };
 
 /// Whether the buttons come before the address.
-pub(super) const fn leading(theme: &Theme) -> bool {
-    look_metrics(theme.look).captions_leading
+pub(super) fn leading() -> bool {
+    caption_metrics().captions_leading
 }
 
 /// The room the buttons take in the bar.
-pub(super) fn width(theme: &Theme) -> Pixels {
-    theme.pick(
-        |_| px(look_metrics(theme.look).caption_inset()),
-        CAPTION.button_width * 3.0,
-    )
+pub(super) fn width() -> Pixels {
+    caption_sizes().map_or(CAPTION.button_width * 3.0, |_| {
+        px(caption_metrics().caption_inset())
+    })
 }
 
 pub(super) fn render(
@@ -43,13 +42,13 @@ pub(super) fn render(
         pressed: theme.palette.button_pressed,
         height: QUICK_WINDOW.bar_height,
     };
-    let metrics = look_metrics(theme.look);
+    let metrics = caption_metrics();
     let ids = ["quick-minimize", "quick-maximize", "quick-close"];
     let mut buttons = window_buttons(ids, maximized).map(|button| {
         let press = send(button.command, &host.browser);
-        let drawn = match theme.look.style() {
+        let drawn = match caption_sizes() {
             None => button.render(look, None, press, theme),
-            Some(style) => separate_button(&button, &style.captions, ink, active, press, theme)
+            Some(sizes) => separate_button(&button, sizes, ink, active, press, theme)
                 .w(px(metrics.caption_button_width))
                 .h(QUICK_WINDOW.bar_height),
         };
@@ -63,7 +62,7 @@ pub(super) fn render(
     lit_together(div())
         .flex_none()
         .flex()
-        .when(theme.look.style().is_some(), |el| {
+        .when(caption_sizes().is_some(), |el| {
             el.px(px(metrics.caption_edge))
         })
         .children(buttons)

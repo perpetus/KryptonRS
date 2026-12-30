@@ -23,6 +23,7 @@ use kr_ui::{
 use crate::{
     Browser, ShellSession,
     chrome::window_frame::{WindowFrame, framed, title_bar},
+    settings::style::uncovered_fill,
 };
 
 use super::icons::task_icon_role;
@@ -279,7 +280,11 @@ impl Render for TaskManagerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let frame = WindowFrame::titled(window, theme);
-        let bg = theme.palette.window_background;
+        let bg = uncovered_fill(
+            theme,
+            theme.system.high_contrast,
+            theme.palette.window_background,
+        );
         let surface = theme.palette.overlay;
         let border = theme.palette.overlay_border;
         let text = theme.palette.text;
@@ -334,7 +339,7 @@ impl Render for TaskManagerView {
             .size_full()
             .p(BROWSER_TOOLS.padding)
             .pt(BROWSER_TOOLS.padding.max(frame.strip))
-            .bg(bg)
+            .when_some(bg, Styled::bg)
             .text_color(text)
             .font_family(font_family)
             .flex()

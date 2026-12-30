@@ -6,7 +6,7 @@ use crate::{
         result::{Error, ErrorCode, Result},
     },
     model::{
-        address::{AddressSelection, address_text_length},
+        address::{AddressKeyword, AddressSelection, address_text_length},
         appearance::{NewTabBehavior, selected_new_tab_behavior},
         containers::ContainerChoice,
         layout::{TabLayout, ToolbarLayout, browser_layout_of, tab_layout_of},
@@ -237,6 +237,7 @@ impl Store {
         revision: u64,
         text: String,
         selection: AddressSelection,
+        keyword: Option<AddressKeyword>,
     ) -> Result<Changes> {
         if address_text_length(text.as_bytes(), Some(selection)).is_none() {
             return Err(Error::new(
@@ -249,12 +250,16 @@ impl Store {
             || bar.request_id() != request
             || revision != bar.edit_revision
             || bar.selection.composing
-            || (bar.text == text && bar.selection == selection)
         {
             return Ok(Changes::EMPTY);
         }
-        bar.show_browser_edit(text, selection);
-        Ok(Dirty::CommandBar.into())
+        let edited = bar.text != text || bar.selection != selection;
+        let moved = bar.keyword != keyword;
+        if edited {
+            bar.show_browser_edit(text, selection);
+        }
+        bar.keyword = keyword;
+        Ok(change(Dirty::CommandBar, edited || moved))
     }
 
     /// Accepts legacy host suggestions when no generation snapshot owns the request

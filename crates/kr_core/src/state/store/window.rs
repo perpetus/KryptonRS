@@ -81,6 +81,14 @@ impl Store {
         change(Dirty::Layout, changed)
     }
 
+    /// Whether the system lets windows show what lies behind them. The window's
+    /// material and live glass both need it (`store.cpp:209-214`).
+    #[must_use]
+    pub fn set_window_transparency(&mut self, enabled: bool) -> Changes {
+        let changed = std::mem::replace(&mut self.window.window_transparency, enabled) != enabled;
+        change(Dirty::Theme, changed)
+    }
+
     /// Publishes quick-window metadata (`store.cpp:179-189`).
     #[must_use]
     pub fn set_quick_window(&mut self, info: QuickWindowInfo) -> Changes {

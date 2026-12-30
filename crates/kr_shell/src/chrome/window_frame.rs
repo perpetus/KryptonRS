@@ -15,7 +15,7 @@ use kr_ui::{ActiveTheme as _, Theme, color::with_opacity, look::CaptionShape};
 
 use super::window_corners::window_radius;
 use crate::{
-    appearance_sync::look_metrics,
+    appearance_sync::{caption_metrics, caption_sizes},
     header::{
         drawn_captions::{lit_together, separate_button},
         window_buttons::{ButtonLook, WindowButton, window_buttons},
@@ -30,7 +30,7 @@ const GRIP: Pixels = px(10.0);
 const CORNER_GRIP: Pixels = px(18.0);
 
 /// The decorations to ask for when such a window opens. Linux leaves the
-/// frame to the interface, so that it follows the look on every desktop.
+/// frame to the interface, so that its corners follow the look.
 pub(crate) const fn decorations() -> Option<WindowDecorations> {
     if cfg!(target_os = "linux") {
         Some(WindowDecorations::Client)
@@ -100,7 +100,7 @@ impl WindowFrame {
                 Decorations::Client { tiling } => Owner::Interface(tiling),
             }
         };
-        let metrics = look_metrics(theme.look);
+        let metrics = caption_metrics();
         Self {
             owner,
             metrics,
@@ -233,7 +233,7 @@ impl CaptionButtons {
             WindowCommand::Close => WindowControlArea::Close,
         };
         let press = self.press(button.command);
-        match theme.look.style() {
+        match caption_sizes() {
             None => {
                 let look = ButtonLook {
                     ink: self.ink,
@@ -243,7 +243,7 @@ impl CaptionButtons {
                 };
                 button.render(look, None, press, theme)
             }
-            Some(style) => separate_button(button, &style.captions, self.ink, active, press, theme)
+            Some(sizes) => separate_button(button, sizes, self.ink, active, press, theme)
                 .w(px(metrics.caption_button_width))
                 .h(self.frame.strip),
         }
@@ -252,8 +252,8 @@ impl CaptionButtons {
     }
 
     /// The grey dot of a button that a window with coloured dots doesn't have.
-    fn missing(&self, theme: &Theme) -> Option<AnyElement> {
-        let sizes = &theme.look.style()?.captions;
+    fn missing(&self) -> Option<AnyElement> {
+        let sizes = caption_sizes()?;
         let CaptionShape::Dots { inactive, .. } = sizes.shape else {
             return None;
         };
@@ -305,7 +305,7 @@ impl RenderOnce for CaptionButtons {
                 if self.buttons == FrameButtons::All || button.command == WindowCommand::Close {
                     buttons.push(self.button(button, active, theme));
                 } else {
-                    buttons.extend(self.missing(theme));
+                    buttons.extend(self.missing());
                 }
             }
         }

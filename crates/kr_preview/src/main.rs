@@ -6,6 +6,7 @@ mod fake_browser;
 mod fake_folders;
 mod fake_library;
 mod fake_settings;
+mod fake_sync;
 mod options;
 mod preview_shell;
 mod sample_views;
@@ -151,6 +152,9 @@ const fn popup_backdrop_config(
     PopupBackdropConfig {
         material,
         frost: None,
+        tint: None,
+        // The preview has no page to refract.
+        glass: None,
         corner_radius_dip: spec.corner_radius_dip,
         border_thickness_dip: spec.border_thickness_dip,
     }

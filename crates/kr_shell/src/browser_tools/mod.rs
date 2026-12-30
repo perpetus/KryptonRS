@@ -226,7 +226,9 @@ fn tool_window_options(title: gpui::SharedString, parent: Option<NonZeroIsize>) 
         is_movable: true,
         is_resizable: true,
         is_minimizable: true,
-        window_background: if cfg!(target_os = "linux") {
+        window_background: if cfg!(windows) {
+            WindowBackgroundAppearance::MicaBackdrop
+        } else if cfg!(target_os = "linux") {
             // The frame's shadow and corners need it.
             WindowBackgroundAppearance::Transparent
         } else {

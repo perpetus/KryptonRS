@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 12:17:32 +0530
-Subject: [PATCH 92/99] windows: Count the frames in flight of all a device's
+Subject: [PATCH 092/104] windows: Count the frames in flight of all a device's
  windows together
 
 The driver blocks a present by the frames queued on the device, whichever window they are from, so a window with none of its own could still wait for the others'. Keep the marks per device, and leave a frame for later once the device has as many as a driver queues by default.

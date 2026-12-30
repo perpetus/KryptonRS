@@ -31,6 +31,8 @@ onboarding-importing = Importing from { $source }…
 onboarding-imported = Imported from { $source }
 # The source is the name of the selected import profile.
 onboarding-import-failed = The import from { $source } didn't finish
+onboarding-sync-title = Use Krypton on more than one device?
+onboarding-sync-body = Sync keeps your settings, Spaces and Essentials the same on all of them. It's optional, and you can turn it on later in Settings.
 onboarding-search-title = Choose how you search
 onboarding-search-body = What you type in the address field goes here first.
 onboarding-privacy-title = Decide what's shared

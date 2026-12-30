@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 13:15:32 +0530
-Subject: [PATCH 96/99] gpui: Measure an element between draws
+Subject: [PATCH 096/104] gpui: Measure an element between draws
 
 Sizing a window from its content happens before it is drawn, where no view is being rendered. Elements that keep state then panicked, because they notify the view that renders them. Window::measure_element names that view.
 ---

@@ -8,7 +8,7 @@ use gpui::{
 };
 use kr_core::{core::ids::MediaId, presentation::library::media::media_time};
 use kr_i18n::t;
-use kr_ui::{ActiveTheme as _, tokens::library::MEDIA_CONTROLS};
+use kr_ui::{ActiveTheme as _, GlassSlider, tokens::library::MEDIA_CONTROLS};
 
 use crate::ShellSession;
 
@@ -68,12 +68,13 @@ fn keyboard_target(key: &str, current: f64, duration: f64, rtl: bool) -> Option<
     Some(target.clamp(0.0, duration))
 }
 
-fn position_at(bounds: Bounds<Pixels>, x: Pixels, duration: f64) -> f64 {
-    let width = f64::from(f32::from(bounds.size.width));
+/// `inset` is how far the thumb's centre stays from either end.
+fn position_at(bounds: Bounds<Pixels>, inset: Pixels, x: Pixels, duration: f64) -> f64 {
+    let width = f64::from(f32::from(bounds.size.width - inset * 2.0));
     if width <= 0.0 {
         return 0.0;
     }
-    let x = f64::from(f32::from(x - bounds.origin.x));
+    let x = f64::from(f32::from(x - bounds.origin.x - inset));
     let value = (x / width).clamp(0.0, 1.0) * duration.max(0.1);
     ((value * 10.0).round() / 10.0).min(duration)
 }
@@ -139,6 +140,21 @@ impl RenderOnce for MediaSlider {
             reason = "bounded slider ratio is passed to GPUI"
         )]
         let fraction = (value / self.duration.max(0.1)).clamp(0.0, 1.0) as f32;
+        let glass = theme.glass_controls().then(|| {
+            GlassSlider::new(
+                ("media-seek-glass", self.id.get()),
+                fraction,
+                self.scrub.0.get().is_some(),
+                t.progress_height,
+                self.fill,
+            )
+        });
+        let inset = if glass.is_some() {
+            GlassSlider::thumb_width(t.progress_height) / 2.0
+        } else {
+            Pixels::ZERO
+        };
+        let flat = glass.is_none();
         let down = self.scrub.clone();
         let motion = self.scrub.clone();
         let key_scrub = self.scrub.clone();
@@ -168,7 +184,7 @@ impl RenderOnce for MediaSlider {
                         window.capture_pointer(capture);
                         let started = down.0.get().is_none();
                         down.0
-                            .set(Some(position_at(bounds, e.position.x, duration)));
+                            .set(Some(position_at(bounds, inset, e.position.x, duration)));
                         if started {
                             scrub_changed(&press_session, true, cx);
                         }
@@ -188,7 +204,7 @@ impl RenderOnce for MediaSlider {
                     if e.pressed_button == Some(MouseButton::Left) {
                         motion
                             .0
-                            .set(Some(position_at(bounds, e.position.x, duration)));
+                            .set(Some(position_at(bounds, inset, e.position.x, duration)));
                         window.refresh();
                     } else {
                         commit(&motion, &move_session, id, window, cx);
@@ -249,31 +265,34 @@ impl RenderOnce for MediaSlider {
             .h(4.0 * t.progress_height)
             .flex()
             .items_center()
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(t.progress_height)
-                    .rounded_full()
-                    .bg(theme.palette.pill)
-                    .child(
-                        div()
-                            .h_full()
-                            .w(gpui::relative(fraction))
-                            .bg(self.fill)
-                            .rounded_full(),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(gpui::relative(fraction))
-                            .top(-t.progress_height / 2.0)
-                            .ml(-t.progress_height)
-                            .size(2.0 * t.progress_height)
-                            .rounded_full()
-                            .bg(self.fill),
-                    ),
-            )
+            .children(glass)
+            .when(flat, |el| {
+                el.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(t.progress_height)
+                        .rounded_full()
+                        .bg(theme.palette.pill)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(fraction))
+                                .bg(self.fill)
+                                .rounded_full(),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(gpui::relative(fraction))
+                                .top(-t.progress_height / 2.0)
+                                .ml(-t.progress_height)
+                                .size(2.0 * t.progress_height)
+                                .rounded_full()
+                                .bg(self.fill),
+                        ),
+                )
+            })
             .when(self.interactive, |el| el.child(register))
     }
 }

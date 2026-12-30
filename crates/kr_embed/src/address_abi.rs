@@ -19,7 +19,7 @@ use kr_core::{
         ids::{ActionId, ImageId, TabId},
     },
     model::{
-        address::{AddressSelection, address_text_length},
+        address::{AddressKeyword, AddressSelection, address_text_length},
         suggestions::{Suggestion, SuggestionClassification, SuggestionKind},
         window::{AnchorTarget, Element},
     },
@@ -241,11 +241,26 @@ unsafe extern "C" fn set_address_edit(
             end,
             composing: false,
         };
+        // SAFETY: The host keeps the site's name readable until this callback returns.
+        let Some(name) = (unsafe {
+            owned(field!(row, KrAddressEdit, keyword_name).unwrap_or(KrStr {
+                data: std::ptr::null(),
+                size: 0,
+            }))
+        }) else {
+            return KrResult_KR_ERR_INVALID_ARGUMENT;
+        };
+        let icon = field!(row, KrAddressEdit, keyword_icon).unwrap_or_default();
+        let keyword = (!name.is_empty()).then(|| AddressKeyword {
+            name,
+            icon: ImageId::from_raw(icon),
+        });
         let request = NonZeroU32::new(request);
         {
             let deferred_text = text.clone();
+            let deferred_keyword = keyword.clone();
             if let Some(result) = shell.try_mutate_session(|store, _| {
-                match store.set_address_edit(request, revision, text, selection) {
+                match store.set_address_edit(request, revision, text, selection, keyword) {
                     Ok(changes) => (changes, Ok(())),
                     Err(error) => (Changes::EMPTY, Err(error)),
                 }
@@ -257,7 +272,13 @@ unsafe extern "C" fn set_address_edit(
             }
             shell.mutate_session_changes(move |store| {
                 store
-                    .set_address_edit(request, revision, deferred_text, selection)
+                    .set_address_edit(
+                        request,
+                        revision,
+                        deferred_text,
+                        selection,
+                        deferred_keyword,
+                    )
                     .unwrap_or(Changes::EMPTY)
             });
             KrResult_KR_OK
@@ -398,6 +419,7 @@ unsafe fn read_suggestion(row: &Record<'_, KrSuggestion>) -> Option<Suggestion> 
         selected: flags & 4 != 0,
         rich_image: flags & 8 != 0,
         tab_switch: flags & 16 != 0,
+        completes: flags & 32 != 0,
         tab: None,
         contents_class,
         description_class,

@@ -531,7 +531,9 @@ pub(crate) fn sync_open_backdrops(owner: Option<gpui::EntityId>, cx: &mut App) {
         } else {
             false
         };
-        surface.borrow_mut().sync_theme(ready, cx);
+        let mut inner = surface.borrow_mut();
+        inner.sync_theme(ready, cx);
+        inner.sync_glass(cx);
     }
 }
 
@@ -546,6 +548,7 @@ pub(crate) fn handle_backdrop_state_change(cx: &mut App) {
         } else {
             inner.emit_pending_applied_diagnostics();
         }
+        inner.sync_glass(cx);
         if let Some(callback) = inner.on_change_callback() {
             notify_callbacks.push(callback);
         }

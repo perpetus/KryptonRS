@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 22:52:50 +0530
+Subject: [PATCH 104/104] gpui: Let a uniform list say how tall its items are
+
+A uniform list renders and lays out its first item in every frame that does more
+than scroll, only to learn a height the caller often sets itself. A list can now
+be told the height, which it snaps to device pixels as layout does.
+---
+ crates/gpui/src/elements/uniform_list.rs | 22 +++++++++++++++++++---
+ 1 file changed, 19 insertions(+), 3 deletions(-)
+
+diff --git a/crates/gpui/src/elements/uniform_list.rs b/crates/gpui/src/elements/uniform_list.rs
+index f6f20f975..189706129 100644
+--- a/crates/gpui/src/elements/uniform_list.rs
++++ b/crates/gpui/src/elements/uniform_list.rs
+@@ -41,6 +41,7 @@ where
+     UniformList {
+         item_count,
+         item_to_measure_index: 0,
++        fixed_item_height: None,
+         render_items: Box::new(render_range),
+         decorations: Vec::new(),
+         interactivity: Interactivity {
+@@ -58,6 +59,7 @@ where
+ pub struct UniformList {
+     item_count: usize,
+     item_to_measure_index: usize,
++    fixed_item_height: Option<Pixels>,
+     render_items: Box<
+         dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<[AnyElement; 64]>,
+     >,
+@@ -399,10 +401,15 @@ impl Element for UniformList {
+             ListHorizontalSizingBehavior::Unconstrained
+         );
+ 
+-        let longest_item_size =
+-            crate::fast::layers::lists::measure_item(window, cx, global_id, |window, cx| {
++        let longest_item_size = match self.fixed_item_height {
++            // Snapped as layout snaps a style's height.
++            Some(height) if !can_scroll_horizontally && self.item_count > 0 => {
++                size(Pixels::ZERO, window.pixel_snap(height))
++            }
++            _ => crate::fast::layers::lists::measure_item(window, cx, global_id, |window, cx| {
+                 self.measure_item(None, window, cx)
+-            });
++            }),
++        };
+         let content_width = if can_scroll_horizontally {
+             padded_bounds.size.width.max(longest_item_size.width)
+         } else {
+@@ -705,6 +712,15 @@ impl UniformList {
+         self
+     }
+ 
++    /// Says how tall every item is, for a list whose items set their own height.
++    ///
++    /// The list then no longer renders and lays out an item in every frame just to measure it. A
++    /// list that scrolls horizontally still does, as it needs the item's width.
++    pub fn fixed_item_height(mut self, height: Pixels) -> Self {
++        self.fixed_item_height = Some(height);
++        self
++    }
++
+     /// Sets the sizing behavior, similar to the `List` element.
+     pub fn with_sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self {
+         self.sizing_behavior = behavior;

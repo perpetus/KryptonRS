@@ -2,7 +2,7 @@
 
 use crate::model::{
     settings::SettingsSection,
-    ui_text::{containers::ContainersText, settings::SettingsText},
+    ui_text::{containers::ContainersText, settings::SettingsText, sync::SyncText},
 };
 use crate::presentation::settings::text::SettingsLabel;
 
@@ -12,6 +12,7 @@ pub enum SettingsSectionIcon {
     Settings,
     Apps,
     Archive,
+    Sync,
     Link,
     Color,
     Image,
@@ -45,7 +46,7 @@ const fn section(
 }
 
 /// Navigation order from the shared Settings presenter.
-pub const SETTINGS_SECTIONS: [SettingsSectionItem; 13] = {
+pub const SETTINGS_SECTIONS: [SettingsSectionItem; 14] = {
     use SettingsSection as Section;
     use SettingsSectionIcon as Icon;
     use SettingsText as Text;
@@ -53,6 +54,7 @@ pub const SETTINGS_SECTIONS: [SettingsSectionItem; 13] = {
         section(Section::General, Text::SettingsGeneral, Icon::Settings),
         section(Section::Workspaces, Text::SettingsWorkspaces, Icon::Apps),
         section(Section::Containers, Text::SettingsContainers, Icon::Archive),
+        section(Section::Sync, Text::SettingsSync, Icon::Sync),
         section(Section::Links, Text::SettingsLinks, Icon::Link),
         section(Section::Appearance, Text::SettingsAppearance, Icon::Color),
         section(Section::BrowserIcon, Text::SettingsBrowserIcon, Icon::Image),
@@ -90,6 +92,7 @@ pub const fn settings_description(section: SettingsSection) -> SettingsLabel {
         SettingsSection::Containers => {
             return SettingsLabel::Containers(ContainersText::ContainerSettingsDescription);
         }
+        SettingsSection::Sync => return SettingsLabel::Sync(SyncText::Help),
         SettingsSection::Privacy => Text::SettingsPrivacyHelp,
         SettingsSection::Search => Text::SettingsSearchHelp,
         SettingsSection::Downloads => Text::SettingsDownloadsHelp,

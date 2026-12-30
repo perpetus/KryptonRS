@@ -1,4 +1,4 @@
-use crate::core::flags::Flag;
+use crate::core::{flags::Flag, ids::ImageId};
 
 /// State flags supplied by the browser's address field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7,12 +7,23 @@ pub enum AddressFlag {
     Open = 1 << 0,
     Focused = 1 << 1,
     NewTab = 1 << 2,
+    /// The field shows the site a bang names in place of its search icon.
+    ShowsKeywords = 1 << 3,
+    /// It shows one at the moment.
+    Keyword = 1 << 4,
 }
 
 impl Flag for AddressFlag {
     fn bits(self) -> u32 {
         self as u32
     }
+}
+
+/// The site that the field's words are searched on, once a bang named it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddressKeyword {
+    pub name: String,
+    pub icon: Option<ImageId>,
 }
 
 /// The native selection uses UTF-16 code units.

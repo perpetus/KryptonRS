@@ -13,6 +13,8 @@ mod dictation;
 mod editors;
 mod extension_popup;
 mod find;
+#[cfg(windows)]
+mod glass;
 mod inbox;
 mod library;
 mod local_models;
@@ -24,6 +26,7 @@ mod quick_window;
 mod recovery;
 mod settings_calls;
 mod shortcuts;
+mod sync;
 mod tabs;
 
 use std::{ffi::c_void, mem::size_of, num::NonZeroU32, ptr::null};
@@ -213,11 +216,14 @@ pub(super) struct BrowserCallbacks {
     find: find::FindCalls,
     dictation: dictation::DictationCalls,
     look: look::LookCalls,
+    #[cfg(windows)]
+    glass: glass::GlassCalls,
     onboarding: onboarding::OnboardingCalls,
     anchors: anchors::AnchorCalls,
     tabs: tabs::TabCalls,
     library: library::LibraryCalls,
     local_models: local_models::LocalModelCalls,
+    sync: sync::SyncCalls,
     can_edit_appearance: bool,
     can_edit_layout: bool,
 }
@@ -352,11 +358,14 @@ impl BrowserCallbacks {
             find: find::FindCalls::read(record),
             dictation: dictation::DictationCalls::read(record),
             look: look::LookCalls::read(record),
+            #[cfg(windows)]
+            glass: glass::GlassCalls::read(record),
             onboarding: onboarding::OnboardingCalls::read(record),
             anchors: anchors::AnchorCalls::read(record),
             tabs: tabs::TabCalls::read(record),
             library: library::LibraryCalls::read(record),
             local_models: local_models::LocalModelCalls::read(record),
+            sync: sync::SyncCalls::read(record),
             can_edit_appearance: field!(record, KrBrowser, set_appearance_prefs)
                 .flatten()
                 .is_some(),

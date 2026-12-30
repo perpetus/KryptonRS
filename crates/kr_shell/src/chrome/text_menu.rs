@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, WeakEntity, Window};
-use kr_core::model::appearance::MenuMaterialKind;
+use kr_core::model::{appearance::MenuMaterialKind, glass::GlassRole};
 use kr_ui::{
     ActiveTheme as _,
     layout_rounding::round_layout,
@@ -34,6 +34,7 @@ pub(crate) fn install(owner: &Window, session: WeakEntity<ShellSession>, cx: &mu
                 }
                 let spec = PopupBackdropSpec {
                     material,
+                    glass: GlassRole::Menu,
                     corner_radius_dip: f32::from(
                         cx.theme().resolve_radius(cx.theme().sizes.menu.radius),
                     ),

@@ -83,6 +83,7 @@ impl Store {
             state: &self.onboarding,
             privacy: &self.privacy_features,
             services: &self.browser_services,
+            sync: self.sync.as_ref(),
         }
     }
 
@@ -313,6 +314,7 @@ impl Store {
             OnboardingStep::Search => self.commit_onboarding_search(),
             OnboardingStep::Ignition
             | OnboardingStep::Shape
+            | OnboardingStep::Sync
             | OnboardingStep::Privacy
             | OnboardingStep::DefaultBrowser
             | OnboardingStep::Ready => OnboardingUpdate::default(),

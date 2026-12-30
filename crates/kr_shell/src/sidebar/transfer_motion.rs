@@ -9,7 +9,7 @@ use std::{
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{Bounds, Pixels, Point, RenderImage, Rgba, ShapedLine, SharedString, div, point, size};
+use gpui::{Bounds, LineLayout, Pixels, Point, RenderImage, Rgba, SharedString, div, point, size};
 use kr_core::core::ids::TabId;
 use kr_ui::{
     FadeText, IconSurface, Theme,
@@ -190,7 +190,7 @@ pub(super) fn center_icon(
 
 pub(super) struct Artwork {
     pub(super) title: SharedString,
-    pub(super) line: (ShapedLine, f32, f32),
+    pub(super) line: (Arc<LineLayout>, f32, f32),
     pub(super) favicon: Option<Arc<RenderImage>>,
     pub(super) active: bool,
 }

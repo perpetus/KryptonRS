@@ -4,10 +4,11 @@ use std::{cell::RefCell, mem::size_of, num::NonZeroU32, ptr::null, rc::Rc};
 
 use gpui::{App, Context, WeakEntity};
 use kr_abi_types::{
-    KrAddressKey, KrAddressKey_KR_ADDRESS_KEY_CONTROL, KrAddressKey_KR_ADDRESS_KEY_DELETE_MATCH,
-    KrAddressKey_KR_ADDRESS_KEY_DOWN, KrAddressKey_KR_ADDRESS_KEY_ESCAPE,
-    KrAddressKey_KR_ADDRESS_KEY_PAGE_DOWN, KrAddressKey_KR_ADDRESS_KEY_PAGE_UP,
-    KrAddressKey_KR_ADDRESS_KEY_TAB, KrAddressKey_KR_ADDRESS_KEY_UP, KrMultiPageCommand,
+    KrAddressKey, KrAddressKey_KR_ADDRESS_KEY_BACKSPACE, KrAddressKey_KR_ADDRESS_KEY_CONTROL,
+    KrAddressKey_KR_ADDRESS_KEY_DELETE_MATCH, KrAddressKey_KR_ADDRESS_KEY_DOWN,
+    KrAddressKey_KR_ADDRESS_KEY_ESCAPE, KrAddressKey_KR_ADDRESS_KEY_PAGE_DOWN,
+    KrAddressKey_KR_ADDRESS_KEY_PAGE_UP, KrAddressKey_KR_ADDRESS_KEY_TAB,
+    KrAddressKey_KR_ADDRESS_KEY_UP, KrMultiPageCommand,
     KrMultiPageCommandKind_KR_MULTI_PAGE_CHOOSE_SPLIT_LAYOUT,
     KrMultiPageCommandKind_KR_MULTI_PAGE_CLOSE_GLANCE,
     KrMultiPageCommandKind_KR_MULTI_PAGE_EDIT_SPLIT,
@@ -1069,6 +1070,18 @@ impl Browser for EmbedBrowser {
     ) -> CoreResult {
         self.host.manage_local_model(cx, kind, id, command)
     }
+
+    fn can_sync(&self) -> bool {
+        self.host.can_sync()
+    }
+
+    fn sync_visibility_changed(&self, visible: bool, cx: &mut App) {
+        self.host.sync_visibility_changed(visible, cx);
+    }
+
+    fn sync_action(&self, action: &kr_core::model::sync::SyncAction, cx: &mut App) -> CoreResult {
+        self.host.sync_action(action, cx)
+    }
 }
 
 const fn raw_address_key(key: AddressKey) -> KrAddressKey {
@@ -1081,6 +1094,7 @@ const fn raw_address_key(key: AddressKey) -> KrAddressKey {
         AddressKey::Escape => KrAddressKey_KR_ADDRESS_KEY_ESCAPE,
         AddressKey::DeleteMatch => KrAddressKey_KR_ADDRESS_KEY_DELETE_MATCH,
         AddressKey::Control => KrAddressKey_KR_ADDRESS_KEY_CONTROL,
+        AddressKey::Backspace => KrAddressKey_KR_ADDRESS_KEY_BACKSPACE,
     }
 }
 

@@ -5,6 +5,7 @@ use crate::layout::shell_layout::min_sidebar_width;
 use crate::model::{
     appearance::{AppearanceFlag, AppearancePrefs},
     browser_settings::SettingsControl,
+    glass::GLASS_SUPPORTED,
     layout::{LayoutPrefs, TabLayout, tab_layout_of},
     local_models::LocalModelsState,
     settings::{LayoutChoice, SettingsSection},
@@ -118,7 +119,9 @@ fn entry_visible(
                     | SettingsControl::ReleaseNotes
                     | SettingsControl::ArchiveInactiveTabs
                     | SettingsControl::InboxPreviews
-                    | SettingsControl::LegacyInterface => true,
+                    | SettingsControl::LegacyInterface
+                    | SettingsControl::KryptonServices
+                    | SettingsControl::Bangs => true,
                 }
         }
         SettingsEntryKind::Action(action) => source.browser.supports_action(action),
@@ -126,6 +129,8 @@ fn entry_visible(
             source.settings.appearance_editable
                 && (entry.label != SettingsLabel::Settings(SettingsText::InterfaceLook)
                     || source.settings.look_editable)
+                && (entry.label != SettingsLabel::Settings(SettingsText::SettingsGlass)
+                    || GLASS_SUPPORTED)
                 && (entry.label != SettingsLabel::Settings(SettingsText::SettingsInterfaceFont)
                     || source.settings.interface_font().is_some())
                 && (entry.label != SettingsLabel::Settings(SettingsText::SettingsIcons)
@@ -159,6 +164,7 @@ fn entry_visible(
         }
         SettingsEntryKind::Permissions => source.settings.capabilities.permissions_available,
         SettingsEntryKind::Containers => containers_available,
+        SettingsEntryKind::Sync => source.settings.capabilities.sync_available,
     }
 }
 

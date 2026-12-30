@@ -99,6 +99,21 @@ owners and are not covered by KryptonRS's GPL-3.0 grant.
   [assets/icons/browsers/NOTICE.md](assets/icons/browsers/NOTICE.md).
   - Source: <https://github.com/alrra/browser-logos>
 
+## Liquid glass (`crates/kr_platform_win/src/glass/`, `crates/kr_ui/src/glass_thumb/`)
+
+The lens, edge light and blur of glass surfaces in
+`crates/kr_platform_win/src/glass/shaders/` are ported from
+**WinUI.Composition.Hlsl**, Copyright (c) 2026 hoshiizumiya, under the MIT
+license. Its text is in
+[licenses/WinUI-Composition-Hlsl-MIT.txt](licenses/WinUI-Composition-Hlsl-MIT.txt).
+
+- Source: <https://github.com/Millennium-Science-Technology-R-D-Inst/WinUI.Composition.Hlsl>
+
+The optical model, and how glass switches and sliders look and move, follow
+Kube's article
+[Liquid Glass in the Browser: Refraction with CSS and SVG](https://kube.io/blog/liquid-glass-css-svg).
+Krypton's code for them is its own; none of the article's code is included.
+
 ## Interface looks (`crates/kr_ui/src/tokens/looks/`)
 
 The macOS look's component sizes, glass tints, light edges and control fills are

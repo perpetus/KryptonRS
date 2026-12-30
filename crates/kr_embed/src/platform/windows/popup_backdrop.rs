@@ -3,11 +3,13 @@
 use std::sync::Arc;
 
 use gpui::App;
-use kr_core::model::appearance::MenuMaterialKind;
+use kr_core::model::{appearance::MenuMaterialKind, glass::GlassRole};
 use kr_platform_win::{
-    SystemThemeMode, init_system_theme_with_mode,
+    SystemThemeMode,
+    glass::GlassPreset,
+    init_system_theme_with_mode,
     winappsdk::{
-        BackdropMaterial, BackdropSurface, PopupBackdropConfig, PopupContentRect,
+        BackdropFrost, BackdropMaterial, BackdropSurface, PopupBackdropConfig, PopupContentRect,
         attach_popup_backdrop, module_directory, prepare_system_composition, warm_up_if_needed,
     },
 };
@@ -50,6 +52,7 @@ pub(crate) fn install(host_dark: bool, cx: &mut App) {
         }),
         cx,
     );
+    super::reveal_material::install(cx);
 }
 
 /// Schedules off-critical-path WinAppSDK bootstrap and composition warm-up
@@ -112,10 +115,37 @@ const fn backdrop_material(material: MenuMaterialKind) -> BackdropMaterial {
     }
 }
 
+const fn glass_preset(role: GlassRole) -> GlassPreset {
+    match role {
+        GlassRole::Search => GlassPreset::SearchBox,
+        GlassRole::Switcher => GlassPreset::TabBar,
+        GlassRole::Panel => GlassPreset::Panel,
+        GlassRole::Menu | GlassRole::Address | GlassRole::ActiveTab | GlassRole::Essential => {
+            GlassPreset::FloatingPanel
+        }
+    }
+}
+
+/// Cards of tab pictures cover most of the switcher, so it lets more of the
+/// page through than a menu.
+const SWITCHER_FROST: BackdropFrost = BackdropFrost {
+    tint_opacity: 0.32,
+    luminosity_opacity: 0.18,
+    light_argb: None,
+    dark_argb: None,
+};
+
 const fn popup_backdrop_config(spec: PopupBackdropSpec) -> PopupBackdropConfig {
+    let switcher = matches!(spec.glass, GlassRole::Switcher);
     PopupBackdropConfig {
-        material: backdrop_material(spec.material),
-        frost: None,
+        material: if switcher {
+            BackdropMaterial::AcrylicBase
+        } else {
+            backdrop_material(spec.material)
+        },
+        frost: if switcher { Some(SWITCHER_FROST) } else { None },
+        tint: None,
+        glass: Some(glass_preset(spec.glass)),
         corner_radius_dip: spec.corner_radius_dip,
         border_thickness_dip: spec.border_thickness_dip,
     }

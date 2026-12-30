@@ -38,6 +38,7 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
 use windows::core::{BOOL, EventRevoker, HRESULT, Interface as _};
 
 use super::bindings::{
@@ -45,7 +46,10 @@ use super::bindings::{
     ICompositionSupportsSystemBackdrop, MicaController, MicaKind, SystemBackdropConfiguration,
     SystemBackdropState, SystemBackdropTheme,
 };
-use super::{BackdropFrost, BackdropMaterial, PopupBackdropConfig, PopupContentRect, runtime};
+use super::{
+    BackdropFrost, BackdropMaterial, BackdropTint, PopupBackdropConfig, PopupContentRect,
+    popup_glass::PopupGlass, runtime,
+};
 
 #[derive(Clone, Copy, Debug, Default)]
 struct ClipRectSnapshot {
@@ -78,10 +82,10 @@ impl WinRtCallError {
     }
 }
 
-struct CompositionHost {
+pub(super) struct CompositionHost {
     compositor: Compositor,
     target: DesktopWindowTarget,
-    visual: SpriteVisual,
+    pub(super) visual: SpriteVisual,
     clip: RectangleClip,
 }
 
@@ -96,20 +100,23 @@ impl CompositionHost {
     }
 }
 
-struct TargetState {
-    hwnd_raw: isize,
-    content_rect: PopupContentRect,
-    corner_radius_dip: f32,
+pub(super) struct TargetState {
+    pub(super) hwnd_raw: isize,
+    pub(super) content_rect: PopupContentRect,
+    pub(super) corner_radius_dip: f32,
     border_thickness_dip: f32,
-    scale_factor: f32,
-    host: Option<CompositionHost>,
+    /// Glass covers the card up to its edge, border included.
+    pub(super) glass: bool,
+    pub(super) scale_factor: f32,
+    opacity: f32,
+    pub(super) host: Option<CompositionHost>,
     brush: Option<BoundCompositionBrush>,
     brush_applied: bool,
     attached_at: Instant,
     brush_applied_at: Option<Instant>,
     root_set: bool,
     visual_size_px: (f32, f32),
-    visual_offset_px: (f32, f32),
+    pub(super) visual_offset_px: (f32, f32),
     clip_snapshot: ClipRectSnapshot,
     closed: bool,
     failed: bool,
@@ -129,7 +136,15 @@ impl TargetState {
         }
     }
 
-    fn apply_geometry_if_hosted(&mut self) {
+    fn clip_inset_dip(&self) -> f32 {
+        if self.glass {
+            0.0
+        } else {
+            self.border_thickness_dip
+        }
+    }
+
+    pub(super) fn apply_geometry_if_hosted(&mut self) {
         let Some(host) = &self.host else {
             return;
         };
@@ -137,7 +152,7 @@ impl TargetState {
             host,
             self.content_rect,
             self.corner_radius_dip,
-            self.border_thickness_dip,
+            self.clip_inset_dip(),
             self.scale_factor,
         );
         self.visual_offset_px = applied.visual_offset_px;
@@ -316,7 +331,7 @@ fn apply_brush_on_own_compositor(
             hwnd,
             state.content_rect,
             state.corner_radius_dip,
-            state.border_thickness_dip,
+            state.clip_inset_dip(),
             state.scale_factor,
         )?;
         state.host = Some(created.host);
@@ -327,6 +342,11 @@ fn apply_brush_on_own_compositor(
     }
 
     if let Some(host) = &state.host {
+        if needs_host {
+            host.visual
+                .SetOpacity(state.opacity)
+                .map_err(|e| WinRtCallError::new("SpriteVisual::SetOpacity", e))?;
+        }
         host.visual
             .SetBrush(sys_brush)
             .map_err(|e| WinRtCallError::new("SpriteVisual::SetBrush", e))?;
@@ -387,7 +407,25 @@ impl BackdropSurfaceHandle {
     }
 
     pub(crate) fn set_content_rect(&self, rect: PopupContentRect, scale_factor: f32) {
-        self.inner.borrow().set_content_rect(rect, scale_factor);
+        let inner = self.inner.borrow();
+        inner.set_content_rect(rect, scale_factor);
+        inner.place_glass();
+    }
+
+    /// Not for popups, whose entrance has the visual's opacity.
+    pub(super) fn set_opacity(&self, opacity: f32) {
+        let inner = self.inner.borrow();
+        let mut state = inner
+            .target_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.opacity.to_bits() == opacity.to_bits() {
+            return;
+        }
+        state.opacity = opacity;
+        if let Some(host) = &state.host {
+            drop(host.visual.SetOpacity(opacity));
+        }
     }
 
     pub(crate) fn set_config(&self, config: PopupBackdropConfig, cx: &mut App) {
@@ -401,7 +439,9 @@ impl BackdropSurfaceHandle {
         } else {
             false
         };
-        self.inner.borrow_mut().set_config(config, ready, cx);
+        let mut inner = self.inner.borrow_mut();
+        inner.set_config(config, ready, cx);
+        inner.sync_glass(cx);
     }
 
     pub(crate) fn close(&self) {
@@ -455,8 +495,9 @@ impl BackdropChangeCallback {
 
 pub(crate) struct BackdropSurfaceInner {
     pub(crate) theme_owner: Option<gpui::EntityId>,
-    config: PopupBackdropConfig,
-    target_state: Arc<Mutex<TargetState>>,
+    pub(super) config: PopupBackdropConfig,
+    pub(super) target_state: Arc<Mutex<TargetState>>,
+    pub(super) glass: Option<PopupGlass>,
     backdrop_target: ICompositionSupportsSystemBackdrop,
     configuration: Option<SystemBackdropConfiguration>,
     controller: Option<ActiveController>,
@@ -547,6 +588,7 @@ impl BackdropSurfaceInner {
         }
         self.log_missing_brush_if_delayed("close");
         self.closed = true;
+        self.glass = None;
         {
             let mut state = self
                 .target_state
@@ -565,6 +607,7 @@ impl BackdropSurfaceInner {
     }
 
     fn detach_controller(&mut self, event: &str) {
+        self.glass = None;
         self.log_missing_brush_if_delayed(event);
         if let Some(controller) = self.controller.take() {
             match controller {
@@ -698,7 +741,7 @@ impl BackdropSurfaceInner {
         if self.controller.is_none() {
             match attach_controller(
                 winappsdk_material,
-                self.config.frost,
+                self.config,
                 &self.backdrop_target,
                 &configuration,
                 is_dark,
@@ -718,8 +761,19 @@ impl BackdropSurfaceInner {
                     ));
                 }
             }
-        } else if let Some(ActiveController::Acrylic { controller, .. }) = &self.controller {
-            apply_acrylic_frost(controller, self.config.frost, is_dark, true);
+        } else if let Some(controller) = &self.controller {
+            match (controller, self.config.tint) {
+                (ActiveController::Acrylic { controller, .. }, Some(tint)) => {
+                    apply_acrylic_tint(controller, tint);
+                }
+                (ActiveController::Acrylic { controller, .. }, None) => {
+                    apply_acrylic_frost(controller, self.config.frost, is_dark, true);
+                }
+                (ActiveController::Mica { controller, .. }, Some(tint)) => {
+                    apply_mica_tint(controller, tint);
+                }
+                (ActiveController::Mica { .. }, None) => {}
+            }
         }
     }
 
@@ -843,7 +897,9 @@ pub(crate) fn attach(
         content_rect,
         corner_radius_dip: config.corner_radius_dip,
         border_thickness_dip: config.border_thickness_dip,
+        glass: false,
         scale_factor,
+        opacity: 1.0,
         host: None,
         brush: None,
         brush_applied: false,
@@ -865,6 +921,7 @@ pub(crate) fn attach(
         theme_owner: window.context_entity(),
         config,
         target_state,
+        glass: None,
         backdrop_target,
         configuration: None,
         controller: None,
@@ -876,6 +933,7 @@ pub(crate) fn attach(
         closed: false,
     };
     inner.sync_theme(dispatcher_ready, cx);
+    inner.sync_glass(cx);
 
     let rc = Rc::new(RefCell::new(inner));
     runtime::register_surface(&rc, cx);
@@ -893,7 +951,7 @@ fn create_composition_host(
     let interop: ICompositorDesktopInterop = compositor
         .cast()
         .map_err(|e| WinRtCallError::new("Compositor::cast::<ICompositorDesktopInterop>", e))?;
-    // SAFETY: `hwnd` is a live top-level popup HWND on this UI thread; `false`
+    // SAFETY: `hwnd` is a live HWND on this UI thread; `false`
     // binds to the bottom composition target slot beneath GPUI's `topmost = true`
     // DirectComposition swap chain.
     let target = unsafe {
@@ -1032,7 +1090,7 @@ impl WinAppSdkMaterial {
 
 fn attach_controller(
     material: WinAppSdkMaterial,
-    frost: Option<BackdropFrost>,
+    config: PopupBackdropConfig,
     target: &ICompositionSupportsSystemBackdrop,
     configuration: &SystemBackdropConfiguration,
     is_dark: bool,
@@ -1081,7 +1139,10 @@ fn attach_controller(
                     "winappsdk: DesktopAcrylicController::AddSystemBackdropTarget returned false"
                 );
             }
-            apply_acrylic_frost(&controller, frost, is_dark, false);
+            match config.tint {
+                Some(tint) => apply_acrylic_tint(&controller, tint),
+                None => apply_acrylic_frost(&controller, config.frost, is_dark, false),
+            }
             Ok(ActiveController::Acrylic {
                 controller,
                 _state_revoker: state_revoker,
@@ -1125,6 +1186,9 @@ fn attach_controller(
             if !added {
                 log::warn!("winappsdk: MicaController::AddSystemBackdropTarget returned false");
             }
+            if let Some(tint) = config.tint {
+                apply_mica_tint(&controller, tint);
+            }
             Ok(ActiveController::Mica {
                 controller,
                 _state_revoker: state_revoker,
@@ -1159,6 +1223,32 @@ fn apply_acrylic_frost(
     }
 }
 
+fn apply_acrylic_tint(controller: &DesktopAcrylicController, tint: BackdropTint) {
+    let Some((opacity, color)) = tint_parts(tint) else {
+        drop(controller.ResetProperties());
+        return;
+    };
+    drop(controller.SetTintColor(color));
+    drop(controller.SetTintOpacity(opacity));
+    drop(controller.SetFallbackColor(unpack_argb(tint.fallback_argb)));
+}
+
+fn apply_mica_tint(controller: &MicaController, tint: BackdropTint) {
+    let Some((opacity, color)) = tint_parts(tint) else {
+        drop(controller.ResetProperties());
+        return;
+    };
+    drop(controller.SetTintColor(color));
+    drop(controller.SetTintOpacity(opacity));
+    drop(controller.SetFallbackColor(unpack_argb(tint.fallback_argb)));
+}
+
+/// The tint's opacity and its colour without it, or `None` for no tint.
+fn tint_parts(tint: BackdropTint) -> Option<(f32, Color)> {
+    let color = unpack_argb(tint.argb);
+    (color.A != 0).then(|| (f32::from(color.A) / 255.0, Color { A: 255, ..color }))
+}
+
 /// Configures DWM on the expanded popup HWND:
 /// - `DWMWCP_DONOTROUND` + `DWMWA_COLOR_NONE` so DWM never adds its own corners
 ///   or border (the backdrop is clipped via `RectangleClip`, and the shadow is
@@ -1169,13 +1259,25 @@ fn apply_acrylic_frost(
 /// - Leaves `DWMWA_NCRENDERING_POLICY` enabled (a borderless `WS_POPUP` has no
 ///   non-client frame or shadow, whereas `DWMNCRP_DISABLED` suppresses DWM
 ///   backdrop composition).
+///
+/// These belong to top-level windows. A material in a child window takes the
+/// host backdrop from its root window, which keeps its own corners and border.
 fn configure_dwm_popup_chrome(hwnd: HWND) -> HRESULT {
+    // SAFETY: `hwnd` is a live window on this UI thread.
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    if root.is_invalid() || root == hwnd {
+        remove_dwm_corners(hwnd);
+        expose_host_backdrop(hwnd)
+    } else {
+        expose_host_backdrop(root)
+    }
+}
+
+fn remove_dwm_corners(hwnd: HWND) {
     let corner_pref: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_DONOTROUND;
     let border_none = DWMWA_COLOR_NONE;
-    let use_host_backdrop = BOOL(1);
     let corner_pref_size = u32::try_from(size_of::<DWM_WINDOW_CORNER_PREFERENCE>()).unwrap_or(0);
     let border_none_size = u32::try_from(size_of::<u32>()).unwrap_or(0);
-    let use_host_backdrop_size = u32::try_from(size_of::<BOOL>()).unwrap_or(0);
 
     // SAFETY: `hwnd` is a live top-level popup HWND; `corner_pref` is a valid
     // `DWM_WINDOW_CORNER_PREFERENCE` whose byte length matches `corner_pref_size`.
@@ -1200,8 +1302,12 @@ fn configure_dwm_popup_chrome(hwnd: HWND) -> HRESULT {
         )
     };
     drop(border_result);
+}
 
-    // SAFETY: `hwnd` is a live top-level popup HWND; `use_host_backdrop` is a
+fn expose_host_backdrop(hwnd: HWND) -> HRESULT {
+    let use_host_backdrop = BOOL(1);
+    let use_host_backdrop_size = u32::try_from(size_of::<BOOL>()).unwrap_or(0);
+    // SAFETY: `hwnd` is a live top-level HWND; `use_host_backdrop` is a
     // valid Win32 `BOOL` whose byte length matches `use_host_backdrop_size`.
     let host_backdrop_result = unsafe {
         DwmSetWindowAttribute(

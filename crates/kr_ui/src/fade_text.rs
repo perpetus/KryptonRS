@@ -8,9 +8,11 @@
 //! Shaped lines are cached in [`FadeTextCache`] keyed by `(text, font_size,
 //! font)` so animating tab widths never re-shape text.
 
+use std::{collections::HashMap, sync::Arc};
+
 use gpui::{
     App, Bounds, ContentMask, DevicePixels, Element, ElementId, Font, FontId, GlobalElementId,
-    GlyphId, Hsla, InspectorElementId, LayoutId, Pixels, Rgba, ShapedLine, SharedString, Style,
+    GlyphId, Hsla, InspectorElementId, LayoutId, LineLayout, Pixels, Rgba, SharedString, Style,
     TextRun, Window, point, px,
 };
 
@@ -20,18 +22,9 @@ const ALPHA_AT_ZERO_WIDTH: f32 = 51.0 / 255.0;
 
 #[derive(Clone)]
 struct CachedLine {
-    text: SharedString,
-    font_size: Pixels,
-    font: Font,
-    line: ShapedLine,
+    line: Arc<LineLayout>,
     /// The cache's clock when the line was last drawn.
     used: u64,
-}
-
-impl CachedLine {
-    fn matches(&self, text: &str, font_size: Pixels, font: &Font) -> bool {
-        self.font_size == font_size && self.text.as_ref() == text && &self.font == font
-    }
 }
 
 #[derive(Clone)]
@@ -46,7 +39,9 @@ struct CharWidthEntry {
 /// ticks reuse existing glyph layouts without allocating or re-shaping.
 #[derive(Default)]
 pub struct FadeTextCache {
-    lines: Vec<CachedLine>,
+    lines: HashMap<SharedString, CachedLine>,
+    font_size: Pixels,
+    font: Option<Font>,
     capacity: usize,
     /// Counts lookups, so the line left unused longest makes room.
     clock: u64,
@@ -59,7 +54,9 @@ impl FadeTextCache {
     pub fn with_capacity(capacity: usize) -> Self {
         let capacity = capacity.max(1);
         Self {
-            lines: Vec::with_capacity(capacity),
+            lines: HashMap::with_capacity(capacity),
+            font_size: Pixels::ZERO,
+            font: None,
             capacity,
             clock: 0,
             char_widths: None,
@@ -69,6 +66,7 @@ impl FadeTextCache {
     /// Clears all cached entries while keeping allocated capacity.
     pub fn clear(&mut self) {
         self.lines.clear();
+        self.font = None;
         self.char_widths = None;
     }
 
@@ -84,17 +82,18 @@ impl FadeTextCache {
         font_size: Pixels,
         font: &Font,
         window: &Window,
-    ) -> (ShapedLine, f32, f32) {
+    ) -> (Arc<LineLayout>, f32, f32) {
         let (three_chars, four_chars) = self.expected_char_widths(font_size, font, window);
+        if self.font_size != font_size || self.font.as_ref() != Some(font) {
+            self.lines.clear();
+            self.font_size = font_size;
+            self.font = Some(font.clone());
+        }
 
-        self.clock += 1;
-        if let Some(hit) = self
-            .lines
-            .iter_mut()
-            .find(|entry| entry.matches(text.as_ref(), font_size, font))
-        {
+        self.clock = self.clock.wrapping_add(1);
+        if let Some(hit) = self.lines.get_mut(text.as_ref()) {
             hit.used = self.clock;
-            return (hit.line.clone(), three_chars, four_chars);
+            return (Arc::clone(&hit.line), three_chars, four_chars);
         }
 
         let run = TextRun {
@@ -107,19 +106,24 @@ impl FadeTextCache {
         };
         let line = window
             .text_system()
-            .shape_line(text.clone(), font_size, &[run], None);
-        let entry = CachedLine {
-            text: text.clone(),
-            font_size,
-            font: font.clone(),
-            line: line.clone(),
-            used: self.clock,
-        };
-        if self.lines.len() < self.capacity {
-            self.lines.push(entry);
-        } else if let Some(oldest) = self.lines.iter_mut().min_by_key(|entry| entry.used) {
-            *oldest = entry;
+            .layout_line(text.clone(), font_size, &[run], None);
+        let capacity = self.capacity.max(1);
+        if self.lines.len() >= capacity
+            && let Some(oldest) = self
+                .lines
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| key.clone())
+        {
+            self.lines.remove(&oldest);
         }
+        self.lines.insert(
+            text.clone(),
+            CachedLine {
+                line: Arc::clone(&line),
+                used: self.clock,
+            },
+        );
         (line, three_chars, four_chars)
     }
 
@@ -187,7 +191,7 @@ fn min_fade_alpha(display_width: f32, expected_four_chars: f32) -> f32 {
 /// GPU without inserting `…`.
 #[derive(Clone)]
 pub struct FadeText {
-    line: ShapedLine,
+    line: Arc<LineLayout>,
     color: Hsla,
     font_size: Pixels,
     line_height: Pixels,
@@ -200,7 +204,7 @@ impl FadeText {
     /// Creates a tail-fading text element from a cached shaped line.
     #[must_use]
     pub fn new(
-        line: ShapedLine,
+        line: Arc<LineLayout>,
         color: Rgba,
         font_size: Pixels,
         line_height: Pixels,
@@ -268,7 +272,7 @@ impl FadeText {
     /// Whether the bitmap from another instance has the same glyph geometry.
     #[must_use]
     pub fn same_mask_as(&self, other: &Self) -> bool {
-        std::ptr::eq(&raw const *self.line, &raw const *other.line)
+        Arc::ptr_eq(&self.line, &other.line)
             && self.color == other.color
             && self.font_size == other.font_size
             && self.line_height == other.line_height

@@ -3,7 +3,6 @@
 
 use crate::{
     core::geometry::Rect,
-    metrics::look::ChromeMetrics,
     model::{
         look::ResolvedLook,
         window::{CaptionSource, NativeTitleBarMetrics, WindowCommand},
@@ -70,7 +69,8 @@ pub struct DrawnCaptions {
 impl DrawnCaptions {
     /// Puts the buttons at their side of `bar`.
     #[must_use]
-    pub fn in_bar(home: CaptionHome, bar: Rect, metrics: &ChromeMetrics) -> Self {
+    pub fn in_bar(home: CaptionHome, bar: Rect, system: ResolvedLook) -> Self {
+        let metrics = system.metrics();
         let set = CaptionSet::new(metrics.captions_leading);
         let width = metrics.caption_width();
         let x = if set.leading {
@@ -90,7 +90,7 @@ impl DrawnCaptions {
         !matches!(self.home, CaptionHome::None)
     }
 
-    /// Minimize, maximize and close, wherever the look puts each.
+    /// Minimize, maximize and close, wherever the system puts each.
     #[must_use]
     pub fn cells(&self) -> [Rect; 3] {
         let mut cells = [Rect::default(); 3];
@@ -117,16 +117,17 @@ impl DrawnCaptions {
 }
 
 /// The title bar in this look. Its source is [`CaptionSource::Interface`]
-/// exactly when the interface draws the window buttons, and the look then
-/// decides the sizes.
+/// exactly when the interface draws the window buttons. Every look keeps the
+/// buttons of the `system` it runs on, on the side they have there.
 #[must_use]
 pub fn resolve_title_bar(
     titlebar: NativeTitleBarMetrics,
     look: ResolvedLook,
+    system: ResolvedLook,
 ) -> NativeTitleBarMetrics {
     let drawn = match titlebar.source {
         CaptionSource::System => false,
-        CaptionSource::ByLook => look != ResolvedLook::Windows,
+        CaptionSource::ByLook => system != ResolvedLook::Windows,
         CaptionSource::Interface => true,
     };
     if !titlebar.enabled || !drawn {
@@ -135,7 +136,7 @@ pub fn resolve_title_bar(
             ..titlebar
         };
     }
-    let metrics = look.metrics();
+    let metrics = system.metrics();
     let inset = metrics.caption_inset();
     let (left_inset, right_inset) = if metrics.captions_leading {
         (inset, 0.0)
@@ -145,7 +146,7 @@ pub fn resolve_title_bar(
     NativeTitleBarMetrics {
         enabled: true,
         source: CaptionSource::Interface,
-        height: metrics.toolbar_height,
+        height: look.metrics().toolbar_height,
         left_inset,
         right_inset,
     }

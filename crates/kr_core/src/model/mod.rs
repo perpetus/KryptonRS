@@ -39,6 +39,7 @@ pub mod settings;
 pub mod space;
 pub mod space_creation;
 pub mod suggestions;
+pub mod sync;
 pub mod tab_drop;
 pub mod tab_switcher;
 pub mod tabs;

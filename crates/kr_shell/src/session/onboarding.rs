@@ -92,6 +92,7 @@ impl ShellSession {
                 search: self.browser.can_choose_search(),
                 privacy: self.browser.can_edit_privacy_features(),
                 default_browser: self.browser.can_set_default_browser(),
+                sync: self.browser.can_sync(),
             },
         );
         let mut landings = Changes::EMPTY;
@@ -130,6 +131,7 @@ impl ShellSession {
                 }));
             });
         });
+        self.watch_sync(cx);
         Ok(())
     }
 
@@ -324,5 +326,6 @@ impl ShellSession {
                 browser.focus_page(cx);
             }
         });
+        self.watch_sync(cx);
     }
 }

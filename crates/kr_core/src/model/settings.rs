@@ -18,6 +18,7 @@ pub enum SettingsSection {
     Links = 11,
     BrowserIcon = 12,
     Containers = 13,
+    Sync = 14,
 }
 
 /// Layout presets shared by appearance and onboarding.

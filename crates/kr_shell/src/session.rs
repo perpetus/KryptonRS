@@ -5,6 +5,7 @@
 //! (`Flags<Dirty>`) to narrow entity notifications in the same turn, and
 //! executes host effects and drag intents outside the `Store` borrow.
 
+mod address_engine;
 mod appearance_editors;
 mod browser_dialogs;
 mod chrome_text;
@@ -17,13 +18,14 @@ pub(crate) mod inbox;
 pub(crate) mod library;
 mod library_media;
 pub(crate) mod live_folder;
-mod look;
+pub(crate) mod look;
 mod multi_page;
 mod onboarding;
 pub(crate) mod rename;
 pub(crate) mod rename_flyout;
 mod sidebar_slide;
 mod spaces;
+mod sync;
 mod tab_commands;
 mod window_buttons;
 pub use window_buttons::WindowButtonPointer;
@@ -56,7 +58,6 @@ use kr_core::{
         browser_tools::{PermissionPrompt, TaskColumn, TaskFilter},
         containers::{Container, ContainerCatalog, ContainerEdit},
         folder::Folder,
-        glass::glass_transparent_chrome,
         layout::{CompactMode, LayoutFlag, LayoutPrefs, TabLayout, ToolbarLayout, tab_layout_of},
         loading_progress::LoadProgressUpdate,
         menu::{MenuKind, MenuTree},
@@ -94,7 +95,7 @@ use crate::{
         effects::{dispatch_address_effects, run_focus_address, run_open_launcher},
         progress::AddressProgressState,
     },
-    appearance_sync::ThemeSurfaceKey,
+    appearance_sync::{ThemeSurfaceKey, system_transparency},
     browser_tools::BrowserToolsHost,
     chrome::{
         backdrop::{resolve_gradient, retain_backdrop_surface, sync_backdrop_surface},
@@ -104,6 +105,7 @@ use crate::{
         gradient_renderer::GradientSurface,
         gradient_transition::{BlendBatch, ChromeInkBlend},
         image_cache::StoreImageCache,
+        reveal_material,
         workspace_backdrop_swipe::{SLOT_COUNT, SwipeLayer, WorkspaceBackdropSwipe},
     },
     command_bar::CommandBarHost,
@@ -251,6 +253,8 @@ pub struct ShellSession {
     onboarding_backdrop: Entity<GradientSurface>,
     /// Where first-run setup's card is going, in window client DIPs.
     onboarding_card: Rect,
+    /// The browser was told that something shows sync.
+    sync_watched: bool,
     library_placement: library::LibraryPlacement,
     library_media: library_media::MediaReport,
     library_motion: Entity<crate::library::motion::LibraryMotion>,
@@ -274,6 +278,8 @@ pub struct ShellSession {
     /// Docked chrome leaves its backdrop unpainted over the host's native
     /// window material or transparent chrome (`shell_view.cpp` `native || clear`).
     docked_chrome_clear: bool,
+    /// Chrome that slides over the page brings the window's material along.
+    reveal_chrome_clear: bool,
     window_button_pointer: Option<WindowButtonPointer>,
     /// Re-applies the interface font once a bundled font finishes loading.
     _font_observer: Subscription,
@@ -310,6 +316,7 @@ impl ShellSession {
         if let Some(theme) = theme {
             let _initial_theme = store.set_theme(theme);
         }
+        let _transparency = store.set_window_transparency(system_transparency(cx));
         let weak_self = cx.entity().downgrade();
         let sidebar_signal = cx.new(|_| DirtySignal);
         let editors_signal = cx.new(|_| DirtySignal);
@@ -639,6 +646,7 @@ impl ShellSession {
             library_backdrop,
             onboarding_backdrop,
             onboarding_card: Rect::default(),
+            sync_watched: false,
             library_placement: library::LibraryPlacement::default(),
             library_media: library_media::MediaReport::default(),
             library_origin: Rc::default(),
@@ -659,6 +667,7 @@ impl ShellSession {
             pending_reveal_roots: Vec::with_capacity(2),
             caption_defer_scheduled: false,
             docked_chrome_clear: false,
+            reveal_chrome_clear: false,
             window_button_pointer: None,
             _font_observer: font_observer,
         };
@@ -1909,7 +1918,8 @@ impl ShellSession {
     /// Refreshes workspace backdrop rasters and layout after an external
     /// platform theme or customization change (e.g., High Contrast or shadows).
     pub fn refresh_theme(&mut self, cx: &mut Context<Self>) {
-        self.apply_changes(Changes::from(Dirty::Theme) | Dirty::Layout.into(), cx);
+        let changes = self.store.set_window_transparency(system_transparency(cx));
+        self.apply_changes(changes | Dirty::Theme.into() | Dirty::Layout.into(), cx);
     }
 
     // ---------------------------------------------------------------------
@@ -2441,6 +2451,7 @@ impl ShellSession {
         let layout = &self.layout;
         let sidebar = self.sidebar_layout();
         let clear = self.docked_chrome_clear;
+        let reveal_clear = self.reveal_chrome_clear;
         let caption_bar_active = layout.toolbar_layout == ToolbarLayout::Single
             && !layout.caption_strip.is_empty()
             && !layout.quick;
@@ -2455,11 +2466,12 @@ impl ShellSession {
                 layout.toolbar,
             ),
             pick(
-                sidebar.sidebar_visible && sidebar.sidebar_overlays,
+                sidebar.sidebar_visible && sidebar.sidebar_overlays && !reveal_clear,
                 sidebar.sidebar,
             ),
             pick(
-                layout.toolbar_visible && layout.toolbar_overlays || caption_bar_active,
+                !reveal_clear
+                    && (layout.toolbar_visible && layout.toolbar_overlays || caption_bar_active),
                 if caption_bar_active {
                     layout.caption_strip
                 } else {
@@ -2875,11 +2887,14 @@ impl ShellSession {
     }
 
     /// Whether `surface` leaves its backdrop unpainted: docked chrome over the
-    /// host's native window material or transparent chrome.
+    /// host's native window material, and chrome that brings its own along.
     #[must_use]
     pub(crate) const fn backdrop_unpainted(&self, surface: ChromeSurface) -> bool {
-        matches!(surface, ChromeSurface::Sidebar | ChromeSurface::Toolbar)
-            && self.docked_chrome_clear
+        match surface {
+            ChromeSurface::Sidebar | ChromeSurface::Toolbar => self.docked_chrome_clear,
+            ChromeSurface::SidebarReveal | ChromeSurface::ToolbarReveal => self.reveal_chrome_clear,
+            ChromeSurface::Library | ChromeSurface::Onboarding => false,
+        }
     }
 
     pub(crate) fn backdrop_entity(&self, surface: ChromeSurface) -> Entity<GradientSurface> {
@@ -3392,6 +3407,7 @@ impl ShellSession {
         let sidebar_creating_space = self.store.workspace_editor().sidebar_creation.is_some();
         let input = ShellLayoutInput {
             look: self.store.settings().look(),
+            system_look: self.store.settings().system_look(),
             sidebar_revealed: self.sidebar_revealed(),
             toolbar_revealed: self.toolbar_revealed(),
             native_titlebar: window_chrome.native_titlebar,
@@ -3521,18 +3537,12 @@ impl ShellSession {
     }
 
     fn sync_theme_ink_and_backdrops(&mut self, cx: &mut Context<Self>) {
-        let (native, clear) = {
-            let prefs = self.store.settings().appearance();
-            let theme = self.resolved_theme(cx);
-            (
-                theme.native_window_material,
-                glass_transparent_chrome(prefs.glass_mode) && !theme.system.high_contrast,
-            )
-        };
-        let docked_clear = native || clear;
+        let docked_clear = self.resolved_theme(cx).native_window_material;
         if std::mem::replace(&mut self.docked_chrome_clear, docked_clear) != docked_clear {
             cx.refresh_window_context(self.theme_owner);
         }
+        self.reveal_chrome_clear = docked_clear && reveal_material::available(cx);
+        let reveal_clear = self.reveal_chrome_clear;
 
         let gradient = self.active_gradient(cx);
         let window_state = self.window_state();
@@ -3561,14 +3571,15 @@ impl ShellSession {
             ),
             (
                 &self.sidebar_reveal_backdrop,
-                sidebar.sidebar_visible && sidebar.sidebar_overlays,
+                sidebar.sidebar_visible && sidebar.sidebar_overlays && !reveal_clear,
             ),
             (
                 &self.toolbar_reveal_backdrop,
-                layout.toolbar_visible && layout.toolbar_overlays
-                    || layout.toolbar_layout == ToolbarLayout::Single
-                        && !layout.caption_strip.is_empty()
-                        && !layout.quick,
+                !reveal_clear
+                    && (layout.toolbar_visible && layout.toolbar_overlays
+                        || layout.toolbar_layout == ToolbarLayout::Single
+                            && !layout.caption_strip.is_empty()
+                            && !layout.quick),
             ),
         ];
         let theme = self.resolved_theme(cx);
@@ -3732,6 +3743,7 @@ impl ShellSession {
                 search_editable: self.browser.can_choose_search(),
                 default_editable: self.browser.can_set_default_browser(),
                 permissions_available: self.browser.can_open_site_settings(),
+                sync_available: self.browser.can_sync(),
             },
         };
         let cap_changes = self.store.sync_settings_capabilities(caps);
@@ -3767,6 +3779,7 @@ impl ShellSession {
             }
             browser.settings_visibility_changed(active, true, cx);
         });
+        self.watch_sync(cx);
         Ok(())
     }
 
@@ -3788,6 +3801,7 @@ impl ShellSession {
                 browser.settings_visibility_changed(section, false, cx);
             });
         }
+        self.watch_sync(cx);
     }
 
     /// Switches Settings to `section` and notifies the host on change.
@@ -3824,6 +3838,7 @@ impl ShellSession {
                 browser.settings_visibility_changed(section, true, cx);
             });
         }
+        self.watch_sync(cx);
     }
 
     /// Persists the Settings navigation pane collapsed preference.

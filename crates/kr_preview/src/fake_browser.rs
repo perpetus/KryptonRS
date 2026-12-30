@@ -47,6 +47,7 @@ use kr_core::{
         settings::LayoutEdit,
         space::{ProfileChoice, Space, SpaceProfile, SpaceProfileStatus},
         suggestions::{Suggestion, SuggestionKind, SuggestionTextStyle},
+        sync::SyncAction,
         tabs::{Tab, TabFlag},
         window::{Theme as CoreTheme, WindowCommand},
         workspace_editor::WorkspaceEditKind,
@@ -58,7 +59,9 @@ use kr_core::{
 use kr_shell::{Browser, MultiPageCapabilities, MultiPageCommand, ShellSession};
 use kr_ui::{ActiveTheme as _, Appearance};
 
-use crate::{fake_folders, fake_library::FakeLibrary, fake_settings::FakeSettings};
+use crate::{
+    fake_folders, fake_library::FakeLibrary, fake_settings::FakeSettings, fake_sync::FakeSync,
+};
 
 /// Workspace gradient presets available in the preview controls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -288,6 +291,7 @@ pub(crate) struct FakeBrowser {
     active_menu: Cell<Option<(NonZeroU32, MenuKind, u64)>>,
     pub(crate) library: FakeLibrary,
     settings: FakeSettings,
+    sync: FakeSync,
 }
 
 impl Default for FakeBrowser {
@@ -344,6 +348,7 @@ impl Default for FakeBrowser {
             active_menu: Cell::new(None),
             library: FakeLibrary::default(),
             settings: FakeSettings::default(),
+            sync: FakeSync::default(),
         }
     }
 }
@@ -610,6 +615,13 @@ impl FakeBrowser {
                 Ok(changes) => (changes, Ok(changes)),
                 Err(error) => (Changes::EMPTY, Err(error)),
             })
+        });
+    }
+
+    fn publish_sync(&self, cx: &mut App) {
+        let state = self.sync.state();
+        self.update_session(cx, |session, cx| {
+            session.update_store(cx, |store| (store.set_sync_state(state), ()));
         });
     }
 
@@ -1439,6 +1451,22 @@ impl Browser for FakeBrowser {
         self.update_settings(cx, |_, store| {
             store.set_appearance(prefs, true, interface_font)
         });
+    }
+
+    fn can_sync(&self) -> bool {
+        true
+    }
+
+    fn sync_visibility_changed(&self, visible: bool, cx: &mut App) {
+        if visible {
+            self.publish_sync(cx);
+        }
+    }
+
+    fn sync_action(&self, action: &SyncAction, cx: &mut App) -> CoreResult {
+        self.sync.act(action);
+        self.publish_sync(cx);
+        Ok(())
     }
 
     fn can_edit_look(&self) -> bool {

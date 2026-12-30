@@ -536,7 +536,7 @@ pub(crate) fn render_single_sidebar_header(
     let in_sidebar = layout.captions.home == CaptionHome::Sidebar;
     let caption_row = px(layout.sidebar_caption_row);
     let beside_captions = if in_sidebar && layout.sidebar_caption_row <= 0.0 {
-        px((layout.look.metrics().caption_inset() - sidebar_pad).max(0.0))
+        px((layout.system_look.metrics().caption_inset() - sidebar_pad).max(0.0))
     } else {
         px(0.0)
     };

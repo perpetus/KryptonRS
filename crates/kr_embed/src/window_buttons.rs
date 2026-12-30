@@ -17,13 +17,7 @@ pub(super) fn pointer(snapshot: &ShellSnapshot, input: &InputState) -> Option<Wi
     {
         return None;
     }
-    if !input.owns_window(platform::foreground_window()) {
-        return None;
-    }
     let screen = platform::cursor_position()?;
-    if !input.owns_window(platform::window_at(screen)) {
-        return None;
-    }
     let cursor = platform::screen_to_client(input.frame(), screen)?;
     let scale = snapshot.window.scale_factor;
     let scale = if scale.is_finite() && scale > 0.0 {
@@ -39,6 +33,12 @@ pub(super) fn pointer(snapshot: &ShellSnapshot, input: &InputState) -> Option<Wi
         .window_buttons()
         .iter()
         .position(|targets| targets.iter().any(|target| target.contains(point)))?;
+    // Finding the window under the pointer costs the most, so it comes last.
+    if !input.owns_window(platform::foreground_window())
+        || !input.owns_window(platform::window_at(screen))
+    {
+        return None;
+    }
     let pressed = platform::primary_button_pressed();
     Some(WindowButtonPointer { button, pressed })
 }

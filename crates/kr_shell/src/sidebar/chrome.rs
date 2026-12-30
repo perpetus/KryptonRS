@@ -53,7 +53,7 @@ use kr_core::{
 use kr_i18n::t;
 use kr_ui::{
     ActiveTheme as _, Appearance, FadeTextCache, FocusStop, HoverFill, Icon, IconButton, IconRole,
-    IconSurface, IconView, LiveFolderProviderKind, Sprite, SpriteIcon,
+    IconSurface, IconView, LiveFolderProviderKind, Sprite, SpriteIcon, Theme,
     color::rgba_to_u8,
     tokens::{
         chrome::{ICON_PACKS, NARROW_RAIL_SPACE_GLYPH, SINGLE_SIDEBAR, SLEEPING_TAB_OPACITY},
@@ -236,7 +236,7 @@ impl SidebarChrome {
             library_hovered: false,
             hover_width: -1.0,
             last_sprite_style: None,
-            title_fade: FadeTextCache::with_capacity(64),
+            title_fade: FadeTextCache::with_capacity(256),
             address_fade: FadeTextCache::with_capacity(2),
             creation_address_fade: AddressFade::default(),
             space_creation,
@@ -1345,6 +1345,7 @@ impl SidebarChrome {
                     .size_full()
                     .rounded(radius)
                     .border(border_w)
+                    .shadow(theme.control_shadows())
                     .child(
                         HoverFill::new(hover_bg, radius)
                             .base(bg)
@@ -1548,6 +1549,15 @@ impl SidebarChrome {
         )
     }
 
+    /// The height of a list row without the gap below it.
+    fn row_height(&self, theme: &Theme) -> Pixels {
+        if self.layout.narrow_sidebar_rail && self.layout.sidebar_icon_only {
+            px(sidebar_metrics::NARROW_RAIL_TILE)
+        } else {
+            theme.resolve_row_height(theme.spacing.tab_height)
+        }
+    }
+
     fn list_rows(
         &mut self,
         range: Range<usize>,
@@ -1579,11 +1589,7 @@ impl SidebarChrome {
         let recorder = Rc::clone(&self.drag.recorder);
 
         let theme = cx.theme();
-        let row_height = if narrow_rail && icon_only {
-            px(sidebar_metrics::NARROW_RAIL_TILE)
-        } else {
-            theme.resolve_row_height(theme.spacing.tab_height)
-        };
+        let row_height = self.row_height(theme);
         let slot_h = row_height + theme.spacing.tab_gap;
         let font_size = theme.scale_font(theme.typography.size);
         let font = Font {
@@ -3001,6 +3007,7 @@ impl SidebarChrome {
                             }),
                         )
                         .track_scroll(&self.list_scroll)
+                        .fixed_item_height(self.row_height(theme) + theme.spacing.tab_gap)
                         .size_full()
                         .map(|mut list| {
                             // A sideways swipe is not the list's to scroll.

@@ -215,10 +215,13 @@ unsafe fn create(params: *const KrCreateParams, out: *mut KrShellUI) -> KrResult
             crate::search_engines_abi::install(&mut table);
             crate::import_abi::install(&mut table);
             crate::containers_abi::install(&mut table);
+            crate::sync_abi::install(&mut table);
             address_abi::install(&mut table);
             browser_tools_abi::install(&mut table);
             crate::dialogs_abi::install(&mut table);
             crate::find_abi::install(&mut table);
+            #[cfg(windows)]
+            crate::glass_abi::install(&mut table);
             notification_abi::install(&mut table);
             url_drop_target::install(&mut table);
             crate::downloads_abi::install(&mut table);

@@ -2,8 +2,10 @@
 
 use gpui::{App, AppContext as _, Bounds, Pixels, Size, Window, px, size};
 use kr_core::{
-    core::geometry::Rect, layout::popup_layout::popup_viewport,
-    model::appearance::MenuMaterialKind, presentation::theme::present_theme,
+    core::geometry::Rect,
+    layout::popup_layout::popup_viewport,
+    model::{appearance::MenuMaterialKind, glass::GlassRole},
+    presentation::theme::present_theme,
 };
 use kr_ui::{ActiveTheme as _, popup_card::DropdownFrame};
 
@@ -53,6 +55,7 @@ pub(crate) fn attach_dropdown_backdrop(
     }
     let spec = PopupBackdropSpec {
         material,
+        glass: GlassRole::Menu,
         corner_radius_dip: f32::from(cx.theme().resolve_radius(cx.theme().sizes.menu.radius)),
         border_thickness_dip: f32::from(frame.border()),
         content_rect: physical_bounds(frame.card_bounds(), window.scale_factor()),

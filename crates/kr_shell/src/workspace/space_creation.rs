@@ -101,26 +101,28 @@ impl SidebarSpaceCreation {
             input.set_variant(TextInputVariant::Bare, cx);
             // `sidebar_space_creation.cpp:205 -> StyleBareInput`: spell check & prediction off.
             input.set_policy(TextInputPolicy::search_or_command(), cx);
-            let submit_weak = weak_name.clone();
-            input.on_submit(move |_value, window, cx| {
-                let Some(entity) = submit_weak.upgrade() else {
-                    return;
-                };
-                entity.update(cx, |this, cx| {
-                    if this.can_submit(cx) && !this.popup_owns_input(cx) {
-                        this.request_close(true, window, cx);
-                    }
+            // The field is still being updated when it reports Enter or Escape,
+            // and closing the form reads its text.
+            let submitted = weak_name.clone();
+            input.on_submit(move |_, window, cx| {
+                let form = submitted.clone();
+                window.defer(cx, move |window, cx| {
+                    drop(form.update(cx, |this, cx| {
+                        if this.can_submit(cx) && !this.popup_owns_input(cx) {
+                            this.request_close(true, window, cx);
+                        }
+                    }));
                 });
             });
-            let cancel_weak = weak_name.clone();
-            input.on_cancel(move |_value, window, cx| {
-                let Some(entity) = cancel_weak.upgrade() else {
-                    return;
-                };
-                entity.update(cx, |this, cx| {
-                    if !this.popup_owns_input(cx) {
-                        this.request_close(false, window, cx);
-                    }
+            let cancelled = weak_name.clone();
+            input.on_cancel(move |_, window, cx| {
+                let form = cancelled.clone();
+                window.defer(cx, move |window, cx| {
+                    drop(form.update(cx, |this, cx| {
+                        if !this.popup_owns_input(cx) {
+                            this.request_close(false, window, cx);
+                        }
+                    }));
                 });
             });
             input.on_change(move |_, _, cx| {
@@ -181,7 +183,9 @@ impl SidebarSpaceCreation {
         glyph.update(cx, |picker, _| {
             let weak_close = weak_glyph_parent.clone();
             picker.set_on_close(move |cx| {
-                drop(weak_close.update(cx, Self::on_child_popup_closed));
+                // The picker is still being updated here, and the form reads it.
+                let form = weak_close.clone();
+                cx.defer(move |cx| drop(form.update(cx, Self::on_child_popup_closed)));
             });
             let weak_sel = weak_glyph_parent.clone();
             picker.set_on_selection_changed(move |_, cx| {

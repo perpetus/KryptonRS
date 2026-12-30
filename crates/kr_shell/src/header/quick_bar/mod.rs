@@ -469,7 +469,7 @@ impl Render for QuickBar {
             px(0.0)
         };
         let promote_width = (px(layout.toolbar.width)
-            - captions::width(theme)
+            - captions::width()
             - QUICK_WINDOW.gap
             - back_width
             - QUICK_WINDOW.address_minimum_width)
@@ -517,7 +517,7 @@ impl Render for QuickBar {
                     theme,
                 ))
         });
-        let (first, last) = if captions::leading(theme) {
+        let (first, last) = if captions::leading() {
             (captions, None)
         } else {
             (None, captions)

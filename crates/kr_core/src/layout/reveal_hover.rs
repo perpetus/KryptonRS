@@ -3,6 +3,7 @@
 
 use crate::{
     core::geometry::{Point, Rect},
+    layout::shell_layout::ShellLayout,
     metrics::compact,
     model::window::{CaptionSource, NativeTitleBarMetrics},
 };
@@ -150,6 +151,30 @@ impl RevealHoverTracker {
     #[must_use]
     pub const fn interaction(&self) -> u64 {
         self.input_interaction
+    }
+
+    /// Whether nothing waits on the pointer and `layout` has nothing to reveal
+    /// or hide, so [`Self::evaluate`] answers the same wherever it is.
+    #[must_use]
+    pub fn settled(&self, layout: &ShellLayout) -> bool {
+        let waiting = self.sidebar_hovered
+            || self.toolbar_hovered
+            || self.outside_hover_pending
+            || self.outside_hover_expired
+            || self.caption_hover_pending
+            || self.horizontal_leave != HorizontalLeave::None;
+        let sidebar_revealable = !layout.sidebar_visibility_overridden
+            && !layout.sidebar.is_empty()
+            && (!layout.sidebar_visible || layout.sidebar_overlays);
+        let toolbar_revealable =
+            !layout.toolbar.is_empty() && (!layout.toolbar_visible || layout.toolbar_overlays);
+        !(waiting
+            || sidebar_revealable
+            || toolbar_revealable
+            || layout.horizontal_compact()
+            || layout.caption_visible
+            || layout.caption_overlay)
+            && layout.caption_reveal.is_empty()
     }
 
     /// Evaluates one hover refresh pass (`RefreshReveals`, `shell_view.cpp:3418-3566`).

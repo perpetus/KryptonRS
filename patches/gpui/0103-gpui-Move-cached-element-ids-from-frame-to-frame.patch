@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 22:52:00 +0530
+Subject: [PATCH 103/104] gpui: Move cached element ids from frame to frame
+
+An id found in the last frame's cache was cloned into this frame's, and the
+original dropped when the frame ended, two counter updates for each id on
+screen. The entry moves over now, and only ids that left the screen are dropped.
+---
+ crates/gpui/src/fast/global_id.rs | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/crates/gpui/src/fast/global_id.rs b/crates/gpui/src/fast/global_id.rs
+index 2e8d9b1b2..2f892cfc2 100644
+--- a/crates/gpui/src/fast/global_id.rs
++++ b/crates/gpui/src/fast/global_id.rs
+@@ -33,8 +33,10 @@ impl GlobalIdCache {
+         {
+             return id.clone();
+         }
+-        let id = match self.previous.get(&hash) {
+-            Some(id) if is_path(id, path) => id.clone(),
++        // Taken over rather than cloned, so that finishing the frame has
++        // nothing left to drop but the ids no longer in use.
++        let id = match self.previous.remove(&hash) {
++            Some(id) if is_path(&id, path) => id,
+             _ => path.global_id(),
+         };
+         self.current.insert(hash, id.clone());

@@ -1,11 +1,11 @@
 //! One Space's card: its name and icon, its tabs, and the handle that moves it.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Context, Font, FontWeight, ImageSource, MouseButton, ObjectFit,
-    Pixels, Role, ShapedLine, SharedString, Window, canvas, div, img, px, uniform_list,
+    AnyElement, App, Bounds, Context, Font, FontWeight, ImageSource, LineLayout, MouseButton,
+    ObjectFit, Pixels, Role, SharedString, Window, canvas, div, img, px, uniform_list,
 };
 use kr_core::{
     core::ids::{SpaceId, TabId},
@@ -521,7 +521,7 @@ impl SpacesSection {
         title: &SharedString,
         window: &Window,
         cx: &App,
-    ) -> Option<(ShapedLine, f32, f32)> {
+    ) -> Option<(Arc<LineLayout>, f32, f32)> {
         let typography = &cx.theme().typography;
         let font = Font {
             family: typography.family.clone(),

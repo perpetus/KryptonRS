@@ -104,6 +104,7 @@ fn settings_page(name: &str) -> Option<SettingsSection> {
         "shortcuts" => SettingsSection::KeyboardShortcuts,
         "links" => SettingsSection::Links,
         "containers" => SettingsSection::Containers,
+        "sync" => SettingsSection::Sync,
         other => {
             log::warn!("preview: no Settings page named {other}");
             return None;

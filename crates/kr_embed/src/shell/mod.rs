@@ -144,6 +144,8 @@ impl Shell {
                         &stats,
                     )?;
                     embed_host.attach_surfaces(Rc::clone(&surfaces));
+                    #[cfg(windows)]
+                    crate::glass_abi::share_page(frame, &host, cx);
                     let obs_snap = Rc::clone(&snapshot);
                     let obs_surfaces = Rc::clone(&surfaces);
                     let library_shown = Cell::new(false);
@@ -279,8 +281,17 @@ impl Shell {
             drop(self.observer.borrow_mut().take());
             self.embed_host.close(cx);
             self.surfaces.close(cx);
+            #[cfg(windows)]
+            crate::glass_abi::stop_sharing_page(self.frame(), cx);
         }
     }
+
+    /// The browser window that this shell belongs to.
+    #[cfg(windows)]
+    pub(crate) fn frame(&self) -> NativeWindow {
+        self.input.state().frame()
+    }
+
     #[cfg(target_os = "linux")]
     fn finish_linux_detach(&self) {
         self.linux_detach_pending.set(true);

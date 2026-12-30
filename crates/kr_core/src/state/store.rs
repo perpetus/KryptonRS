@@ -1,6 +1,7 @@
 //! The per-shell model and scoped effects of browser and UI mutations.
 
 mod address;
+mod address_engines;
 mod appearance_editors;
 mod browser_dialogs;
 mod browser_tools;
@@ -22,6 +23,7 @@ mod navigation;
 mod onboarding;
 mod privacy;
 mod settings;
+mod sync;
 mod tab_search;
 mod tabs;
 mod window;
@@ -30,8 +32,8 @@ mod workspace;
 use crate::{
     core::flags::{Flag, Flags},
     model::{
-        boost::BoostEditorState, local_models::LocalModelsState, tab_switcher::TabSwitcherState,
-        workspace_editor::WorkspaceEditorState,
+        boost::BoostEditorState, local_models::LocalModelsState, sync::SyncState,
+        tab_switcher::TabSwitcherState, workspace_editor::WorkspaceEditorState,
     },
     state::{
         browser_dialogs::BrowserDialogsState,
@@ -155,6 +157,7 @@ pub struct Store {
     browser_settings: BrowserSettingsState,
     browser_services: BrowserServicesState,
     local_models: LocalModelsState,
+    sync: Option<SyncState>,
     tasks: TasksState,
     permissions: PermissionsState,
     dialogs: BrowserDialogsState,

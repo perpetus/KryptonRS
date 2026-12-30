@@ -52,7 +52,7 @@ pub(super) fn display_url(url: &str) -> &str {
 }
 
 /// The day and time of a visit, or `None` without a usable time.
-fn visit_time(time_ms: i64, cx: &App) -> Option<SharedString> {
+pub(crate) fn visit_time(time_ms: i64, cx: &App) -> Option<SharedString> {
     if time_ms <= 0 {
         return None;
     }

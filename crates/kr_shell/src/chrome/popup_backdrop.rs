@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui::{App, Global, Window};
-use kr_core::model::appearance::MenuMaterialKind;
+use kr_core::model::{appearance::MenuMaterialKind, glass::GlassRole};
 use kr_ui::{combo_box::popup::PopupMaterial, tokens::motion::PopupEntranceMotion};
 
 /// Physical-pixel content rectangle inside an expanded popup window.
@@ -20,6 +20,8 @@ pub struct PopupBackdropRectPx {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PopupBackdropSpec {
     pub material: MenuMaterialKind,
+    /// The glass over the material, while the window shows live glass.
+    pub glass: GlassRole,
     pub corner_radius_dip: f32,
     pub border_thickness_dip: f32,
     pub content_rect: PopupBackdropRectPx,

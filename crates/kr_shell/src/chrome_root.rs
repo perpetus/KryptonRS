@@ -16,8 +16,8 @@ use std::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, DispatchPhase, Div, Entity, EventEmitter, IntoElement, KeyDownEvent,
-    Render, ScrollEvent, StyleRefinement, Subscription, SubtreeTransform, Task, Window, canvas,
-    div, point, px, transformed,
+    Pixels, Point, Render, ScrollEvent, StyleRefinement, Subscription, SubtreeTransform, Task,
+    Window, canvas, div, point, px, transformed,
 };
 use kr_core::{
     core::geometry::Rect,
@@ -39,9 +39,10 @@ use crate::{
     ChromeSurface, ShellSession,
     chrome::{
         backdrop::{ThemeBackdropView, core_color_to_rgba},
-        floating::FloatingChrome,
+        floating::{FloatingChrome, bar_in_island, bar_radius},
         keyboard::{self, SurfaceEdges},
         reveal::{ChromeRevealState, RevealMotion, RevealSample},
+        reveal_material::{BarFill, BarPlace},
         reveal_slide::{RevealSlide, SlidingReveal},
         window_corners::{browser_window_radius, surface_corners},
     },
@@ -508,6 +509,28 @@ impl ChromeRoot {
         self.surface
     }
 
+    /// Puts the window's material behind a slide-out bar and says what the
+    /// bar paints itself. `hidden` is where its slide starts or ends.
+    fn place_material(
+        &mut self,
+        bar: BarPlace,
+        hidden: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> BarFill {
+        let material = self.session.read(cx).reveal_material();
+        let overlay = cx.theme().palette.overlay;
+        let showed = self.slide.material.shows();
+        let fill = self
+            .slide
+            .material
+            .place(material, overlay, bar, window, cx);
+        if !showed && self.slide.material.shows() {
+            self.slide.carry_material(&self.reveal, hidden);
+        }
+        fill
+    }
+
     /// Tells a reveal root that its window holds no other surface, which lets
     /// the compositor slide the whole window.
     pub const fn set_owns_window(&mut self) {
@@ -890,7 +913,7 @@ impl ChromeRoot {
             .into_any_element()
     }
 
-    fn render_surface(&mut self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    fn render_surface(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let show_shadows = cx.theme().customization.show_shadows;
         let layout = self.session.read(cx).layout();
 
@@ -973,19 +996,22 @@ impl ChromeRoot {
                 } else {
                     0.0
                 };
-                let away = self.slide.draw(
-                    &self.reveal,
-                    sample,
-                    covered,
-                    point(px(hidden_dx), px(0.0)),
-                    window,
-                    cx,
-                );
+                let hidden = point(px(hidden_dx), px(0.0));
+                let away = self
+                    .slide
+                    .draw(&self.reveal, sample, covered, hidden, window, cx);
                 self.step_reveal(sample, window, cx);
                 if !sample.visible {
                     return div().into_any_element();
                 }
                 let offset_x = hidden_dx * away;
+                let bar = BarPlace {
+                    bounds: bar_in_island(layout.sidebar, layout.sidebar_island)
+                        .offset(offset_x, 0.0),
+                    radius: bar_radius(false, cx.theme()),
+                    opacity: sample.opacity,
+                };
+                let fill = self.place_material(bar, hidden, window, cx);
                 let session = self.session.clone();
                 let cached = self.cached_content(layout.sidebar.width, layout.sidebar.height);
 
@@ -1012,6 +1038,7 @@ impl ChromeRoot {
                                 layout.sidebar_island,
                                 false,
                                 show_shadows,
+                                fill,
                                 cached,
                             )),
                     )
@@ -1047,9 +1074,9 @@ impl ChromeRoot {
                     self.last_toolbar_flush = flush;
                 }
                 let top_slide = layout.horizontal_compact();
+                let hidden_dy = -island.height;
+                let hidden = point(px(0.0), px(hidden_dy));
                 let offset_y = if top_slide {
-                    let hidden_dy = -island.height;
-                    let hidden = point(px(0.0), px(hidden_dy));
                     hidden_dy
                         * self
                             .slide
@@ -1067,6 +1094,14 @@ impl ChromeRoot {
                 } else {
                     (island.height * sample.progress.clamp(0.0, 1.0)).max(0.0)
                 };
+                let mut bounds = bar_in_island(bar, island);
+                bounds.height = bounds.height.min((clip_height - bounds.y).max(0.0));
+                let place = BarPlace {
+                    bounds: bounds.offset(0.0, offset_y),
+                    radius: bar_radius(flush, cx.theme()),
+                    opacity: sample.opacity,
+                };
+                let fill = self.place_material(place, hidden, window, cx);
                 let session = self.session.clone();
                 let cached = self.cached_content(bar.width, bar.height);
                 // The content covers the whole bar. The panel's border would
@@ -1099,6 +1134,7 @@ impl ChromeRoot {
                                 island,
                                 flush,
                                 show_shadows && !flush,
+                                fill,
                                 cached,
                             )),
                     )

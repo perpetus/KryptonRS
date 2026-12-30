@@ -14,6 +14,10 @@ pub struct SystemColors {
     pub high_contrast: bool,
     /// Whether the OS allows transparency and related visual effects.
     pub advanced_effects: Option<bool>,
+    /// Live glass was tried and can't be drawn here.
+    pub glass_unavailable: bool,
+    /// The OS asks programs to use less energy.
+    pub energy_saver: bool,
     pub accent: Option<Rgba>,
     pub foreground: Option<Rgba>,
     pub background: Option<Rgba>,

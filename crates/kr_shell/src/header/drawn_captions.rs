@@ -1,4 +1,4 @@
-//! The window buttons in the look's own style, in whichever bar the layout
+//! The window buttons in the desktop's own style, in whichever bar the layout
 //! puts them.
 
 use gpui::prelude::*;
@@ -18,7 +18,7 @@ use super::{
     ToolbarColors,
     window_buttons::{ButtonLook, WindowButton, send, window_buttons},
 };
-use crate::ShellSession;
+use crate::{ShellSession, appearance_sync::caption_sizes};
 
 /// Pointing at one of the Mac look's buttons lights all three.
 const GROUP: &str = "window-buttons";
@@ -64,7 +64,7 @@ pub(crate) fn render(
             .filter(|pointer| pointer.button == index)
             .map(|pointer| pointer.pressed);
         drawn.get(index).map(|button| {
-            let button = match theme.look.style() {
+            let button = match caption_sizes() {
                 None => button.render(
                     ButtonLook {
                         ink: colors.icon,
@@ -76,13 +76,12 @@ pub(crate) fn render(
                     send(command, browser),
                     theme,
                 ),
-                Some(style) => {
-                    let paint =
-                        Paint::resolve(&style.captions, command, colors.icon, active, theme);
+                Some(sizes) => {
+                    let paint = Paint::resolve(sizes, command, colors.icon, active, theme);
                     paint
                         .button(
                             button,
-                            &style.captions,
+                            sizes,
                             held,
                             pointer.is_some(),
                             send(command, browser),

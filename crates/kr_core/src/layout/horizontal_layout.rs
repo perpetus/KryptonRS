@@ -216,13 +216,14 @@ pub fn compute_horizontal_layout(
     input: ShellLayoutInput,
 ) -> ShellLayout {
     let metrics = input.look.metrics();
-    let titlebar = resolve_title_bar(input.native_titlebar, input.look);
+    let titlebar = resolve_title_bar(input.native_titlebar, input.look, input.system_look);
     let drawn = titlebar.source == CaptionSource::Interface;
     let revealed = input.toolbar_revealed;
     let tabs = tab_layout_of(prefs.flags);
     let client = client_bounds(window);
     let mut result = ShellLayout {
         look: input.look,
+        system_look: input.system_look,
         tabs,
         native_titlebar: titlebar,
         centered_address: prefs.flags.has(LayoutFlag::CenteredAddress)
@@ -320,7 +321,7 @@ pub fn compute_horizontal_layout(
         } else {
             result.tab_strip
         };
-        result.captions = DrawnCaptions::in_bar(CaptionHome::Toolbar, top, metrics);
+        result.captions = DrawnCaptions::in_bar(CaptionHome::Toolbar, top, input.system_look);
         for row in [&mut result.navigation, &mut result.tab_strip] {
             if !row.is_empty() && row.y <= top.y {
                 *row = beside_captions(*row, titlebar);

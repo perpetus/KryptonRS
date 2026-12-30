@@ -18,12 +18,14 @@ use crate::{
 #[derive(IntoElement)]
 pub struct LookPreview {
     look: Look,
+    /// The desktop, whose window buttons every look keeps.
+    system: Look,
 }
 
 impl LookPreview {
     #[must_use]
-    pub const fn new(look: Look) -> Self {
-        Self { look }
+    pub const fn new(look: Look, system: Look) -> Self {
+        Self { look, system }
     }
 }
 
@@ -50,7 +52,7 @@ impl RenderOnce for LookPreview {
                     .accent
                     .unwrap_or_else(|| style.map_or(theme.accent, |s| s.accent))
             },
-            captions: style.map(|style| style.captions.shape),
+            captions: self.system.style().map(|style| style.captions.shape),
             window: radii.card,
             row: radii.tab,
             button: style.map_or(radii.button, |style| style.corners.button),

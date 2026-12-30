@@ -25,6 +25,7 @@ const STEPS: [OnboardingStep; ONBOARDING_STEP_COUNT] = [
     OnboardingStep::Privacy,
     OnboardingStep::DefaultBrowser,
     OnboardingStep::Ready,
+    OnboardingStep::Sync,
 ];
 
 pub(super) fn install(ui: &mut KrShellUI) {

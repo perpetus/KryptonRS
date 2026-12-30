@@ -3,4 +3,4 @@
 glass-off = Off
 glass-performance = Performance
 glass-quality = Quality
-glass-help = Performance uses your workspace background. Quality also uses live backgrounds and adds glass to more panels when available.
+glass-help = Switches and sliders turn to glass while held. Quality also bends the page behind menus and panels; Performance only lights their edges.

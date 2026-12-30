@@ -20,7 +20,7 @@ use super::{
     tab_drag::DragSlotKey, tab_row::TabRow,
 };
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct FolderArtwork {
     pub(super) id: FolderId,
     pub(super) name: SharedString,
@@ -148,6 +148,14 @@ pub(super) struct RowExits {
 
 impl RowExits {
     pub(super) fn capture_tab(&mut self, id: TabId, index: usize, row: &TabRow) {
+        if let Some(existing) = self.tabs.get_mut(&id) {
+            existing.index = index;
+            if existing.artwork.same_exit_artwork(row) {
+                return;
+            }
+            existing.artwork = row.frozen_copy();
+            return;
+        }
         self.tabs.insert(
             id,
             Captured {
@@ -158,6 +166,14 @@ impl RowExits {
     }
 
     pub(super) fn capture_folder(&mut self, index: usize, artwork: &FolderArtwork) {
+        if let Some(existing) = self.folders.get_mut(&artwork.id) {
+            existing.index = index;
+            if existing.artwork == *artwork {
+                return;
+            }
+            existing.artwork = artwork.clone();
+            return;
+        }
         self.folders.insert(
             artwork.id,
             Captured {

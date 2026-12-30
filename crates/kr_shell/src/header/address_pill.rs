@@ -4,9 +4,11 @@
 //! localized placeholder or URL text whose tail fades where the field clips it, and
 //! dispatches click intents to open the address/command bar or security menu.
 
+use std::sync::Arc;
+
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, IntoElement, Pixels, RenderOnce, Rgba, Role, ShapedLine,
+    AnyElement, App, ClickEvent, Entity, IntoElement, LineLayout, Pixels, RenderOnce, Rgba, Role,
     SharedString, Window, div, px,
 };
 use kr_core::model::navigation::SecurityLevel;
@@ -44,7 +46,7 @@ pub(crate) struct AddressPillColors {
 pub(crate) struct AddressPill {
     display_text: SharedString,
     /// The shaped text with its expected three- and four-character widths.
-    display_line: (ShapedLine, f32, f32),
+    display_line: (Arc<LineLayout>, f32, f32),
     is_placeholder: bool,
     security: SecurityLevel,
     show_site_security: bool,
@@ -63,7 +65,7 @@ pub(crate) struct AddressPill {
 impl AddressPill {
     pub(crate) fn new(
         display_text: SharedString,
-        display_line: (ShapedLine, f32, f32),
+        display_line: (Arc<LineLayout>, f32, f32),
         is_placeholder: bool,
         security: SecurityLevel,
         height: Pixels,
@@ -156,6 +158,7 @@ pub(crate) const fn security_icon_role(level: SecurityLevel) -> IconRole {
 impl RenderOnce for AddressPill {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let edge_light = theme.control_shadows();
         let outer_pad = if self.single_sidebar {
             SINGLE_SIDEBAR.address_input_padding
         } else {
@@ -212,7 +215,7 @@ impl RenderOnce for AddressPill {
             .as_ref()
             .is_some_and(|state| state.read(cx).right_to_left());
         let text = FadeText::new(
-            line.clone(),
+            Arc::clone(&line),
             text_color,
             font_size,
             line_height,
@@ -313,6 +316,7 @@ impl RenderOnce for AddressPill {
             .w_full()
             .rounded(radius)
             .bg(self.colors.fill)
+            .shadow(edge_light)
             .when(fallback, |el| {
                 el.when_some(self.progress, |el, entity| {
                     el.child(AddressProgressView::new(entity, radius))

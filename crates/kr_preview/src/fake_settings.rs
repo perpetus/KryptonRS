@@ -31,6 +31,8 @@ const CONTROLS: &[SettingsControl] = &[
     SettingsControl::ReleaseNotes,
     SettingsControl::ArchiveInactiveTabs,
     SettingsControl::InboxPreviews,
+    SettingsControl::KryptonServices,
+    SettingsControl::Bangs,
 ];
 
 const ACTIONS: &[SettingsAction] = &[
@@ -92,6 +94,8 @@ impl Default for FakeSettings {
                 product: "Krypton".to_owned(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
                 platform: std::env::consts::OS.to_owned(),
+                krypton_services: true,
+                bangs: true,
                 ..BrowserSettingsSnapshot::default()
             }),
             engine: RefCell::new(0),
@@ -135,6 +139,8 @@ impl FakeSettings {
             BrowserSetting::ArchiveInactiveTabs => snapshot.archive_inactive_tabs = value,
             BrowserSetting::InboxPreviews => snapshot.inbox_previews = value != 0,
             BrowserSetting::LegacyInterface => snapshot.legacy_interface = value != 0,
+            BrowserSetting::KryptonServices => snapshot.krypton_services = value != 0,
+            BrowserSetting::Bangs => snapshot.bangs = value != 0,
         }
         let changes = store.set_browser_settings(snapshot.clone())?;
         Ok(changes | store.complete_settings_operation(request, true).changes)
@@ -166,6 +172,7 @@ impl FakeSettings {
                 name: name.to_owned(),
                 keyword: keyword.to_owned(),
                 icon: None,
+                in_address_menu: true,
             })?;
         }
         Ok(changes)

@@ -5,17 +5,23 @@
 //! (`SETTINGS.toggle_width` × `SETTINGS.toggle_min_height`) with explicit accent
 //! fill and thumb ink, focus ring, hover/pressed feedback, and Space keyboard
 //! activation. Enter is left to the surface, as in WinUI.
+//!
+//! With liquid glass on, the track and thumb are a [`GlassSwitch`], which can
+//! also be dragged.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClickEvent, ElementId, FocusHandle, IntoElement, KeyDownEvent, KeyboardButton,
-    Pixels, RenderOnce, Rgba, Role, SharedString, Window, div, point, px, size,
+    App, Bounds, ClickEvent, Div, ElementId, FocusHandle, IntoElement, KeyDownEvent,
+    KeyboardButton, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, RenderOnce, Rgba, Role,
+    SharedString, Stateful, Window, div, point, px, size,
 };
 
+use crate::glass_thumb::{GlassSwitch, SwitchColors};
 use crate::glide::{Glide, paint_box};
+use crate::tokens::glass_controls::{SWITCH_TRACK_OFF, THUMB};
 use crate::tokens::motion::curves;
 use crate::tokens::settings::SETTINGS;
 use crate::{ActiveTheme as _, FocusRing, keyboard_focused, look::SwitchSizes};
@@ -150,6 +156,11 @@ impl RenderOnce for ToggleSwitch {
         let thumb_color = look.map_or(if self.checked { thumb_on } else { thumb_off }, |colors| {
             colors.thumb
         });
+        let glass_colors = theme.glass_controls().then(|| SwitchColors {
+            off: look.map_or(SWITCH_TRACK_OFF, |colors| colors.track.rest),
+            on: fill_on,
+            thumb: look.map_or(THUMB, |colors| colors.thumb),
+        });
         let hover_bg = look.map_or(theme.palette.button_hover, |colors| colors.track.hover);
         let off_left = sizes.inset;
         let on_left = sizes.width - sizes.inset - sizes.thumb_width - sizes.border * 2.0;
@@ -158,6 +169,15 @@ impl RenderOnce for ToggleSwitch {
         let checked = self.checked;
         let enabled = self.enabled;
         let id = self.id;
+        let glass = glass_colors.map(|colors| {
+            let id = (id.clone(), "toggle-glass");
+            GlassSwitch::new(id, checked, sizes.height, colors, window, cx)
+        });
+        let width = if glass.is_some() {
+            GlassSwitch::width(sizes.height)
+        } else {
+            sizes.width
+        };
         let animate = cx.theme().animations_enabled(cx);
         let duration = cx.theme().duration(167.0);
         let mount_entity = window.use_keyed_state((id.clone(), "toggle-mount"), cx, |_, _| {
@@ -170,6 +190,8 @@ impl RenderOnce for ToggleSwitch {
         let should_animate = animate && has_toggled.get();
         let thumb_id = SharedString::from(format!("{id:?}-thumb-{checked}"));
         let on_click = self.on_toggle;
+        let on_drag = on_click.clone().zip(glass.clone());
+        let clicked = glass.clone();
         let focus = self.focus_handle.or_else(|| {
             self.tab_stop.then(|| {
                 window
@@ -208,7 +230,7 @@ impl RenderOnce for ToggleSwitch {
             .when_some(focus, |el, handle| el.track_focus(&handle))
             .relative()
             .flex_none()
-            .w(sizes.width)
+            .w(width)
             .min_h(SETTINGS.toggle_min_height)
             .flex()
             .items_center()
@@ -221,8 +243,11 @@ impl RenderOnce for ToggleSwitch {
                             event,
                             ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter
                         );
+                        let dragged = !event.is_keyboard()
+                            && clicked.as_ref().is_some_and(|glass| glass.dragged(cx));
                         if let Some(handler) = &on_click
                             && !entered
+                            && !dragged
                         {
                             handler(!checked, window, cx);
                         }
@@ -233,51 +258,89 @@ impl RenderOnce for ToggleSwitch {
                             cx.stop_propagation();
                         }
                     })
+                    .when_some(on_drag, |el, (handler, glass)| {
+                        draggable(el, checked, handler, glass)
+                    })
             })
             .child(
-                div()
-                    .relative()
-                    .w(sizes.width)
-                    .h(sizes.height)
-                    .rounded(sizes.height * 0.5)
-                    .border(sizes.border)
-                    .border_color(track_border)
-                    .bg(track_bg)
-                    .when(enabled, |el| {
-                        el.hover(move |s| {
-                            if checked {
-                                s.opacity(0.9)
-                            } else {
-                                s.bg(hover_bg)
-                            }
+                match &glass {
+                    Some(glass) => div()
+                        .relative()
+                        .w(width)
+                        .h(sizes.height)
+                        .child(glass.view()),
+                    None => div()
+                        .relative()
+                        .w(sizes.width)
+                        .h(sizes.height)
+                        .rounded(sizes.height * 0.5)
+                        .border(sizes.border)
+                        .border_color(track_border)
+                        .bg(track_bg)
+                        .when(enabled, |el| {
+                            el.hover(move |s| {
+                                if checked {
+                                    s.opacity(0.9)
+                                } else {
+                                    s.bg(hover_bg)
+                                }
+                            })
                         })
-                    })
-                    .child(if should_animate {
-                        let start = if checked { off_left } else { on_left };
-                        let end = thumb_left;
-                        let mut thumb = thumb;
-                        let style = thumb.style().clone();
-                        let extent = size(sizes.thumb_width, sizes.thumb_height);
-                        Glide::new(
-                            thumb_id,
-                            duration,
-                            curves::ICON_PACK_SWAP.easing(),
-                            move |progress, area, window, cx| {
-                                let left = start + (end - start) * progress;
-                                let at = Bounds::new(point(left, thumb_top), extent);
-                                paint_box(&style, at, area, window, cx);
-                            },
-                        )
-                        .into_any_element()
-                    } else {
-                        thumb.into_any_element()
-                    })
-                    .when(ring && look.is_some(), |track| {
-                        track.child(FocusRing::new(sizes.height * 0.5))
-                    }),
+                        .child(if should_animate {
+                            let start = if checked { off_left } else { on_left };
+                            let end = thumb_left;
+                            let mut thumb = thumb;
+                            let style = thumb.style().clone();
+                            let extent = size(sizes.thumb_width, sizes.thumb_height);
+                            Glide::new(
+                                thumb_id,
+                                duration,
+                                curves::ICON_PACK_SWAP.easing(),
+                                move |progress, area, window, cx| {
+                                    let left = start + (end - start) * progress;
+                                    let at = Bounds::new(point(left, thumb_top), extent);
+                                    paint_box(&style, at, area, window, cx);
+                                },
+                            )
+                            .into_any_element()
+                        } else {
+                            thumb.into_any_element()
+                        }),
+                }
+                .when(ring && look.is_some(), |track| {
+                    track.child(FocusRing::new(sizes.height * 0.5))
+                }),
             )
             .when(ring && look.is_none(), |el| {
                 el.child(FocusRing::new(FOCUS_RADIUS).margin(FOCUS_INLINE, FOCUS_BLOCK))
             })
     }
+}
+
+/// Lets the pointer hold a glass thumb and drag it to the other side.
+fn draggable(
+    control: Stateful<Div>,
+    checked: bool,
+    handler: ToggleHandler,
+    glass: GlassSwitch,
+) -> Stateful<Div> {
+    let held = glass.clone();
+    let settle = Rc::new(move |window: &mut Window, cx: &mut App| {
+        if let Some(side) = glass.release(cx)
+            && side != checked
+        {
+            handler(side, window, cx);
+        }
+    });
+    let outside = Rc::clone(&settle);
+    control
+        .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
+            held.press(event.position.x, cx);
+        })
+        .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, window, cx| {
+            settle(window, cx);
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, window, cx| {
+            outside(window, cx);
+        })
 }

@@ -281,6 +281,11 @@ impl RevealController {
             return;
         }
         self.sync_interaction(input);
+        if self.rests_on_chrome(frame, session, snapshot, elapsed, cx) {
+            #[cfg(windows)]
+            input.pointer_rest.set(None);
+            return;
+        }
 
         let Some(reading) = Self::read(
             frame,
@@ -402,6 +407,52 @@ impl RevealController {
                 s.set_reveal_targets(next_sidebar, next_toolbar, cx);
             });
         }
+    }
+
+    /// Whether the pointer is over docked chrome with nothing to reveal, hide or
+    /// follow. Finding the window under it is the costly part of a look, and
+    /// here no answer changes anything.
+    ///
+    /// A pointer over the page takes the full look, which lets the moves after
+    /// it pass ([`Self::rest`]).
+    fn rests_on_chrome(
+        &self,
+        frame: NativeWindow,
+        session: &Entity<ShellSession>,
+        snapshot: &RefCell<ShellSnapshot>,
+        elapsed: Elapsed,
+        cx: &App,
+    ) -> bool {
+        let timed =
+            elapsed.caption || elapsed.outside || elapsed.horizontal != HorizontalLeave::None;
+        // The trace names what holds a reveal, which takes the full look.
+        if timed || log::log_enabled!(log::Level::Debug) {
+            return false;
+        }
+        let snap = snapshot.borrow();
+        let session = session.read(cx);
+        let layout = session.layout();
+        if snap.url_drag_active
+            || !self.tracker.borrow().settled(&layout)
+            || session.pointer_followed(cx)
+        {
+            return false;
+        }
+        let scale = snap.window.scale_factor;
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        platform::cursor_position()
+            .and_then(|screen| platform::screen_to_client(frame, screen))
+            .is_some_and(|cursor| {
+                let point = Point {
+                    x: cursor.x as f32 / scale,
+                    y: cursor.y as f32 / scale,
+                };
+                layout.sidebar.contains(point) || layout.toolbar.contains(point)
+            })
     }
 
     /// Where the pointer can go before a reveal has to look at it again.

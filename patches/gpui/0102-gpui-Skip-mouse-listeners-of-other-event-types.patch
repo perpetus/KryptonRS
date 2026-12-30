@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 22:51:59 +0530
+Subject: [PATCH 102/104] gpui: Skip mouse listeners of other event types
+
+A mouse move called every listener of the frame twice, those for presses,
+releases and scrolls included, only for each to find that the event is not its
+own. The type is stored beside the listener and compared before the call.
+---
+ .../src/fast/beyond_window/outside_press.rs   | 21 +++++---
+ crates/gpui/src/window.rs                     | 48 +++++++++++++------
+ 2 files changed, 48 insertions(+), 21 deletions(-)
+
+diff --git a/crates/gpui/src/fast/beyond_window/outside_press.rs b/crates/gpui/src/fast/beyond_window/outside_press.rs
+index 58c94e7c8..6d90cb109 100644
+--- a/crates/gpui/src/fast/beyond_window/outside_press.rs
++++ b/crates/gpui/src/fast/beyond_window/outside_press.rs
+@@ -11,7 +11,7 @@
+ //! position and its other listeners — a text field's selection, a
+ //! window-level listener — see nothing of it.
+ 
+-use std::mem;
++use std::{any::TypeId, mem};
+ 
+ use crate::{
+     App, DispatchEventResult, DispatchPhase, Modifiers, MouseButton, MouseDownEvent, PlatformInput,
+@@ -68,12 +68,16 @@ pub(crate) fn dispatch(
+     // position come back unchanged afterwards.
+     let hit_test = mem::replace(&mut window.mouse_hit_test, HitTest::default());
+     let position = mem::replace(&mut window.mouse_position, press.position);
++    let event_type = TypeId::of::<MouseDownEvent>();
+     let mut listeners = mem::take(&mut window.rendered_frame.mouse_listeners);
+     let event: &dyn std::any::Any = press;
+     'capture: for range in &ranges {
+-        for listener in &mut listeners[range.clone()] {
+-            if let Some(listener) = listener.as_mut() {
+-                listener(event, DispatchPhase::Capture, window, cx);
++        for entry in &mut listeners[range.clone()] {
++            if let Some(entry) = entry.as_mut() {
++                if entry.event_type != event_type {
++                    continue;
++                }
++                (entry.listener)(event, DispatchPhase::Capture, window, cx);
+                 if !cx.propagate_event {
+                     break 'capture;
+                 }
+@@ -82,9 +86,12 @@ pub(crate) fn dispatch(
+     }
+     if cx.propagate_event {
+         'bubble: for range in ranges.iter().rev() {
+-            for listener in listeners[range.clone()].iter_mut().rev() {
+-                if let Some(listener) = listener.as_mut() {
+-                    listener(event, DispatchPhase::Bubble, window, cx);
++            for entry in listeners[range.clone()].iter_mut().rev() {
++                if let Some(entry) = entry.as_mut() {
++                    if entry.event_type != event_type {
++                        continue;
++                    }
++                    (entry.listener)(event, DispatchPhase::Bubble, window, cx);
+                     if !cx.propagate_event {
+                         break 'bubble;
+                     }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 61262b174..3233d3b15 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -762,6 +762,11 @@ type FrameCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
+ pub(crate) type AnyMouseListener =
+     Box<dyn FnMut(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static>;
+ 
++pub(crate) struct RegisteredMouseListener {
++    pub(crate) event_type: TypeId,
++    pub(crate) listener: AnyMouseListener,
++}
++
+ #[derive(Clone)]
+ pub(crate) struct CursorStyleRequest {
+     pub(crate) hitbox_id: Option<HitboxId>,
+@@ -1073,7 +1078,7 @@ pub(crate) struct Frame {
+     pub(crate) window_active: bool,
+     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
+     pub(crate) accessed_element_states: Vec<(GlobalElementId, TypeId)>,
+-    pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
++    pub(crate) mouse_listeners: Vec<Option<RegisteredMouseListener>>,
+     pub(crate) dispatch_tree: DispatchTree,
+     pub(crate) scene: Scene,
+     pub(crate) fast_composition_starts: crate::fast::composition::SurfaceStarts,
+@@ -7013,13 +7018,21 @@ impl Window {
+     ) {
+         self.invalidator.debug_assert_paint();
+ 
+-        self.next_frame.mouse_listeners.push(Some(Box::new(
+-            move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
+-                if let Some(event) = event.downcast_ref() {
+-                    listener(event, phase, window, cx)
+-                }
+-            },
+-        )));
++        self.next_frame
++            .mouse_listeners
++            .push(Some(RegisteredMouseListener {
++                event_type: TypeId::of::<Event>(),
++                listener: Box::new(
++                    move |event: &dyn Any,
++                          phase: DispatchPhase,
++                          window: &mut Window,
++                          cx: &mut App| {
++                        if let Some(event) = event.downcast_ref() {
++                            listener(event, phase, window, cx)
++                        }
++                    },
++                ),
++            }));
+     }
+ 
+     /// Register a key event listener on this node for the next frame. The type of event
+@@ -7576,13 +7589,17 @@ impl Window {
+             return;
+         }
+ 
++        let event_type = event.type_id();
+         let mut mouse_listeners = mem::take(&mut self.rendered_frame.mouse_listeners);
+ 
+         // Capture phase, events bubble from back to front. Handlers for this phase are used for
+         // special purposes, such as detecting events outside of a given Bounds.
+-        for listener in &mut mouse_listeners {
+-            let listener = listener.as_mut().unwrap();
+-            listener(event, DispatchPhase::Capture, self, cx);
++        for entry in &mut mouse_listeners {
++            let entry = entry.as_mut().unwrap();
++            if entry.event_type != event_type {
++                continue;
++            }
++            (entry.listener)(event, DispatchPhase::Capture, self, cx);
+             if !cx.propagate_event {
+                 break;
+             }
+@@ -7590,9 +7607,12 @@ impl Window {
+ 
+         // Bubble phase, where most normal handlers do their work.
+         if crate::fast::composition::bubble_mouse(self, event, cx) {
+-            for listener in mouse_listeners.iter_mut().rev() {
+-                let listener = listener.as_mut().unwrap();
+-                listener(event, DispatchPhase::Bubble, self, cx);
++            for entry in mouse_listeners.iter_mut().rev() {
++                let entry = entry.as_mut().unwrap();
++                if entry.event_type != event_type {
++                    continue;
++                }
++                (entry.listener)(event, DispatchPhase::Bubble, self, cx);
+                 if !cx.propagate_event {
+                     break;
+                 }

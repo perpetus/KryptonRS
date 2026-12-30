@@ -33,8 +33,11 @@ use kr_core::{
 use kr_ui::{ActiveTheme as _, tokens::chrome::Radii};
 
 use crate::{
-    ShellSession, chrome::tooltip::tooltip_dismiss, host::ChromeSurface,
+    ShellSession,
+    chrome::tooltip::tooltip_dismiss,
+    host::ChromeSurface,
     settings::privacy::ConfirmationFocus,
+    sync::{Place, SyncPanel},
 };
 
 mod card;
@@ -100,6 +103,7 @@ pub(crate) struct OnboardingView {
     privacy: Rc<PrivacyFeatureRows>,
     privacy_revision: Option<u64>,
     expanded: Expanded,
+    sync: Entity<SyncPanel>,
     confirmation: Option<Confirmation>,
     /// The newest layout change, and whether its outline is still settling.
     morph: (u32, bool),
@@ -156,6 +160,16 @@ impl OnboardingView {
             // Layout changes only reach the session itself.
             cx.observe(&session, |_, _, cx| cx.notify()),
         ];
+        let sync = {
+            let view = cx.weak_entity();
+            let place = Place::Setup(Rc::new(move |window, cx| {
+                drop(view.update(cx, |view, cx| {
+                    view.focus_control(Control::Primary, window, cx);
+                }));
+            }));
+            let session = session.downgrade();
+            cx.new(|cx| SyncPanel::new(session, place, cx))
+        };
         Self {
             session,
             root: cx.focus_handle(),
@@ -173,6 +187,7 @@ impl OnboardingView {
             privacy: Rc::default(),
             privacy_revision: None,
             expanded: Expanded::default(),
+            sync,
             confirmation: None,
             morph: (0, false),
             focused: None,
@@ -399,6 +414,7 @@ impl OnboardingView {
             return;
         }
         let focused = self.controls.find(|handle| handle.is_focused(window));
+        let typing = self.sync.read(cx).typing(window, cx);
         if key == "tab" && !modifiers.control && !modifiers.alt && !modifiers.platform {
             if modifiers.shift {
                 window.focus_prev(cx);
@@ -406,7 +422,7 @@ impl OnboardingView {
                 window.focus_next(cx);
             }
         } else if key == "escape" && plain {
-            if !event.is_held {
+            if !event.is_held && !self.leave_sync(typing, window, cx) {
                 self.act(OnboardingAction::Skip, cx);
             }
         } else if key == "left" && modifiers.alt && !modifiers.control && !modifiers.shift {
@@ -421,10 +437,22 @@ impl OnboardingView {
             if !event.is_held && !elsewhere && !focused.is_some_and(Control::is_button) {
                 self.press_primary(cx);
             }
-        } else if key != "space" || !plain {
+        } else if key != "space" || !plain || typing {
             return;
         }
         cx.stop_propagation();
+    }
+
+    /// Escape steps out of what the sync step has open before it skips setup.
+    fn leave_sync(&mut self, typing: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let sync = self.sync.clone();
+        if sync.update(cx, |panel, cx| panel.close_question(window, cx)) {
+            return true;
+        }
+        if typing {
+            self.focus_control(Control::Primary, window, cx);
+        }
+        typing
     }
 
     fn press_primary(&self, cx: &mut Context<Self>) {
@@ -513,6 +541,7 @@ impl OnboardingView {
             OnboardingStep::Ignition
             | OnboardingStep::Shape
             | OnboardingStep::Color
+            | OnboardingStep::Sync
             | OnboardingStep::DefaultBrowser
             | OnboardingStep::Ready => None,
         });
@@ -805,6 +834,7 @@ impl OnboardingView {
                 let parts = CardParts {
                     stage,
                     expanded: &self.expanded,
+                    sync: &self.sync,
                     widths,
                     lifted,
                     can_request_default: steps::can_request_default(vm.flow),

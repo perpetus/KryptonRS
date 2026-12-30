@@ -8,6 +8,7 @@ use crate::metrics::theme as tokens;
 use crate::model::{
     appearance::{AppearanceFlag, AppearancePrefs, IconPack, MenuMaterialKind, WindowMaterialKind},
     appearance_controls::AppearanceControls,
+    glass::wants_live_glass,
     window::WindowFlag,
     workspace_theme::WorkspaceTheme,
 };
@@ -88,7 +89,7 @@ pub fn present_theme<'a>(
         )
     };
     ThemePresentation {
-        menu_material: prefs.menu_material,
+        menu_material: present_menu_material(chrome, prefs),
         icon_pack: prefs.icon_pack,
         incognito: theme.incognito,
         workspace,
@@ -102,6 +103,22 @@ pub fn present_theme<'a>(
         gradient_end,
         accent,
         customization: prefs.customization,
+    }
+}
+
+/// Glass needs something to look through, so a solid menu gets acrylic
+/// beneath its glass.
+const fn present_menu_material(
+    chrome: &WindowChromeState,
+    prefs: &AppearancePrefs,
+) -> MenuMaterialKind {
+    let glass = wants_live_glass(prefs.glass_mode)
+        && chrome.window_transparency
+        && !chrome.theme.high_contrast;
+    if glass && matches!(prefs.menu_material, MenuMaterialKind::Solid) {
+        MenuMaterialKind::Acrylic
+    } else {
+        prefs.menu_material
     }
 }
 

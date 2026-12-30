@@ -21,18 +21,19 @@ pub(super) fn compute_vertical_layout(
     input: ShellLayoutInput,
 ) {
     let metrics = input.look.metrics();
-    let titlebar = resolve_title_bar(input.native_titlebar, input.look);
+    let titlebar = resolve_title_bar(input.native_titlebar, input.look, input.system_look);
     let drawn = titlebar.source == CaptionSource::Interface;
     let flags = prefs.flags;
     let client = client_bounds(window);
     layout.look = input.look;
+    layout.system_look = input.system_look;
     layout.native_titlebar = titlebar;
     layout.sidebar_on_right = flags.has(LayoutFlag::SidebarRight);
     layout.toolbar_layout = browser_layout_of(flags);
     let single = layout.toolbar_layout == ToolbarLayout::Single;
     // Whether the window buttons are on the sidebar's side of the window.
     let captions_by_sidebar = if drawn {
-        metrics.captions_leading != layout.sidebar_on_right
+        input.system_look.metrics().captions_leading != layout.sidebar_on_right
     } else {
         layout.sidebar_on_right
     };
@@ -266,7 +267,8 @@ pub(super) fn compute_vertical_layout(
     }
     place_compact_surfaces(layout, client, flags, input.show_shadows);
     let controls = if drawn && has_toolbar && layout.toolbar_visible {
-        layout.captions = DrawnCaptions::in_bar(CaptionHome::Toolbar, layout.toolbar, metrics);
+        layout.captions =
+            DrawnCaptions::in_bar(CaptionHome::Toolbar, layout.toolbar, input.system_look);
         layout.toolbar_controls = beside_captions(layout.toolbar, titlebar);
         layout.toolbar_controls
     } else {
@@ -312,7 +314,7 @@ pub(super) fn compute_vertical_layout(
             .max(layout.caption_strip.height);
         if drawn {
             layout.captions =
-                DrawnCaptions::in_bar(CaptionHome::Strip, layout.caption_strip, metrics);
+                DrawnCaptions::in_bar(CaptionHome::Strip, layout.caption_strip, input.system_look);
         }
     }
     if captions_in_sidebar {
@@ -376,7 +378,8 @@ pub(super) fn compute_vertical_layout(
 /// when the header's own buttons need the width.
 fn place_captions_in_sidebar(layout: &mut ShellLayout, metrics: &ChromeMetrics) {
     let header_width = 2.0 * metrics.sidebar_padding + 5.0 * metrics.button_extent();
-    let shares_header = layout.sidebar.width >= header_width + metrics.caption_inset();
+    let caption_inset = layout.system_look.metrics().caption_inset();
+    let shares_header = layout.sidebar.width >= header_width + caption_inset;
     let height = if shares_header {
         layout.chrome_row_height
     } else {
@@ -388,5 +391,5 @@ fn place_captions_in_sidebar(layout: &mut ShellLayout, metrics: &ChromeMetrics) 
         height,
         ..layout.sidebar
     };
-    layout.captions = DrawnCaptions::in_bar(CaptionHome::Sidebar, row, metrics);
+    layout.captions = DrawnCaptions::in_bar(CaptionHome::Sidebar, row, layout.system_look);
 }

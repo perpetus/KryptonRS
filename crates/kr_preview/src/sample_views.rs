@@ -53,6 +53,7 @@ impl SampleView {
             "setup" => Self::Setup(OnboardingStep::Ignition),
             "setup-shape" => Self::Setup(OnboardingStep::Shape),
             "setup-color" => Self::Setup(OnboardingStep::Color),
+            "setup-sync" => Self::Setup(OnboardingStep::Sync),
             "setup-search" => Self::Setup(OnboardingStep::Search),
             "setup-privacy" => Self::Setup(OnboardingStep::Privacy),
             "setup-default" => Self::Setup(OnboardingStep::DefaultBrowser),

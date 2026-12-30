@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 18:10:47 +0530
-Subject: [PATCH 100/101] wayland: Let the host move the keyboard past open
+Subject: [PATCH 100/104] wayland: Let the host move the keyboard past open
  popups
 
 The latest popup that takes the keyboard kept it over whatever the host chose

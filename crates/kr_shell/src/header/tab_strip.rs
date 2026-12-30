@@ -186,7 +186,7 @@ impl HorizontalTabStrip {
             escape_subscription: None,
             activation_subscription: None,
             tab_ellipsis: EllipsisCache::with_capacity(64),
-            title_fade_cache: FadeTextCache::with_capacity(64),
+            title_fade_cache: FadeTextCache::with_capacity(256),
             closing: HorizontalTabClosing::default(),
             closing_bounds: Rc::new(RefCell::new(None)),
             width_motion: TabWidthAnimator::default(),

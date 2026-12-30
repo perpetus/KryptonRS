@@ -18,6 +18,8 @@ pub enum OnboardingStep {
     Privacy,
     DefaultBrowser,
     Ready,
+    /// Asked after [`Self::Import`]. Last here because the browser numbers it so.
+    Sync,
 }
 
 impl Flag for OnboardingStep {
@@ -27,7 +29,7 @@ impl Flag for OnboardingStep {
 }
 
 /// The number of steps in the first-run flow.
-pub const ONBOARDING_STEP_COUNT: usize = OnboardingStep::Ready as usize + 1;
+pub const ONBOARDING_STEP_COUNT: usize = OnboardingStep::Sync as usize + 1;
 
 /// Navigation or completion intent for the current onboarding step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +113,7 @@ pub struct OnboardingCapabilities {
     pub search: bool,
     pub privacy: bool,
     pub default_browser: bool,
+    pub sync: bool,
 }
 
 /// Chrome elements an answer can land on, in window client DIPs.

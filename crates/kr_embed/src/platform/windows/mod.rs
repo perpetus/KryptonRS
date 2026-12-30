@@ -8,6 +8,7 @@ pub(crate) mod hosted_window;
 pub(crate) mod input;
 pub(crate) mod native_titlebar;
 pub(crate) mod popup_backdrop;
+mod reveal_material;
 pub(crate) mod runtime;
 pub(crate) mod settings_window;
 pub(crate) mod tool_window;

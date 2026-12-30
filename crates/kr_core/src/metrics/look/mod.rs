@@ -33,6 +33,7 @@ pub struct ChromeMetrics {
     pub button_size: f32,
     pub button_margin: f32,
     /// The width of each window button's cell in a row that the interface draws.
+    /// Window buttons follow the desktop, not the chosen look.
     pub caption_button_width: f32,
     /// The room between the cells and their side of the bar.
     pub caption_edge: f32,

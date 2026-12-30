@@ -24,16 +24,19 @@ use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, PostMessageW,
     RegisterClassW, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SetWindowLongPtrW, SystemParametersInfoW, WM_APP, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
-    WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    SetWindowLongPtrW, SystemParametersInfoW, WM_APP, WM_POWERBROADCAST, WM_SETTINGCHANGE,
+    WM_SYSCOLORCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{IInspectable, PCWSTR, w};
+
+use crate::energy_saver::{self, EnergySaverWatch};
 
 const WINDOW_CLASS: PCWSTR = w!("KryptonRsSystemThemeListener");
 const WM_APP_THEME_CHANGED: u32 = WM_APP + 1;
 const WM_APP_MOTION_CHANGED: u32 = WM_APP + 2;
 const WM_APP_BACKDROP_STATE_CHANGED: u32 = WM_APP + 3;
 const WM_APP_ADVANCED_EFFECTS_CHANGED: u32 = WM_APP + 4;
+const WM_APP_GLASS_CHANGED: u32 = WM_APP + 5;
 
 /// Controls whether Windows colour broadcasts overwrite `kr_ui`'s light/dark appearance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,6 +79,14 @@ pub(crate) fn notify_backdrop_state_changed() {
     }
 }
 
+/// Wakes the UI thread to take up what the glass thread finished.
+pub(crate) fn notify_glass_changed() {
+    let raw_hwnd = LISTENER_HWND.load(Ordering::Acquire);
+    if raw_hwnd != 0 {
+        post_signal(raw_hwnd, WM_APP_GLASS_CHANGED);
+    }
+}
+
 struct ListenerState {
     mode: SystemThemeMode,
     executor: ForegroundExecutor,
@@ -89,6 +100,7 @@ struct SystemThemeWatcher {
     colors_token: Option<i64>,
     motion_token: Option<i64>,
     effects_token: Option<i64>,
+    energy_saver: Option<EnergySaverWatch>,
     state_ptr: *mut ListenerState,
 }
 
@@ -105,6 +117,7 @@ impl Drop for SystemThemeWatcher {
         if let Some(token) = self.effects_token.take() {
             drop(self.settings.RemoveAdvancedEffectsEnabledChanged(token));
         }
+        self.energy_saver = None;
         LISTENER_HWND.store(0, Ordering::Release);
         if !self.hwnd.0.is_null() {
             // SAFETY: Clearing `GWLP_USERDATA` before `DestroyWindow` ensures the
@@ -145,9 +158,9 @@ pub(crate) fn init(mode: SystemThemeMode, cx: &mut App) {
         }
     };
 
-    let initial_colors = read_system_colors(&settings);
-    update_system_colors(initial_colors, cx);
+    // The colours carry this setting along.
     store_advanced_effects(&settings);
+    update_system_colors(read_system_colors(&settings), cx);
     if let Ok(animations_enabled) = settings.AnimationsEnabled() {
         cx.set_reduce_motion(!animations_enabled);
     }
@@ -229,6 +242,7 @@ pub(crate) fn init(mode: SystemThemeMode, cx: &mut App) {
         colors_token,
         motion_token,
         effects_token,
+        energy_saver: EnergySaverWatch::new(hwnd),
         state_ptr,
     });
 }
@@ -296,7 +310,7 @@ unsafe extern "system" fn window_proc(
     // only freed after `GWLP_USERDATA` is zeroed and `DestroyWindow` finishes.
     if let Some(state) = unsafe { state_ptr.as_ref() } {
         match msg {
-            WM_APP_THEME_CHANGED | WM_SYSCOLORCHANGE => {
+            WM_APP_THEME_CHANGED | WM_SYSCOLORCHANGE | WM_POWERBROADCAST => {
                 dispatch_color_refresh(state);
             }
             WM_APP_MOTION_CHANGED => {
@@ -304,6 +318,9 @@ unsafe extern "system" fn window_proc(
             }
             WM_APP_BACKDROP_STATE_CHANGED => {
                 dispatch_backdrop_state_change(state);
+            }
+            WM_APP_GLASS_CHANGED => {
+                dispatch_glass_change(state);
             }
             WM_APP_ADVANCED_EFFECTS_CHANGED => {
                 store_advanced_effects(&state.settings);
@@ -393,6 +410,28 @@ fn dispatch_backdrop_state_change(state: &ListenerState) {
         .detach();
 }
 
+/// Reads the system's colours and settings again, after glass turned out to be
+/// unavailable.
+pub(crate) fn refresh_system_colors(cx: &mut App) {
+    let settings = cx
+        .try_global::<SystemThemeWatcher>()
+        .map(|watcher| watcher.settings.clone());
+    if let Some(settings) = settings {
+        update_system_colors(read_system_colors(&settings), cx);
+        crate::winappsdk::sync_open_backdrops(cx);
+    }
+}
+
+fn dispatch_glass_change(state: &ListenerState) {
+    let async_app = state.async_app.clone();
+    state
+        .executor
+        .spawn(async move {
+            async_app.update(crate::glass::reconcile);
+        })
+        .detach();
+}
+
 fn read_system_colors(settings: &UISettings) -> SystemColors {
     let high_contrast = query_high_contrast();
     let accent = read_ui_color(settings, UIColorType::Accent);
@@ -407,6 +446,8 @@ fn read_system_colors(settings: &UISettings) -> SystemColors {
     SystemColors {
         high_contrast,
         advanced_effects: advanced_effects_enabled(),
+        glass_unavailable: !crate::glass::supported(),
+        energy_saver: energy_saver::is_on(),
         accent,
         foreground,
         background,

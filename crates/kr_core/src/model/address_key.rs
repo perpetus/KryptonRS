@@ -12,6 +12,8 @@ pub enum AddressKey {
     Escape,
     DeleteMatch,
     Control,
+    /// Pressed at the start of the text, where it removes the site before it.
+    Backspace,
 }
 
 /// Modifiers that change how the address field handles a key.

@@ -159,7 +159,7 @@ impl SpacesSection {
             session: weak,
             spaces: LibrarySpaces::default(),
             cards: HashMap::new(),
-            titles: RefCell::new(FadeTextCache::with_capacity(64)),
+            titles: RefCell::new(FadeTextCache::with_capacity(256)),
             folders: HashMap::new(),
             renaming: None,
             icon_picker,

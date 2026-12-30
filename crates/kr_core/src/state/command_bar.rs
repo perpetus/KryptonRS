@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use crate::{
     core::geometry::Rect,
     model::{
-        address::{AddressSelection, address_text_length},
+        address::{AddressKeyword, AddressSelection, address_text_length},
         containers::ContainerChoice,
         navigation::Disposition,
         suggestions::{Suggestion, SuggestionKey},
@@ -34,6 +34,8 @@ pub struct CommandBarState {
     /// The bar of a page in a split that this field covers, in the browser window.
     pub anchor: Option<Rect>,
     pub text: String,
+    /// The site the text is searched on in place of the default engine.
+    pub keyword: Option<AddressKeyword>,
     pub select_all: bool,
     pub selection: AddressSelection,
     pub edit_revision: u64,
@@ -73,6 +75,7 @@ impl Default for CommandBarState {
             automatic_focus: None,
             anchor: None,
             text: String::new(),
+            keyword: None,
             select_all: false,
             selection: AddressSelection::default(),
             edit_revision: 0,
@@ -120,6 +123,7 @@ impl CommandBarState {
         self.awaiting_first_batch = true;
         self.automatic_focus = automatic_focus;
         self.text = text;
+        self.keyword = None;
         self.select_all = select_all;
         let length = address_text_length(self.text.as_bytes(), None).unwrap_or_default();
         self.selection = AddressSelection {
@@ -166,6 +170,7 @@ impl CommandBarState {
             self.launcher = false;
             self.container = None;
             self.tab_search = false;
+            self.keyword = None;
             self.clear_suggestions();
         }
     }
@@ -222,10 +227,11 @@ impl CommandBarState {
         self.browser_edits = self.browser_edits.wrapping_add(1);
     }
 
-    /// Whether the person has typed nothing, whatever the browser shows.
+    /// Whether the person has typed nothing, whatever the browser shows. A
+    /// site before the text was typed too.
     #[must_use]
     pub fn nothing_typed(&self) -> bool {
-        self.untyped.unwrap_or(self.text.is_empty())
+        self.keyword.is_none() && self.untyped.unwrap_or(self.text.is_empty())
     }
 
     /// Whether the browser completed the typed text, and the rest is selected.
@@ -334,6 +340,17 @@ impl CommandBarState {
     #[must_use]
     pub fn replaced_suggestions(&self) -> &[Suggestion] {
         &self.replaced
+    }
+
+    /// Whether a row of the batch that is on screen finishes the typed text.
+    #[must_use]
+    pub fn completes(&self, generation: u64, index: usize) -> bool {
+        let shown = if generation == self.generation {
+            &self.suggestions
+        } else {
+            &self.replaced
+        };
+        shown.get(index).is_some_and(|row| row.completes)
     }
 
     /// The highlighted position among the displayed rows. Unlike the

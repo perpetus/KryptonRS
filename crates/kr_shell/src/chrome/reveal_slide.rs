@@ -9,7 +9,10 @@ use std::{sync::Once, time::Duration};
 
 use gpui::{CompositorMotion, CompositorMotionKey, Context, Pixels, Point, Task, Window, point};
 
-use super::reveal::{ChromeRevealState, RevealSample};
+use super::{
+    reveal::{ChromeRevealState, RevealSample},
+    reveal_material::RevealMaterial,
+};
 
 /// Intervals between the keys that stand in for the slide's curve.
 const INTERVALS: u16 = 32;
@@ -24,6 +27,8 @@ pub(crate) trait SlidingReveal: Sized + 'static {
 pub(crate) struct RevealSlide {
     /// The window holds this reveal and nothing else, so it may move as one.
     pub(crate) owns_window: bool,
+    /// The bar's native material, which the slide takes along.
+    pub(crate) material: RevealMaterial,
     /// Wakes the view once the slide ends. Set only while the compositor has it.
     running: Option<Task<()>>,
     /// A transition started and hasn't been drawn yet.
@@ -64,6 +69,7 @@ impl RevealSlide {
         let started = std::mem::take(&mut self.pending);
         if !sample.visible {
             // The window is empty, so where its surfaces rest doesn't show.
+            self.material.hide();
             self.running = None;
             self.drawn = 0.0;
             return 0.0;
@@ -97,31 +103,18 @@ impl RevealSlide {
             return;
         };
         let remaining = reveal.remaining();
-        let mut index = 0_u16;
-        let keys: [CompositorMotionKey; INTERVALS as usize + 1] = std::array::from_fn(|_| {
-            let time = f32::from(index) / f32::from(INTERVALS);
-            index += 1;
-            CompositorMotionKey {
-                time,
-                offset: hidden * (1.0 - reveal.progress_in(remaining.mul_f32(time))),
-                scale: 1.0,
-                opacity: 1.0,
-                rotation_degrees: 0.0,
-            }
-        });
+        let keys = slide_keys(reveal, hidden);
+        let motion = || CompositorMotion {
+            keys: &keys,
+            center: point(Pixels::ZERO, Pixels::ZERO),
+            duration: remaining,
+        };
         self.displaced = true;
-        let played = composition.play_window_motion(
-            CompositorMotion {
-                keys: &keys,
-                center: point(Pixels::ZERO, Pixels::ZERO),
-                duration: remaining,
-            },
-            interrupts,
-        );
-        if let Err(error) = played {
+        if let Err(error) = composition.play_window_motion(motion(), interrupts) {
             report_fallback(&error);
             return;
         }
+        self.material.play_slide(&motion());
         self.running = Some(cx.spawn(async move |view, cx| {
             let mut left = remaining;
             while !left.is_zero() {
@@ -138,6 +131,17 @@ impl RevealSlide {
         }));
     }
 
+    /// Lets a material that began to show join the running slide.
+    pub(crate) fn carry_material(&self, reveal: &ChromeRevealState, hidden: Point<Pixels>) {
+        if self.running() {
+            self.material.play_slide(&CompositorMotion {
+                keys: &slide_keys(reveal, hidden),
+                center: point(Pixels::ZERO, Pixels::ZERO),
+                duration: reveal.remaining(),
+            });
+        }
+    }
+
     /// Leaves the reveal to a motion that isn't a slide.
     pub(crate) fn stop(&mut self, window: &Window) {
         self.pending = false;
@@ -147,9 +151,11 @@ impl RevealSlide {
     }
 
     fn rest(&mut self, window: &Window) {
-        if std::mem::take(&mut self.displaced)
-            && let Some(composition) = window.window_composition()
-        {
+        if !std::mem::take(&mut self.displaced) {
+            return;
+        }
+        self.material.stop_slide();
+        if let Some(composition) = window.window_composition() {
             drop(
                 composition
                     .stop_window_motion()
@@ -157,6 +163,26 @@ impl RevealSlide {
             );
         }
     }
+}
+
+/// The rest of the reveal's transition, as offsets from the chrome's place.
+fn slide_keys(
+    reveal: &ChromeRevealState,
+    hidden: Point<Pixels>,
+) -> [CompositorMotionKey; INTERVALS as usize + 1] {
+    let remaining = reveal.remaining();
+    let mut index = 0_u16;
+    std::array::from_fn(|_| {
+        let time = f32::from(index) / f32::from(INTERVALS);
+        index += 1;
+        CompositorMotionKey {
+            time,
+            offset: hidden * (1.0 - reveal.progress_in(remaining.mul_f32(time))),
+            scale: 1.0,
+            opacity: 1.0,
+            rotation_degrees: 0.0,
+        }
+    })
 }
 
 fn report_fallback(error: &dyn std::fmt::Display) {

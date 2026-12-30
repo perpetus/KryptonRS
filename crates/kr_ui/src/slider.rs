@@ -3,6 +3,8 @@
 //! Matches KryptonUI's `SetMediaSliderResources` proportions (`track = height`,
 //! `thumb = 2 * height`, `hit_target = 4 * height`) while allowing Settings and
 //! Theme Editor controls to override track/fill/thumb colours and height.
+//!
+//! With liquid glass on, the track and thumb are a [`GlassSlider`].
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,8 +16,9 @@ use gpui::{
     div, px,
 };
 
-use crate::ActiveTheme as _;
+use crate::tokens::glass_controls::{COMPACT_SLIDER_HEIGHT, COMPACT_SLIDER_TRACK};
 use crate::tokens::library::MEDIA_CONTROLS;
+use crate::{ActiveTheme as _, GlassSlider};
 
 /// Callback invoked whenever the user scrubs or steps the slider (`0.0..=1.0`).
 type SliderChangeHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
@@ -101,16 +104,19 @@ impl Slider {
 struct SliderDragState {
     dragging: Cell<bool>,
     bounds: Cell<Option<Bounds<Pixels>>>,
+    /// How far the thumb's centre stays from either end.
+    inset: Cell<Pixels>,
 }
 
 impl SliderDragState {
     fn value_for_x(&self, x: Pixels) -> Option<f32> {
         let bounds = self.bounds.get()?;
-        let width: f32 = bounds.size.width.into();
+        let inset = self.inset.get();
+        let width: f32 = (bounds.size.width - inset * 2.0).into();
         if width <= 0.0 {
             return None;
         }
-        let rel: f32 = (x - bounds.origin.x).into();
+        let rel: f32 = (x - bounds.origin.x - inset).into();
         Some((rel / width).clamp(0.0, 1.0))
     }
 }
@@ -124,7 +130,12 @@ impl RenderOnce for Slider {
 
         let track_h = self.track_height;
         let thumb_size = track_h * 2.0;
-        let hit_h = track_h * 4.0;
+        let glass = theme.glass_controls();
+        let hit_h = if glass {
+            COMPACT_SLIDER_HEIGHT
+        } else {
+            track_h * 4.0
+        };
         let track_radius = track_h * 0.5;
         let thumb_radius = thumb_size * 0.5;
         let value = self.value;
@@ -133,6 +144,22 @@ impl RenderOnce for Slider {
             Rc::new(SliderDragState::default())
         });
         let drag = drag_entity.read(cx).clone();
+        let glass = glass.then(|| {
+            let id = (self.id.clone(), "slider-glass");
+            drag.inset
+                .set(GlassSlider::thumb_width(COMPACT_SLIDER_TRACK) / 2.0);
+            GlassSlider::new(
+                id,
+                value,
+                drag.dragging.get(),
+                COMPACT_SLIDER_TRACK,
+                fill_color,
+            )
+        });
+        if glass.is_none() {
+            drag.inset.set(Pixels::ZERO);
+        }
+        let flat = glass.is_none();
 
         let drag_measure = drag.clone();
         let drag_down = drag.clone();
@@ -206,7 +233,7 @@ impl RenderOnce for Slider {
                             drag_paint.dragging.set(false);
                         }
                         let w: f32 = bounds.size.width.into();
-                        if w <= 0.0 {
+                        if w <= 0.0 || !flat {
                             return;
                         }
                         let center_y = bounds.origin.y + bounds.size.height * 0.5;
@@ -255,5 +282,6 @@ impl RenderOnce for Slider {
                 .absolute()
                 .inset_0(),
             )
+            .children(glass)
     }
 }

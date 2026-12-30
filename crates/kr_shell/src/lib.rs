@@ -31,6 +31,7 @@ mod quick_window;
 mod session;
 mod settings;
 mod sidebar;
+mod sync;
 mod tab_preview;
 mod tab_switcher;
 mod toolbar;
@@ -42,6 +43,9 @@ pub use calendar::{init_library_calendar, library_calendar};
 pub use chrome::popup_backdrop::{
     PopupBackdropHandle, PopupBackdropInstaller, PopupBackdropRectPx, PopupBackdropSpec,
     init_popup_backdrop,
+};
+pub use chrome::reveal_material::{
+    RevealMaterialHandle, RevealMaterialInstaller, RevealMaterialSpec, init_reveal_material,
 };
 pub use chrome::window_corners::browser_window_radius;
 pub use chrome_root::{ChromeRoot, ChromeRootEvent, mount_chrome};

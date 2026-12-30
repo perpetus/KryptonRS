@@ -273,6 +273,7 @@ settings-motion-quick = Quick
 settings-chrome-opacity = Opacity
 settings-chrome-opacity-help = Changes how much you can see through the window material.
 settings-containers = Containers
+settings-sync = Sync
 settings-archive-inactive-tabs = Archive inactive tabs
 settings-archive-inactive-tabs-help = Archived tabs move to History › Archive. Pinned tabs, Essentials and tabs in folders stay open.
 settings-archive-never = Never
