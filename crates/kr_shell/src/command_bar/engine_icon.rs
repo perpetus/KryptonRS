@@ -1,4 +1,4 @@
-//! A search engine's icon in the address field.
+//! A search engine's icon in the address field and in its menu.
 
 use std::sync::Arc;
 
@@ -8,13 +8,13 @@ use kr_core::{
     model::browser_services::SearchEngine, presentation::onboarding::icons::onboarding_search_icon,
 };
 use kr_ui::{
-    ActiveTheme as _, OnboardingArtwork,
-    assets::onboarding_artwork,
-    tokens::search::{ENGINE_LETTER_RADIUS, ENGINE_LETTER_SCALE},
+    ActiveTheme as _, OnboardingArtwork, assets::onboarding_artwork,
+    tokens::engine_menu::ENGINE_MENU,
 };
 
 use crate::{ShellSession, chrome::artwork::bundled};
 
+#[derive(Clone)]
 pub(super) enum EngineIcon {
     /// Artwork that ships with the interface.
     Bundled(&'static OnboardingArtwork),
@@ -54,10 +54,10 @@ impl EngineIcon {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(theme.resolve_radius(ENGINE_LETTER_RADIUS))
+                .rounded(theme.resolve_radius(ENGINE_MENU.letter_radius))
                 .bg(theme.palette.pill)
                 .text_color(theme.palette.text)
-                .text_size(size * ENGINE_LETTER_SCALE)
+                .text_size(size * ENGINE_MENU.letter_scale)
                 .line_height(relative(1.0))
                 .child(letter)
                 .into_any_element(),

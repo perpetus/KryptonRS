@@ -5,6 +5,7 @@
 //! (`Flags<Dirty>`) to narrow entity notifications in the same turn, and
 //! executes host effects and drag intents outside the `Store` borrow.
 
+mod address_engine;
 mod appearance_editors;
 mod browser_dialogs;
 mod chrome_text;
@@ -311,6 +312,7 @@ impl ShellSession {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut store = Store::default();
+        store.set_engines_editable(browser.can_choose_search());
         let _first = store.set_system_look(look::desktop_look());
         if let Some(theme) = theme {
             let _initial_theme = store.set_theme(theme);
@@ -3739,7 +3741,6 @@ impl ShellSession {
             capabilities: kr_core::state::settings_state::SettingsCapabilities {
                 workspace_switchable: self.browser.can_switch_space(),
                 workspace_editable: self.browser.can_edit_workspaces(),
-                search_editable: self.browser.can_choose_search(),
                 default_editable: self.browser.can_set_default_browser(),
                 permissions_available: self.browser.can_open_site_settings(),
                 sync_available: self.browser.can_sync(),

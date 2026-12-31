@@ -590,7 +590,7 @@ impl Store {
     pub fn begin_search_engine_change(&mut self, engine: SearchEngineId) -> Option<Changes> {
         if !self.settings.open
             || self.settings.section != SettingsSection::Search
-            || !self.settings.capabilities.search_editable
+            || !self.browser_services.engines_editable
             || !self
                 .browser_settings
                 .supports_control(SettingsControl::Search)

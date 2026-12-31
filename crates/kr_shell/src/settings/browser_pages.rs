@@ -87,7 +87,7 @@ pub(crate) fn render_search(
     if browser.supports_control(SettingsControl::Search) && !engines.is_empty() {
         let managed = services.search_managed() || browser.managed(SettingsControl::Search);
         let pending = browser.pending_engine.is_some();
-        let enabled = panel.state.capabilities.search_editable && !managed && !pending;
+        let enabled = services.engines_editable && !managed && !pending;
         let current = services
             .default_engine()
             .and_then(|id| engines.iter().position(|e| e.id == id));

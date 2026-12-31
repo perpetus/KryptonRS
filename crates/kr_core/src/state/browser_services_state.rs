@@ -9,6 +9,8 @@ use crate::model::browser_services::{DefaultBrowserFlag, SearchEngine, SearchEng
 #[derive(Debug, Default)]
 pub struct BrowserServicesState {
     engines: Vec<SearchEngine>,
+    /// Whether the browser takes a new default engine from this window.
+    pub engines_editable: bool,
     pub default_browser: Flags<DefaultBrowserFlag>,
     pub default_browser_known: bool,
     pub revision: u64,

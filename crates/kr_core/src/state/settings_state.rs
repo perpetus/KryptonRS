@@ -10,7 +10,6 @@ use crate::model::{
 pub struct SettingsCapabilities {
     pub workspace_editable: bool,
     pub workspace_switchable: bool,
-    pub search_editable: bool,
     pub default_editable: bool,
     /// The browser has a Site settings page to open.
     pub permissions_available: bool,
