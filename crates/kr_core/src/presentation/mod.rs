@@ -1,7 +1,7 @@
 //! Pure presentation rules over shared Krypton state.
 pub mod actions;
 pub mod address;
-pub mod address_engines;
+pub mod address_engine;
 pub mod appearance_controls;
 pub mod boost;
 pub mod browser_tools;

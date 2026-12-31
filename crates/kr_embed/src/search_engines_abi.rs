@@ -97,7 +97,6 @@ unsafe extern "C" fn upsert_search_engine(
             name,
             keyword,
             icon: ImageId::from_raw(icon),
-            in_address_menu: field!(record, KrSearchEngine, in_address_menu).unwrap_or(true),
         };
         let _ = SearchEngineFlag::Default;
         {

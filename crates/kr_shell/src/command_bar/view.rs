@@ -45,7 +45,6 @@ use crate::{
 
 use super::{
     edge_shimmer::EdgeShimmer,
-    engine_menu::EngineMenu,
     geometry::{CommandBarGeometry, result_count},
     launcher_motion::{self, LauncherMotion},
     microphone::Microphone,
@@ -78,9 +77,6 @@ pub(crate) struct CommandBarView {
     launcher_motion: LauncherMotion,
     edge_shimmer: EdgeShimmer,
     voice_glow: VoiceGlow,
-    engine_menu: Option<EngineMenu>,
-    /// Where the button that opens the engine menu is in the window.
-    engine_button: Rc<Cell<Bounds<Pixels>>>,
     synced_edit_revision: u64,
     /// The browser's text likewise syncs on its own, and gives way to an empty
     /// field while the copied link is highlighted.
@@ -191,7 +187,6 @@ impl CommandBarView {
             if !this.hidden
                 && this.was_window_active
                 && !this.programmatic_close.get()
-                && this.engine_menu.is_none()
                 && !kr_ui::text_menu::is_open_for(
                     window.window_handle().window_id(),
                     this.input.entity_id(),
@@ -226,8 +221,6 @@ impl CommandBarView {
             launcher_motion: LauncherMotion::default(),
             edge_shimmer: EdgeShimmer::default(),
             voice_glow: VoiceGlow::default(),
-            engine_menu: None,
-            engine_button: Rc::default(),
             synced_edit_revision: 0,
             synced_browser_edit: (0, false),
             synced_voice_serial: 0,
@@ -329,7 +322,6 @@ impl CommandBarView {
         self.voice_glow.stop();
         crate::chrome::tooltip::tooltip_dismiss(cx);
         kr_ui::text_menu::close(window.window_handle().window_id(), cx);
-        self.close_engine_menu(cx);
         self.clipboard_link = None;
         self.clipboard_selected = false;
         self.was_window_active = false;
@@ -360,7 +352,6 @@ impl CommandBarView {
         self.hidden = false;
         if was_hidden || serial_changed {
             self.was_window_active = false;
-            self.close_engine_menu(cx);
         }
         self.open_serial = open_serial;
         self.geometry = geometry;
@@ -1100,11 +1091,6 @@ impl CommandBarView {
         let mut address_mods = Flags::<AddressModifier>::default();
         address_mods.set(AddressModifier::Shift, mods.shift);
         address_mods.set(AddressModifier::Control, mods.control);
-        if event.keystroke.key == "down" && mods.alt && !mods.control && !mods.shift {
-            self.open_engine_menu(window, cx);
-            cx.stop_propagation();
-            return;
-        }
         let on_button = self.button_focused(window, cx);
         if on_button && event.keystroke.key != "escape" {
             if event.keystroke.key == "tab" && !mods.control && !mods.alt {
@@ -1192,11 +1178,8 @@ impl CommandBarView {
                 if route_address_key(AddressKey::Tab, address_mods) != AddressKeyRoute::Address {
                     return;
                 }
-                if self.handle_address_key(AddressKey::Tab, address_mods, cx) {
-                    // The browser moved its selection or completed a shortcut.
-                } else if mods.shift {
-                    window.focus_prev(cx);
-                } else {
+                if !self.handle_address_key(AddressKey::Tab, address_mods, cx) {
+                    // Dictation is the bar's only other focus stop.
                     window.focus_next(cx);
                 }
                 cx.stop_propagation();
@@ -1473,7 +1456,7 @@ impl Render for CommandBarView {
             .flex()
             .flex_row()
             .items_center()
-            .child(self.render_leading_icon(leading, Rc::clone(session_entity.read(cx).host()), cx))
+            .child(leading.render(cx))
             .child(
                 div()
                     .flex_1()
@@ -1545,11 +1528,10 @@ impl Render for CommandBarView {
             .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
                 kr_ui::text_menu::close(window.window_handle().window_id(), cx);
             })
-            .on_scroll(cx.listener(|this, _, window, cx| {
+            .on_scroll(|_, window, cx| {
                 crate::chrome::tooltip::tooltip_dismiss(cx);
                 kr_ui::text_menu::close(window.window_handle().window_id(), cx);
-                this.close_engine_menu(cx);
-            }))
+            })
             .capture_key_down(cx.listener(Self::on_preview_key_down))
             .on_key_down(cx.listener(Self::on_unhandled_key_down))
             .relative()

@@ -5,7 +5,6 @@
 //! (`Flags<Dirty>`) to narrow entity notifications in the same turn, and
 //! executes host effects and drag intents outside the `Store` borrow.
 
-mod address_engine;
 mod appearance_editors;
 mod browser_dialogs;
 mod chrome_text;

@@ -8,7 +8,6 @@ pub mod appearance_editors;
 pub mod boost_editor;
 pub mod browser_dialog;
 pub mod chrome;
-pub mod engine_menu;
 pub mod file_drag;
 pub mod find_bar;
 pub mod glass;

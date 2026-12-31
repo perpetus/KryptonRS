@@ -5,6 +5,11 @@ use gpui::{Pixels, Rgba, px};
 
 use crate::color::{argb, rgb};
 
+/// Corner radius for a search engine's fallback letter tile.
+pub const ENGINE_LETTER_RADIUS: Pixels = px(4.0);
+/// Size of the fallback letter relative to the search engine icon.
+pub const ENGINE_LETTER_SCALE: f32 = 0.6;
+
 /// Command bar and autocomplete colours (`searchLight` / `searchDark`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SearchPalette {

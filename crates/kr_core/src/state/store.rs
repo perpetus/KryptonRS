@@ -1,7 +1,7 @@
 //! The per-shell model and scoped effects of browser and UI mutations.
 
 mod address;
-mod address_engines;
+mod address_engine;
 mod appearance_editors;
 mod browser_dialogs;
 mod browser_tools;

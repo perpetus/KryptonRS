@@ -6,7 +6,6 @@
 mod edge_shimmer;
 mod edge_shimmer_raster;
 mod engine_icon;
-mod engine_menu;
 mod geometry;
 mod launcher_motion;
 mod microphone;

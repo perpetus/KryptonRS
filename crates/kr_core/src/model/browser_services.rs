@@ -42,6 +42,4 @@ pub struct SearchEngine {
     pub name: String,
     pub keyword: String,
     pub icon: Option<ImageId>,
-    /// Offered in the address field, not only in Settings.
-    pub in_address_menu: bool,
 }

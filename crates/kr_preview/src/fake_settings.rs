@@ -172,7 +172,6 @@ impl FakeSettings {
                 name: name.to_owned(),
                 keyword: keyword.to_owned(),
                 icon: None,
-                in_address_menu: true,
             })?;
         }
         Ok(changes)
