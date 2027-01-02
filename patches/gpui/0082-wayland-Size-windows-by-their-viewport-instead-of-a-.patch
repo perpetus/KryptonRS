@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 11:07:10 +0530
-Subject: [PATCH 082/104] wayland: Size windows by their viewport instead of a
+Subject: [PATCH 082/105] wayland: Size windows by their viewport instead of a
  buffer scale
 
 When the preferred scale arrives, a frame drawn for the previous scale can

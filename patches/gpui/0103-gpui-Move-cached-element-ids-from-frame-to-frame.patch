@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 30 Dec 2026 22:52:00 +0530
-Subject: [PATCH 103/104] gpui: Move cached element ids from frame to frame
+Subject: [PATCH 103/105] gpui: Move cached element ids from frame to frame
 
 An id found in the last frame's cache was cloned into this frame's, and the
 original dropped when the frame ended, two counter updates for each id on

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 22:24:09 +0530
-Subject: [PATCH 064/104] windows: Activate the host's window when its child is
+Subject: [PATCH 064/105] windows: Activate the host's window when its child is
  pressed
 
 A hosted child refused activation on every press. With another window active,

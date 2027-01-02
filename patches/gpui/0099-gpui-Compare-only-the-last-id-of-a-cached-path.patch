@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 13:54:54 +0530
-Subject: [PATCH 099/104] gpui: Compare only the last id of a cached path
+Subject: [PATCH 099/105] gpui: Compare only the last id of a cached path
 
 Each lookup of a global element id compared the ids of every ancestor again, names byte by byte,
 after finding the entry by the hash of the whole path. Only the last one and the length are compared

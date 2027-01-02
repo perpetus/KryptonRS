@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 18:26:09 +0530
-Subject: [PATCH 038/104] Support taller bounded Gaussian blur groups at high
+Subject: [PATCH 038/105] Support taller bounded Gaussian blur groups at high
  DPI
 
 ---

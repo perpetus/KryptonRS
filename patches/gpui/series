@@ -104,3 +104,4 @@
 0102-gpui-Skip-mouse-listeners-of-other-event-types.patch
 0103-gpui-Move-cached-element-ids-from-frame-to-frame.patch
 0104-gpui-Let-a-uniform-list-say-how-tall-its-items-are.patch
+0105-d3d11-Tell-sprite-shaders-their-texture-s-size.patch

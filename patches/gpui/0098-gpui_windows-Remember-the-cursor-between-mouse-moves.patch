@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 13:54:53 +0530
-Subject: [PATCH 098/104] gpui_windows: Remember the cursor between mouse moves
+Subject: [PATCH 098/105] gpui_windows: Remember the cursor between mouse moves
 
 Windows asks for the cursor before every mouse move, and reading the one it shows is a system call.
 While the pointer stays in the window, the last answer now holds for 100 ms.

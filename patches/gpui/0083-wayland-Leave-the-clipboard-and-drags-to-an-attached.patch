@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 12:31:56 +0530
-Subject: [PATCH 083/104] wayland: Leave the clipboard and drags to an attached
+Subject: [PATCH 083/105] wayland: Leave the clipboard and drags to an attached
  host
 
 An attached host has data devices of its own for the same client. A compositor

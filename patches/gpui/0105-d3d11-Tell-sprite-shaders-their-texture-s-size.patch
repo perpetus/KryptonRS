@@ -1,0 +1,295 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: perpetus <217488708+perpetus@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 14:06:54 +0530
+Subject: [PATCH 105/105] d3d11: Tell sprite shaders their texture's size
+
+Text, icons and images are placed by the size of their atlas texture, which the
+vertex shader asked the texture for. A driver that answers with zero there puts
+every sprite outside its texture: rectangles are drawn, all text and images are
+left out, and no call fails. Write the size next to the batch's first instance
+instead. The vertex shader then needs no texture bound.
+---
+ .../src/directx_renderer.rs                   | 37 ++++++++++++----
+ .../src/fast/draw_state.rs                    | 43 +++++++++++--------
+ crates/gpui_renderer_d3d11/src/fast/frame.rs  | 10 ++---
+ crates/gpui_renderer_d3d11/src/shaders.hlsl   | 13 +++---
+ 4 files changed, 66 insertions(+), 37 deletions(-)
+
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index 14562d7e3..5daa294c1 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -1402,7 +1402,8 @@ pub(crate) struct GlobalParams {
+ #[repr(C, align(16))]
+ struct BatchParams {
+     start_index: u32,
+-    _padding: [u32; 3],
++    _padding: u32,
++    texture_size: [f32; 2],
+ }
+ 
+ pub(crate) struct StructuredBuffer<T> {
+@@ -1511,7 +1512,7 @@ impl<T> PipelineState<T> {
+         instance_count: u32,
+     ) -> Result<()> {
+         self.ensure_range(first_instance, instance_count)?;
+-        update_batch_start(device_context, batch_params_buffer, first_instance)?;
++        update_batch_params(device_context, batch_params_buffer, first_instance, [0.; 2])?;
+         set_pipeline_state(
+             device_context,
+             slice::from_ref(&self.instances.view),
+@@ -1537,7 +1538,16 @@ impl<T> PipelineState<T> {
+         instance_count: u32,
+     ) -> Result<()> {
+         self.ensure_range(first_instance, instance_count)?;
+-        update_batch_start(device_context, batch_params_buffer, first_instance)?;
++        let texture_size = match texture {
++            [Some(view), ..] => texture_size(view)?,
++            _ => [0.; 2],
++        };
++        update_batch_params(
++            device_context,
++            batch_params_buffer,
++            first_instance,
++            texture_size,
++        )?;
+         set_pipeline_state(
+             device_context,
+             slice::from_ref(&self.instances.view),
+@@ -1549,11 +1559,9 @@ impl<T> PipelineState<T> {
+         );
+         unsafe {
+             device_context.PSSetSamplers(0, Some(sampler));
+-            device_context.VSSetShaderResources(0, Some(texture));
+             device_context.PSSetShaderResources(0, Some(texture));
+             device_context.DrawInstanced(4, instance_count, 0, 0);
+             let unbound = [None];
+-            device_context.VSSetShaderResources(0, Some(&unbound));
+             device_context.PSSetShaderResources(0, Some(&unbound));
+         }
+         Ok(())
+@@ -1611,7 +1619,7 @@ impl OpaqueQuadPipeline {
+         quad_pipeline.ensure_range(0, quad_count)?;
+         // Drawing front to back lets the depth test skip pixels that a later
+         // quad already covers.
+-        update_batch_start(device_context, batch_params_buffer, quad_count - 1)?;
++        update_batch_params(device_context, batch_params_buffer, quad_count - 1, [0.; 2])?;
+         set_pipeline_state(
+             device_context,
+             slice::from_ref(&quad_pipeline.instances.view),
+@@ -2035,21 +2043,34 @@ fn update_buffer<T>(
+ }
+ 
+ #[inline]
+-pub(crate) fn update_batch_start(
++pub(crate) fn update_batch_params(
+     device_context: &ID3D11DeviceContext,
+     buffer: &ID3D11Buffer,
+     first_instance: u32,
++    texture_size: [f32; 2],
+ ) -> Result<()> {
+     update_buffer(
+         device_context,
+         buffer,
+         &[BatchParams {
+             start_index: first_instance,
+-            _padding: [0; 3],
++            _padding: 0,
++            texture_size,
+         }],
+     )
+ }
+ 
++/// The size of the texture that `view` shows, for the sprite shaders.
++pub(crate) fn texture_size(view: &ID3D11ShaderResourceView) -> Result<[f32; 2]> {
++    let mut desc = D3D11_TEXTURE2D_DESC::default();
++    unsafe {
++        view.GetResource()?
++            .cast::<ID3D11Texture2D>()?
++            .GetDesc(&mut desc);
++    }
++    Ok([desc.Width as f32, desc.Height as f32])
++}
++
+ #[inline]
+ fn set_pipeline_state(
+     device_context: &ID3D11DeviceContext,
+diff --git a/crates/gpui_renderer_d3d11/src/fast/draw_state.rs b/crates/gpui_renderer_d3d11/src/fast/draw_state.rs
+index 5a250fee1..a4f197de2 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/draw_state.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/draw_state.rs
+@@ -2,8 +2,8 @@
+ //!
+ //! Upstream sets the vertex and pixel shaders, the blend state, the topology,
+ //! the instance buffer view (for both stages), the sampler and the atlas
+-//! texture (for both stages) before every batch's draw, and maps the batch
+-//! constant buffer to write the batch's first instance. The D3D11 runtime
++//! texture before every batch's draw, and maps the batch constant buffer to
++//! write the batch's first instance and the texture's size. The D3D11 runtime
+ //! doesn't filter repeated calls: each one takes the context's lock, swaps
+ //! the references it holds and marks the state dirty for the driver. Runs of
+ //! text are one sprite batch each, all with the same shaders, sampler and
+@@ -33,11 +33,14 @@ pub(crate) struct DrawState {
+     topology: Option<D3D_PRIMITIVE_TOPOLOGY>,
+     /// Slot 1 of both stages: the pipeline's instance buffer.
+     instances: Option<Option<ID3D11ShaderResourceView>>,
+-    /// Slot 0 of both stages: the sprite atlas texture or path texture.
++    /// Slot 0 of the pixel shader: the sprite atlas texture.
+     texture: Option<Option<ID3D11ShaderResourceView>>,
++    /// The size of that texture, which the sprite shaders read.
++    texture_size: [f32; 2],
+     sampler: Option<Option<ID3D11SamplerState>>,
+-    /// The batch constant buffer and the first instance written to it.
+-    batch_start: Option<(ID3D11Buffer, u32)>,
++    /// The batch constant buffer, and the first instance and texture size
++    /// written to it.
++    batch_params: Option<(ID3D11Buffer, u32, [f32; 2])>,
+     depth_stencil_state: Option<windows::Win32::Graphics::Direct3D11::ID3D11DepthStencilState>,
+ }
+ 
+@@ -47,11 +50,10 @@ impl DrawState {
+         *self = Self::default();
+     }
+ 
+-    /// Drop both shader stages' references and the cached copy of the view.
++    /// Drop the pixel shader's reference and the cached copy of the view.
+     pub(crate) fn unbind_textures(&mut self, context: &ID3D11DeviceContext) {
+         let none: [Option<ID3D11ShaderResourceView>; 1] = [None];
+         unsafe {
+-            context.VSSetShaderResources(0, Some(&none));
+             context.PSSetShaderResources(0, Some(&none));
+         }
+         self.texture = None;
+@@ -96,44 +98,51 @@ impl DrawState {
+         }
+     }
+ 
+-    /// Binds `sampler` to the pixel shader and `texture` to both stages.
++    /// Binds `sampler` and `texture` to the pixel shader. Comes before
++    /// [`Self::set_batch_params`], which hands on the texture's size.
+     pub(crate) fn set_texture(
+         &mut self,
+         device_context: &ID3D11DeviceContext,
+         texture: &Option<ID3D11ShaderResourceView>,
+         sampler: &Option<ID3D11SamplerState>,
+-    ) {
++    ) -> Result<()> {
+         unsafe {
+             if self.sampler.as_ref() != Some(sampler) {
+                 device_context.PSSetSamplers(0, Some(std::slice::from_ref(sampler)));
+                 self.sampler = Some(sampler.clone());
+             }
+             if self.texture.as_ref() != Some(texture) {
++                if let Some(view) = texture {
++                    self.texture_size = crate::directx_renderer::texture_size(view)?;
++                }
+                 let texture_slice = std::slice::from_ref(texture);
+-                device_context.VSSetShaderResources(0, Some(texture_slice));
+                 device_context.PSSetShaderResources(0, Some(texture_slice));
+                 self.texture = Some(texture.clone());
+             }
+         }
++        Ok(())
+     }
+ 
+-    /// Writes `first_instance` to the batch constant buffer unless it already
+-    /// holds it. A dynamic buffer keeps what was last written to it.
+-    pub(crate) fn set_batch_start(
++    /// Writes `first_instance` and the size of the bound texture to the batch
++    /// constant buffer unless it already holds them. A dynamic buffer keeps
++    /// what was last written to it.
++    pub(crate) fn set_batch_params(
+         &mut self,
+         device_context: &ID3D11DeviceContext,
+         buffer: &ID3D11Buffer,
+         first_instance: u32,
+     ) -> Result<()> {
+-        if let Some((written_buffer, written)) = &self.batch_start
++        let size = self.texture_size;
++        if let Some((written_buffer, written, written_size)) = &self.batch_params
+             && written_buffer == buffer
+             && *written == first_instance
++            && *written_size == size
+         {
+             return Ok(());
+         }
+-        self.batch_start = None;
+-        crate::directx_renderer::update_batch_start(device_context, buffer, first_instance)?;
+-        self.batch_start = Some((buffer.clone(), first_instance));
++        self.batch_params = None;
++        crate::directx_renderer::update_batch_params(device_context, buffer, first_instance, size)?;
++        self.batch_params = Some((buffer.clone(), first_instance, size));
+         Ok(())
+     }
+ }
+diff --git a/crates/gpui_renderer_d3d11/src/fast/frame.rs b/crates/gpui_renderer_d3d11/src/fast/frame.rs
+index 1ee18f9bb..26627a364 100644
+--- a/crates/gpui_renderer_d3d11/src/fast/frame.rs
++++ b/crates/gpui_renderer_d3d11/src/fast/frame.rs
+@@ -202,7 +202,7 @@ pub(crate) fn draw_scene(
+ ) -> Result<()> {
+     let result = draw_scene_masked(target, pipelines, frame, scene, None);
+     // The last sprite's page may be recycled after this draw. Flush cannot
+-    // destroy a view still bound to either stage, even after the pool drops it.
++    // destroy a view that is still bound, even after the pool drops it.
+     if !scene.monochrome_sprites.is_empty()
+         || !scene.subpixel_sprites.is_empty()
+         || !scene.polychrome_sprites.is_empty()
+@@ -476,13 +476,13 @@ impl Draw<'_> {
+             pipeline.instances.label
+         );
+         let context = self.device_context;
++        if let Some(texture) = texture {
++            self.state.set_texture(context, texture, self.sampler)?;
++        }
+         self.state
+-            .set_batch_start(context, self.batch_params, first_instance as u32)?;
++            .set_batch_params(context, self.batch_params, first_instance as u32)?;
+         self.state
+             .set_pipeline(context, pipeline, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+-        if let Some(texture) = texture {
+-            self.state.set_texture(context, texture, self.sampler);
+-        }
+         unsafe { context.DrawInstanced(4, instance_count as u32, 0, 0) };
+         Ok(())
+     }
+diff --git a/crates/gpui_renderer_d3d11/src/shaders.hlsl b/crates/gpui_renderer_d3d11/src/shaders.hlsl
+index 5aba08319..91e60999d 100644
+--- a/crates/gpui_renderer_d3d11/src/shaders.hlsl
++++ b/crates/gpui_renderer_d3d11/src/shaders.hlsl
+@@ -10,7 +10,10 @@ cbuffer GlobalParams: register(b0) {
+ 
+ cbuffer BatchParams: register(b1) {
+     uint batch_start_index;
+-    uint3 batch_pad;
++    uint batch_pad;
++    // The size of `t_sprite`. Asking the texture for it in a vertex shader leaves
++    // all text and images out on a driver that answers with zero.
++    float2 sprite_texture_size;
+ };
+ 
+ Texture2D<float4> t_sprite: register(t0);
+@@ -252,9 +255,7 @@ float4 over(float4 below, float4 above) {
+ }
+ 
+ float2 to_tile_position(float2 unit_vertex, AtlasTile tile) {
+-    float2 atlas_size;
+-    t_sprite.GetDimensions(atlas_size.x, atlas_size.y);
+-    return (float2(tile.bounds.origin) + unit_vertex * float2(tile.bounds.size)) / atlas_size;
++    return (float2(tile.bounds.origin) + unit_vertex * float2(tile.bounds.size)) / sprite_texture_size;
+ }
+ 
+ // Selects corner radius based on quadrant.
+@@ -1284,11 +1285,9 @@ float glyph_fade_alpha(float x, float4 ramp) {
+ // The texture coordinates of the centers of a tile's first and last texels. Sampling between
+ // them never reaches past the tile, so filtering doesn't blend in what's next to it in the atlas.
+ float4 tile_texel_centers(AtlasTile tile) {
+-    float2 atlas_size;
+-    t_sprite.GetDimensions(atlas_size.x, atlas_size.y);
+     float2 first = float2(tile.bounds.origin) + 0.5;
+     float2 last = float2(tile.bounds.origin) + float2(tile.bounds.size) - 0.5;
+-    return float4(first, last) / atlas_size.xyxy;
++    return float4(first, last) / sprite_texture_size.xyxy;
+ }
+ 
+ MonochromeSpriteFragmentInput monochrome_sprite_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {

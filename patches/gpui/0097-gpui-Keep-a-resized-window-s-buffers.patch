@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 13:52:51 +0530
-Subject: [PATCH 097/104] gpui: Keep a resized window's buffers
+Subject: [PATCH 097/105] gpui: Keep a resized window's buffers
 
 Dragging the edge of a window or a panel resizes the swap chain and creates the depth buffer again
 at every step, which takes longer than drawing the frame. The system compositor shows a swap chain

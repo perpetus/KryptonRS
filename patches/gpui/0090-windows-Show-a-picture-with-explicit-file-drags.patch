@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 23:35:10 +0530
-Subject: [PATCH 090/104] windows: Show a picture with explicit file drags
+Subject: [PATCH 090/105] windows: Show a picture with explicit file drags
 
 A host that starts a drag of files can hand over the picture that follows the
 pointer. Without one the shell draws its own, which for a file it has no

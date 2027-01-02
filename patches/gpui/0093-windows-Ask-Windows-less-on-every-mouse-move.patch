@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 12:18:37 +0530
-Subject: [PATCH 093/104] windows: Ask Windows less on every mouse move
+Subject: [PATCH 093/105] windows: Ask Windows less on every mouse move
 
 A move says itself whether Ctrl and Shift are held, and setting the cursor that is already shown costs several times what reading it does.
 ---

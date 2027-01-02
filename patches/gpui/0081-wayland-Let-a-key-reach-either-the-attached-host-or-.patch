@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: perpetus <217488708+perpetus@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 10:43:22 +0530
-Subject: [PATCH 081/104] wayland: Let a key reach either the attached host or
+Subject: [PATCH 081/105] wayland: Let a key reach either the attached host or
  GPUI
 
 An attached host and GPUI both get every key of the host's window. The key that
