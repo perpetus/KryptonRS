@@ -226,6 +226,11 @@ impl CommandBarHost {
             draft.as_ref(),
             session.resolved_theme(cx),
             self.clipboard_link.is_some(),
+            if bar.mode == BarMode::Chat {
+                0.0
+            } else {
+                session.plugin_slot_height(kr_core::plugin::slots::SlotId::CommandBarResults, cx)
+            },
         )
     }
 

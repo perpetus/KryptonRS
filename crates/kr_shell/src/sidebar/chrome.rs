@@ -1406,9 +1406,17 @@ impl SidebarChrome {
                             );
                         }),
                     )
-                    .on_aux_click(middle_only(cx.listener(move |this, _, _, cx| {
-                        this.with_session(cx, |session, cx| session.middle_click_tab(id, cx));
-                    })))
+                    .on_aux_click(middle_only(cx.listener(
+                        move |this, event: &gpui::ClickEvent, _, cx| {
+                            this.with_session(cx, |session, cx| {
+                                session.middle_click_tab(
+                                    id,
+                                    crate::session::commands::click_origin(event.modifiers()),
+                                    cx,
+                                );
+                            });
+                        },
+                    )))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
@@ -1871,16 +1879,18 @@ impl SidebarChrome {
                             if this.drag.is_dragging() {
                                 return;
                             }
-                            let next_collapsed = !collapsed;
-                            this.request(cx, move |browser, cx| {
-                                let cmd = FolderCommand {
-                                    kind: FolderCommandKind::Collapse,
-                                    folder: Some(id),
-                                    collapsed: next_collapsed,
-                                    ..FolderCommand::default()
-                                };
-                                drop(browser.folder_command(&cmd, cx));
-                            });
+                            let cmd = FolderCommand {
+                                kind: FolderCommandKind::Collapse,
+                                folder: Some(id),
+                                collapsed: !collapsed,
+                                ..FolderCommand::default()
+                            };
+                            crate::session::commands::request(
+                                &this.session,
+                                kr_core::command::UiCommand::Folders(cmd),
+                                kr_core::command::CommandOrigin::User,
+                                cx,
+                            );
                         }))
                         .child(probe)
                         .child(
@@ -2086,14 +2096,36 @@ impl SidebarChrome {
                                 });
                                 return;
                             }
-                            this.request(cx, move |browser, cx| browser.activate_tab(id, cx));
+                            crate::session::commands::request(
+                                &this.session,
+                                kr_core::command::UiCommand::Tabs(
+                                    kr_core::command::tabs::TabAction::Activate(id),
+                                ),
+                                crate::session::commands::click_origin(event.modifiers()),
+                                cx,
+                            );
                         }))
-                        .on_close(cx.listener(move |this, _, _, cx| {
-                            this.request(cx, move |browser, cx| browser.close_tab(id, cx));
+                        .on_close(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                            crate::session::commands::request(
+                                &this.session,
+                                kr_core::command::UiCommand::Tabs(
+                                    kr_core::command::tabs::TabAction::Close(id),
+                                ),
+                                crate::session::commands::click_origin(event.modifiers()),
+                                cx,
+                            );
                         }))
-                        .on_middle_click(cx.listener(move |this, _, _, cx| {
-                            this.with_session(cx, |session, cx| session.middle_click_tab(id, cx));
-                        }))
+                        .on_middle_click(cx.listener(
+                            move |this, event: &gpui::ClickEvent, _, cx| {
+                                this.with_session(cx, |session, cx| {
+                                    session.middle_click_tab(
+                                        id,
+                                        crate::session::commands::click_origin(event.modifiers()),
+                                        cx,
+                                    );
+                                });
+                            },
+                        ))
                         .audio(
                             TabAudio::from_flags(tab.flags),
                             cx.listener(move |this, _, _, cx| {
@@ -2737,9 +2769,17 @@ impl SidebarChrome {
                         });
                     }
                 }))
-                .on_aux_click(middle_only(cx.listener(move |this, _, _, cx| {
-                    this.with_session(cx, |session, cx| session.middle_click_tab(id, cx));
-                })))
+                .on_aux_click(middle_only(cx.listener(
+                    move |this, event: &gpui::ClickEvent, _, cx| {
+                        this.with_session(cx, |session, cx| {
+                            session.middle_click_tab(
+                                id,
+                                crate::session::commands::click_origin(event.modifiers()),
+                                cx,
+                            );
+                        });
+                    },
+                )))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -2969,7 +3009,17 @@ impl SidebarChrome {
             return root.into_any_element();
         }
 
-        root.child(self.render_workspace_row(cx))
+        let session = self.session.upgrade();
+        let plugin_slot = |id, side| {
+            session
+                .as_ref()
+                .and_then(|session| session.read(cx).plugin_slot(id, side, cx))
+        };
+        use crate::plugins::slots::SlotSide::{After, Before};
+        use kr_core::plugin::slots::SlotId::{SidebarFooter, SidebarHeader};
+        root.children(plugin_slot(SidebarHeader, Before))
+            .child(self.render_workspace_row(cx))
+            .children(plugin_slot(SidebarHeader, After))
             .children(essentials)
             .when(
                 (!self.sections.favorites().is_empty() || !self.sections.today().is_empty())
@@ -3078,7 +3128,12 @@ impl SidebarChrome {
                     .upgrade()
                     .map(|session| crate::media::sidebar_stack(session.read(cx))),
             )
+            .children(plugin_slot(SidebarFooter, Before))
             .child(self.render_footer(false, cx))
+            .children(plugin_slot(SidebarFooter, After))
+            .children(session.as_ref().and_then(|session| {
+                crate::plugins::mount::recovery(session.read(cx), &self.session, cx)
+            }))
             .children(transfer)
             .children(drag_overlay)
             .into_any_element()

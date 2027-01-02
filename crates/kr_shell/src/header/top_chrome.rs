@@ -221,6 +221,7 @@ pub(crate) fn render_top_chrome(
             CaptionHome::Toolbar,
             layout.toolbar,
             session.read(cx),
+            &weak_session,
             if beside_band {
                 neutral_colors
             } else {
@@ -284,7 +285,6 @@ fn render_toolbar_row(
 
     let leading_toggle = show_left_toggle.then(|| {
         let toggle = render_sidebar_toggle(
-            browser,
             session_weak,
             layout,
             toggle_colors,
@@ -302,11 +302,18 @@ fn render_toolbar_row(
             .child(toggle)
     });
 
-    let nav_cluster = render_navigation_buttons(browser, nav, colors, theme, collector, false);
+    let nav_cluster = render_navigation_buttons(session_weak, nav, colors, theme, collector, false);
+    use crate::plugins::slots::SlotSide::{After, Before};
+    use kr_core::plugin::slots::SlotId::{ToolbarLeading, ToolbarTrailing};
+    let plugin_slot = |id, side| {
+        session
+            .filter(|_| toolbar_width >= f32::from(theme.spacing.spring_width) * 8.0)
+            .and_then(|session| session.plugin_slot(id, side, cx))
+    };
 
     let horizontal = layout.tabs != TabLayout::Vertical;
     let library_in_toolbar = horizontal.then(|| {
-        let browser = Rc::clone(browser);
+        let owner = session_weak.clone();
         let hover = colors.hover;
         let library_chrome = session.map(|session| {
             crate::downloads::library_button_chrome(session, library_sprite.clone(), false, cx)
@@ -332,9 +339,15 @@ fn render_toolbar_row(
             .justify_center()
             .rounded(radius)
             .child(HoverFill::button(hover, radius))
-            .on_click(move |_, _, cx| {
-                let browser = Rc::clone(&browser);
-                cx.defer(move |cx| browser.toggle_library(cx));
+            .on_click(move |event, _, cx| {
+                crate::session::commands::request(
+                    &owner,
+                    kr_core::command::UiCommand::Library(
+                        kr_core::command::library::LibraryAction::Toggle,
+                    ),
+                    crate::session::commands::click_origin(event.modifiers()),
+                    cx,
+                );
             })
             .child(toolbar_control_probe(Rc::clone(collector)))
             .child(host_anchor_probe(
@@ -364,7 +377,6 @@ fn render_toolbar_row(
     let app_menu = render_app_menu_button(session_weak, collector, false, colors, theme);
     let trailing_toggle = show_right_toggle.then(|| {
         render_sidebar_toggle(
-            browser,
             session_weak,
             layout,
             toggle_colors,
@@ -467,7 +479,9 @@ fn render_toolbar_row(
         .size_full()
         .flex()
         .items_center()
+        .children(plugin_slot(ToolbarLeading, Before))
         .children(leading_toggle)
+        .children(plugin_slot(ToolbarLeading, After))
         .child(nav_cluster)
         .child(address_slot)
         .when_some(compact_tab_strip, |el, strip| {
@@ -482,12 +496,25 @@ fn render_toolbar_row(
                 .children(toolbar_actions)
                 .children(media_button)
                 .children(library_in_toolbar)
+                .children(
+                    session.filter(|_| !docked_sidebar).and_then(|session| {
+                        crate::plugins::mount::recovery(session, session_weak, cx)
+                    }),
+                )
+                .children(plugin_slot(ToolbarTrailing, Before))
                 .children(chat)
                 .child(app_menu)
                 .children(trailing_toggle)
+                .children(plugin_slot(ToolbarTrailing, After))
                 .when(layout.joined_captions, |el| {
                     el.child(joined_buttons(
-                        browser, session, layout, colors, neutral, collector, theme,
+                        session_weak,
+                        session,
+                        layout,
+                        colors,
+                        neutral,
+                        collector,
+                        theme,
                     ))
                 }),
         )

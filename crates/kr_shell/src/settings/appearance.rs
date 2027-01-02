@@ -50,6 +50,7 @@ pub(crate) fn render_appearance(
     panel: &SettingsPanel<'_>,
     style: SettingsStyle,
     cb: &AppearanceCallbacks,
+    plugin_looks: Vec<AnyElement>,
     cx: &App,
 ) -> Vec<AnyElement> {
     let mut sections: Vec<AnyElement> = Vec::new();
@@ -66,6 +67,7 @@ pub(crate) fn render_appearance(
         // Look
         if panel.state.look_editable {
             rows.push(look_row(panel.state, style, cb));
+            rows.extend(plugin_looks);
         }
 
         // Color scheme

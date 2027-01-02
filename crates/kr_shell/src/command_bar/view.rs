@@ -1505,6 +1505,18 @@ impl Render for CommandBarView {
             })
             .child(self.chat.arriving(input_row, cx));
 
+        let plugin_rows = |side| {
+            (self.geometry.plugin_height > 0.0 && !self.chat.shown() && !address_only)
+                .then(|| {
+                    session_entity.read(cx).plugin_slot(
+                        kr_core::plugin::slots::SlotId::CommandBarResults,
+                        side,
+                        cx,
+                    )
+                })
+                .flatten()
+        };
+        inner = inner.children(plugin_rows(crate::plugins::slots::SlotSide::Before));
         if has_results {
             inner = inner
                 .child(
@@ -1517,9 +1529,11 @@ impl Render for CommandBarView {
                 .child(results_element);
         }
 
-        let inner = inner.when_some(self.edge_shimmer.fallback_layer(), |inner, layer| {
-            inner.child(layer)
-        });
+        let inner = inner
+            .children(plugin_rows(crate::plugins::slots::SlotSide::After))
+            .when_some(self.edge_shimmer.fallback_layer(), |inner, layer| {
+                inner.child(layer)
+            });
         let inner_animated = self.motion.wrap(inner, u64::from(self.open_serial));
 
         let visible_height = self.visible_height();

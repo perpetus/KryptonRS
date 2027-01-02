@@ -9,7 +9,7 @@ use kr_core::{
     metrics::look::ChromeMetrics,
     model::{
         appearance::{
-            AppearanceFlag, AppearancePrefs, IconPack as CoreIconPack,
+            AppearanceFlag, AppearancePrefs, ColorScheme, IconPack as CoreIconPack,
             MenuDensity as CoreMenuDensity, menu_density_of,
         },
         appearance_controls::{
@@ -217,6 +217,12 @@ impl ThemeSurfaceKey {
         } else {
             cx.global::<Theme>().appearance
         };
+        let look_override = session.plugin_look().filter(|_| !system.high_contrast);
+        let appearance = match look_override.and_then(|look| look.scheme) {
+            Some(ColorScheme::Dark) => Appearance::Dark,
+            Some(ColorScheme::Light) => Appearance::Light,
+            Some(ColorScheme::System) | None => appearance,
+        };
         let workspace = if system.high_contrast {
             None
         } else {
@@ -240,6 +246,10 @@ impl ThemeSurfaceKey {
                 (presented.accent.a() != 0)
                     .then(|| crate::chrome::backdrop::core_color_to_rgba(presented.accent))
             });
+        let control_accent = look_override
+            .and_then(|look| look.accent)
+            .map(crate::chrome::backdrop::core_color_to_rgba)
+            .or(control_accent);
         let look = settings.look();
         let (spacing, radii) = chrome_sizes(look);
         Self(ThemeInputs {

@@ -7,7 +7,7 @@ use crate::model::{
         sync::SyncText,
     },
 };
-use crate::presentation::settings::text::SettingsLabel;
+use crate::presentation::settings::text::{PluginText, SettingsLabel};
 
 /// Semantic icon role for a Settings navigation entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +50,7 @@ const fn section(
 }
 
 /// Navigation order from the shared Settings presenter.
-pub const SETTINGS_SECTIONS: [SettingsSectionItem; 15] = {
+pub const SETTINGS_SECTIONS: [SettingsSectionItem; 16] = {
     use SettingsSection as Section;
     use SettingsSectionIcon as Icon;
     use SettingsText as Text;
@@ -61,6 +61,11 @@ pub const SETTINGS_SECTIONS: [SettingsSectionItem; 15] = {
         section(Section::Sync, Text::SettingsSync, Icon::Sync),
         section(Section::Links, Text::SettingsLinks, Icon::Link),
         section(Section::Appearance, Text::SettingsAppearance, Icon::Color),
+        SettingsSectionItem {
+            section: Section::Plugins,
+            label: SettingsLabel::Plugins(PluginText::Title),
+            icon: Icon::Apps,
+        },
         section(Section::BrowserIcon, Text::SettingsBrowserIcon, Icon::Image),
         section(Section::Privacy, Text::SettingsPrivacy, Icon::Privacy),
         section(Section::Search, Text::SettingsSearch, Icon::Search),
@@ -97,6 +102,7 @@ pub const fn settings_description(section: SettingsSection) -> SettingsLabel {
         SettingsSection::General => Text::SettingsGeneralHelp,
         SettingsSection::Workspaces => Text::SettingsWorkspacesHelp,
         SettingsSection::Appearance => Text::SettingsAppearanceHelp,
+        SettingsSection::Plugins => return SettingsLabel::Plugins(PluginText::Help),
         SettingsSection::BrowserIcon => Text::SettingsBrowserIconDetail,
         SettingsSection::Containers => {
             return SettingsLabel::Containers(ContainersText::ContainerSettingsDescription);

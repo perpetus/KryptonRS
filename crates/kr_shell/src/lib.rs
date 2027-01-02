@@ -30,6 +30,7 @@ mod multi_page;
 mod notification;
 mod onboarding;
 mod permission_prompt;
+mod plugins;
 mod program_bar;
 mod quick_window;
 mod session;
@@ -58,6 +59,7 @@ pub use host::{
     ChatPart, ChromeSurface, EdgeHoverState, FlyoutLightDismiss, NoopShellHost,
     PopupAnchorCallback, ShellHost, TextInputSurface, ToolWindowKind,
 };
+pub use plugins::{Draft, DraftAsset, DraftDecision, DraftResult, InstalledDraft};
 pub use session::{
     DirtySignal, ShellSession, WindowButtonPointer, create_session, create_session_with_theme,
     drag_threshold_px, init_drag_threshold,

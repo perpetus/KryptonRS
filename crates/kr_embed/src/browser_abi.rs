@@ -23,6 +23,7 @@ mod local_models;
 mod look;
 mod onboarding;
 mod page_drag;
+mod plugins;
 mod privacy;
 mod quick_window;
 mod recovery;
@@ -225,6 +226,7 @@ pub(super) struct BrowserCallbacks {
     tabs: tabs::TabCalls,
     library: library::LibraryCalls,
     local_models: local_models::LocalModelCalls,
+    plugins: plugins::PluginCalls,
     sync: sync::SyncCalls,
     agent: agent::AgentCalls,
     chat: chat_panel::ChatCalls,
@@ -369,6 +371,7 @@ impl BrowserCallbacks {
             tabs: tabs::TabCalls::read(record),
             library: library::LibraryCalls::read(record),
             local_models: local_models::LocalModelCalls::read(record),
+            plugins: plugins::PluginCalls::read(record),
             sync: sync::SyncCalls::read(record),
             agent: agent::AgentCalls::read(record),
             chat: chat_panel::ChatCalls::read(record),

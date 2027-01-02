@@ -46,6 +46,7 @@ mod native_focus;
 mod navigation_abi;
 mod notification_abi;
 mod onboarding_abi;
+mod plugins_abi;
 mod privacy_abi;
 mod problems;
 mod quick_window_abi;

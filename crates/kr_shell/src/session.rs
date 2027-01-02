@@ -12,6 +12,7 @@ mod browser_dialogs;
 mod chat_panel;
 mod chrome_text;
 mod closing;
+pub(crate) mod commands;
 mod containers;
 mod dictation;
 mod feed_folder;
@@ -23,6 +24,7 @@ pub(crate) mod live_folder;
 pub(crate) mod look;
 mod multi_page;
 mod onboarding;
+mod plugins;
 mod program_bar;
 pub(crate) mod rename;
 pub(crate) mod rename_flyout;
@@ -171,6 +173,7 @@ pub struct ShellSession {
     browser: Rc<dyn Browser>,
     host: Rc<dyn ShellHost>,
     store: Store,
+    plugins: plugins::WindowPlugins,
     toolbar_actions: crate::toolbar::ToolbarActions,
     image_cache: RefCell<StoreImageCache>,
     presented: bool,
@@ -589,6 +592,7 @@ impl ShellSession {
             browser,
             host,
             store,
+            plugins: plugins::WindowPlugins::default(),
             toolbar_actions: crate::toolbar::ToolbarActions::default(),
             image_cache: RefCell::new(StoreImageCache::default()),
             presented: false,
@@ -1148,10 +1152,11 @@ impl ShellSession {
         };
         self.dismiss_tab_switcher(cx);
         if self.store.tabs().find(tab).is_some() {
-            let browser = Rc::clone(&self.browser);
-            cx.defer(move |cx| {
-                browser.activate_tab(tab, cx);
-            });
+            self.dispatch(
+                kr_core::command::UiCommand::Tabs(kr_core::command::tabs::TabAction::Activate(tab)),
+                kr_core::command::CommandOrigin::Shortcut,
+                cx,
+            );
         }
     }
 
@@ -1446,7 +1451,11 @@ impl ShellSession {
     /// Updates the host theme snapshot (appearance, incognito, high contrast, accent).
     pub fn set_theme(&mut self, theme: CoreTheme, cx: &mut Context<Self>) -> Changes {
         self.host_theme = true;
+        let privacy_changed = self.store.window().theme.incognito != theme.incognito;
         let changes = self.store.set_theme(theme);
+        if privacy_changed {
+            self.reconcile_plugins(cx);
+        }
         self.sync_window_theme(cx);
         self.apply_changes(changes, cx);
         changes
@@ -1979,6 +1988,9 @@ impl ShellSession {
     pub fn set_presented(&mut self, presented: bool, cx: &mut Context<Self>) -> MenuUpdate {
         let changed = self.presented != presented;
         self.presented = presented;
+        if changed {
+            self.reconcile_plugins(cx);
+        }
         if !presented {
             self.end_browser_requests(cx);
             self.stop_dictation(cx);
@@ -2021,6 +2033,9 @@ impl ShellSession {
             return update;
         }
         let update = self.store.request_menu(kind, target, anchor, full_context);
+        if !self.plugins.active.is_empty() {
+            self.plugin_menu_opened(kind, cx);
+        }
         let folder_cleared = self.local_folder_menu.take().is_some();
         self.apply_menu_update(update, cx);
         if folder_cleared {
@@ -2231,10 +2246,11 @@ impl ShellSession {
             return;
         };
         self.apply_changes(changes, cx);
-        let browser = Rc::clone(&self.browser);
-        cx.defer(move |cx| {
-            drop(browser.folder_command(&cmd, cx));
-        });
+        self.dispatch(
+            kr_core::command::UiCommand::Folders(cmd),
+            kr_core::command::CommandOrigin::User,
+            cx,
+        );
     }
 
     /// Drops `dragged` beside `target` to create or insert into a split group.
@@ -2346,8 +2362,13 @@ impl ShellSession {
                 self.workspace_swipe_backdrop.commit(space, cx);
                 self.notify_backdrop_surfaces(cx);
             }
-            let browser = Rc::clone(&self.browser);
-            cx.defer(move |cx| browser.select_space(space, cx));
+            self.dispatch(
+                kr_core::command::UiCommand::Spaces(kr_core::command::spaces::SpaceAction::Select(
+                    space,
+                )),
+                kr_core::command::CommandOrigin::User,
+                cx,
+            );
         }
         if matches!(
             input.phase,
@@ -3052,6 +3073,9 @@ impl ShellSession {
     /// Routes the 25-bit [`Dirty`] mask from [`Store`] into narrow entity
     /// notifications in the same turn (`docs/port-ledger.md#scoped-redraw-routing-production-mounts`).
     fn apply_changes(&mut self, mut changes: Changes, cx: &mut Context<Self>) {
+        if !self.plugins.active.is_empty() {
+            self.follow_plugin_changes(changes, cx);
+        }
         let closed = self.store.take_appearance_dismissals();
         if let Some((source, value)) = &closed.boost {
             log::info!(target: "krypton_ui::popup_lifecycle", "boost: Store retired serial {} via {source:?} with {changes:?}",
@@ -3914,38 +3938,38 @@ impl ShellSession {
 
     /// Validates and forwards a layout card selection from Settings.
     pub fn select_settings_layout(
-        &self,
+        &mut self,
         choice: kr_core::model::settings::LayoutChoice,
         cx: &mut Context<Self>,
     ) {
         let Some(next) = self.store.plan_settings_layout_choice(choice) else {
             return;
         };
-        let browser = Rc::clone(&self.browser);
-        cx.defer(move |cx| {
-            if let Some(width) = next.sidebar_width {
-                browser.resize_sidebar(width, cx);
-            }
-            browser.set_layout_prefs(next, cx);
-        });
+        self.dispatch(
+            kr_core::command::UiCommand::Layout(
+                kr_core::command::layout::LayoutAction::CommitSettings(next),
+            ),
+            kr_core::command::CommandOrigin::User,
+            cx,
+        );
     }
 
     /// Validates and forwards a layout toggle/choice edit from Settings.
     pub fn edit_settings_layout(
-        &self,
+        &mut self,
         edit: kr_core::model::settings::LayoutEdit,
         cx: &mut Context<Self>,
     ) {
         let Some(next) = self.store.plan_settings_layout_edit(edit) else {
             return;
         };
-        let browser = Rc::clone(&self.browser);
-        cx.defer(move |cx| {
-            if let Some(width) = next.sidebar_width {
-                browser.resize_sidebar(width, cx);
-            }
-            browser.set_layout_prefs(next, cx);
-        });
+        self.dispatch(
+            kr_core::command::UiCommand::Layout(
+                kr_core::command::layout::LayoutAction::CommitSettings(next),
+            ),
+            kr_core::command::CommandOrigin::User,
+            cx,
+        );
     }
 
     /// Begins a pending browser-owned setting edit and forwards it to the host.

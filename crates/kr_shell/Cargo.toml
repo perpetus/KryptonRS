@@ -11,6 +11,8 @@ kr_core.workspace = true
 kr_i18n.workspace = true
 kr_ui.workspace = true
 log.workspace = true
+serde = "=1.0.230"
+serde_json = "=1.0.157"
 
 [lints]
 workspace = true

@@ -20,6 +20,7 @@ mod links;
 mod local_models;
 mod look_cards;
 mod new_tab_start;
+mod plugins;
 pub(crate) mod privacy;
 mod reorder;
 mod search;
@@ -1076,6 +1077,7 @@ impl Render for SettingsView {
                     },
                     cx,
                 ),
+                SettingsSection::Plugins => plugins::render(session_entity.read(cx), style, cx),
                 SettingsSection::Appearance => render_appearance(
                     &panel,
                     style,
@@ -1092,6 +1094,7 @@ impl Render for SettingsView {
                         on_sidebar_width,
                         sidebar_width_input: self.sidebar_width_input.clone(),
                     },
+                    plugins::look_rows(&session_entity, style, cx),
                     cx,
                 ),
                 SettingsSection::Workspaces => render_workspaces(
@@ -1328,7 +1331,24 @@ impl Render for SettingsView {
             style.secondary,
             style.accent,
         )
-        .footer(search_footer)
+        .footer(
+            div().flex().flex_col().child(search_footer).children(
+                (!matches!(
+                    section,
+                    SettingsSection::Plugins
+                        | SettingsSection::Privacy
+                        | SettingsSection::Assistant
+                ))
+                .then(|| {
+                    session_entity.read(cx).plugin_slot(
+                        kr_core::plugin::slots::SlotId::SettingsNav,
+                        crate::plugins::slots::SlotSide::After,
+                        cx,
+                    )
+                })
+                .flatten(),
+            ),
+        )
         .top_room(if frame.leading { frame.strip } else { px(8.0) })
         .on_select(move |idx, _, cx| {
             if let Some(&target) = sections_copy.get(idx) {

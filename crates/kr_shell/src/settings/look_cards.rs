@@ -30,7 +30,7 @@ pub(crate) fn look_row(
         RadioCard::new(
             SharedString::new_static(text.fluent_id()),
             kr_i18n::text(text.fluent_id()),
-            look == chosen,
+            look == chosen && !state.using_plugin_look(),
         )
         .height(None)
         .padding(Spacing::KRYPTON.tab_padding)

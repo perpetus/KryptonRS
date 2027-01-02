@@ -552,7 +552,14 @@ impl MenuPopupView {
                     expanded: self.expanded,
                     submenu_header: tree.panel && self.in_panel_submenu(),
                 };
-                self.geometry = MenuGeometry::compute(&model, window, cx);
+                let plugin_height = if level == 0 && self.depth == 0 {
+                    crate::plugins::mount::menu_slot(*kind)
+                        .map_or(0.0, |slot| guard.plugin_slot_height(slot, cx))
+                } else {
+                    0.0
+                };
+                self.geometry =
+                    MenuGeometry::compute_with_plugin_rows(&model, plugin_height, window, cx);
             }
             MenuPayload::Folder { folder_id, .. } => {
                 let Some(folder) = store.folders().find(*folder_id) else {
@@ -848,8 +855,14 @@ impl MenuPopupView {
                 }
             }
             MenuRowAction::NavCommand(cmd) => {
-                let browser = Rc::clone(&self.browser);
-                cx.defer(move |cx| browser.nav_command(cmd, cx));
+                crate::session::commands::request(
+                    &self.session,
+                    kr_core::command::UiCommand::Navigation(
+                        kr_core::command::navigation::NavigationAction::Step(cmd),
+                    ),
+                    kr_core::command::CommandOrigin::Menu,
+                    cx,
+                );
                 self.request_dismiss(cx);
             }
             MenuRowAction::ExpandMore => {
@@ -1009,18 +1022,20 @@ impl MenuPopupView {
                     }
                     return;
                 }
-                let browser = Rc::clone(&self.browser);
-                cx.defer(move |cx| {
-                    let create = kind == FolderCommandKind::Create;
-                    let cmd = FolderCommand {
-                        kind,
-                        folder: (!create).then_some(folder),
-                        parent: create.then_some(folder),
-                        space,
-                        ..FolderCommand::default()
-                    };
-                    drop(browser.folder_command(&cmd, cx));
-                });
+                let create = kind == FolderCommandKind::Create;
+                let cmd = FolderCommand {
+                    kind,
+                    folder: (!create).then_some(folder),
+                    parent: create.then_some(folder),
+                    space,
+                    ..FolderCommand::default()
+                };
+                crate::session::commands::request(
+                    &self.session,
+                    kr_core::command::UiCommand::Folders(cmd),
+                    kr_core::command::CommandOrigin::Menu,
+                    cx,
+                );
                 self.request_dismiss(cx);
             }
         }
@@ -1397,6 +1412,16 @@ impl Render for MenuPopupView {
             .by_ref()
             .take(if page_header { 2 } else { 0 })
             .collect();
+        let plugin_slot = match &self.payload {
+            MenuPayload::Browser { kind, .. }
+                if self.depth == 0 && self.active_browser_level() == 0 =>
+            {
+                crate::plugins::mount::menu_slot(*kind)
+            }
+            MenuPayload::Browser { .. } | MenuPayload::Folder { .. } => None,
+        };
+        let plugin_rows =
+            |side| plugin_slot.and_then(|slot| session_entity.read(cx).plugin_slot(slot, side, cx));
         let body = div()
             .id("menu-scroll-body")
             .w_full()
@@ -1407,7 +1432,16 @@ impl Render for MenuPopupView {
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
             // The rows keep their height where the card is too small for them.
-            .child(div().flex_none().w_full().flex().flex_col().children(rows));
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .children(plugin_rows(crate::plugins::slots::SlotSide::Before))
+                    .children(rows)
+                    .children(plugin_rows(crate::plugins::slots::SlotSide::After)),
+            );
         let (rows_scroll, geometry, menu) =
             (self.scroll_handle.clone(), self.geometry, cx.weak_entity());
 

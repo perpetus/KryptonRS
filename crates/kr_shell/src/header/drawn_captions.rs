@@ -2,7 +2,9 @@
 //! puts them.
 
 use gpui::prelude::*;
-use gpui::{App, Div, Pixels, Rgba, Role, SharedString, Stateful, Window, div, px, svg};
+use gpui::{
+    App, Div, Pixels, Rgba, Role, SharedString, Stateful, WeakEntity, Window, div, px, svg,
+};
 use kr_core::{
     core::geometry::Rect,
     layout::drawn_captions::CaptionHome,
@@ -42,6 +44,7 @@ pub(crate) fn render(
     home: CaptionHome,
     surface: Rect,
     session: &ShellSession,
+    owner: &WeakEntity<ShellSession>,
     colors: ToolbarColors,
     theme: &Theme,
 ) -> Option<Div> {
@@ -55,7 +58,6 @@ pub(crate) fn render(
     let ids = ["window-minimize", "window-maximize", "window-close"];
     let drawn = window_buttons(ids, flags.has(WindowFlag::Maximized));
     let pointer = session.window_button_pointer();
-    let browser = session.browser();
     let height = px(captions.bounds.height);
     let width = px(captions.bounds.width / 3.0);
     let buttons = captions.set.buttons.map(|command| {
@@ -73,19 +75,13 @@ pub(crate) fn render(
                         height,
                     },
                     held,
-                    send(command, browser),
+                    send(command, owner),
                     theme,
                 ),
                 Some(sizes) => {
                     let paint = Paint::resolve(sizes, command, colors.icon, active, theme);
                     paint
-                        .button(
-                            button,
-                            sizes,
-                            held,
-                            pointer.is_some(),
-                            send(command, browser),
-                        )
+                        .button(button, sizes, held, pointer.is_some(), send(command, owner))
                         .w(width)
                         .h(height)
                 }

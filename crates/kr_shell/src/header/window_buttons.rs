@@ -5,7 +5,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::prelude::*;
-use gpui::{App, Div, Pixels, Rgba, Role, SharedString, Stateful, Window, div, px};
+use gpui::{App, Div, Pixels, Rgba, Role, SharedString, Stateful, WeakEntity, Window, div, px};
 use kr_core::{
     layout::shell_layout::ShellLayout,
     model::window::{WindowCommand, WindowFlag},
@@ -18,7 +18,7 @@ use kr_ui::{
 
 use super::{ToolbarColors, drawn_captions::symbol};
 use crate::{
-    Browser, ShellSession,
+    ShellSession,
     chrome::caption_controls::{CaptionControlsCollector, window_button_probe},
 };
 
@@ -81,12 +81,16 @@ pub(crate) fn window_buttons(ids: [&'static str; 3], maximized: bool) -> [Window
 /// Sends `command` to the browser's window.
 pub(super) fn send(
     command: WindowCommand,
-    browser: &Rc<dyn Browser>,
+    session: &WeakEntity<ShellSession>,
 ) -> impl Fn(&mut Window, &mut App) + 'static {
-    let browser = Rc::clone(browser);
+    let session = session.clone();
     move |_, cx| {
-        let browser = Rc::clone(&browser);
-        cx.defer(move |cx| browser.window_command(command, cx));
+        crate::session::commands::request(
+            &session,
+            kr_core::command::UiCommand::Window(command),
+            kr_core::command::CommandOrigin::User,
+            cx,
+        );
     }
 }
 
@@ -169,7 +173,7 @@ pub(super) fn joined_width(layout: &ShellLayout) -> f32 {
 /// the pointer is.
 /// `neutral` colours them over a sidebar docked on the right.
 pub(super) fn joined_buttons(
-    browser: &Rc<dyn Browser>,
+    owner: &WeakEntity<ShellSession>,
     session: Option<&ShellSession>,
     layout: &ShellLayout,
     colors: ToolbarColors,
@@ -205,7 +209,7 @@ pub(super) fn joined_buttons(
                 .map(|pointer| pointer.pressed);
             let corner = button.command == WindowCommand::Close && !over_sidebar;
             button
-                .render(look, held, send(button.command, browser), theme)
+                .render(look, held, send(button.command, owner), theme)
                 .when(corner, |el| el.rounded_tr(radius))
                 .when(corner && floating, |el| el.rounded_br(radius))
                 .child(window_button_probe(Rc::clone(collector), index))

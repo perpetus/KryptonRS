@@ -20,6 +20,7 @@ pub enum SettingsSection {
     Containers = 13,
     Sync = 14,
     Assistant = 15,
+    Plugins = 16,
 }
 
 impl SettingsSection {

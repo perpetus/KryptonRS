@@ -6,6 +6,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+kr_core.workspace = true
 kr_gpui_patches.workspace = true
 sha2.workspace = true
 windows-bindgen = "0.104.0"

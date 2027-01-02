@@ -128,7 +128,7 @@ impl ToolbarColors {
 /// Renders the navigation buttons (`Back`, `Forward`, `Reload`/`Stop`)
 /// matching `chrome_header.cpp:165-199, 1159-1185`.
 pub(crate) fn render_navigation_buttons(
-    browser: &Rc<dyn Browser>,
+    session: &WeakEntity<ShellSession>,
     nav: &NavState,
     colors: ToolbarColors,
     theme: &Theme,
@@ -143,7 +143,7 @@ pub(crate) fn render_navigation_buttons(
                    enabled: bool,
                    command: NavCommand,
                    element: Element| {
-        let browser = Rc::clone(browser);
+        let session = session.clone();
         let color = if !enabled && high_contrast {
             colors.muted
         } else {
@@ -157,9 +157,15 @@ pub(crate) fn render_navigation_buttons(
             .color(color)
             .surface(colors.surface)
             .enabled(enabled)
-            .on_click(move |_, _, cx| {
-                let browser = Rc::clone(&browser);
-                cx.defer(move |cx| browser.nav_command(command, cx));
+            .on_click(move |event, _, cx| {
+                crate::session::commands::request(
+                    &session,
+                    kr_core::command::UiCommand::Navigation(
+                        kr_core::command::navigation::NavigationAction::Step(command),
+                    ),
+                    crate::session::commands::click_origin(event.modifiers()),
+                    cx,
+                );
             });
         div()
             .relative()
@@ -229,7 +235,6 @@ pub(crate) fn render_navigation_buttons(
 
 /// Renders the compact/sidebar toggle button (`chrome_header.cpp:227-235, 1131-1144`).
 pub(crate) fn render_sidebar_toggle(
-    browser: &Rc<dyn Browser>,
     session: &WeakEntity<ShellSession>,
     layout: &ShellLayout,
     colors: ToolbarColors,
@@ -244,7 +249,6 @@ pub(crate) fn render_sidebar_toggle(
     } else {
         t!("layout-compact-mode")
     };
-    let browser = Rc::clone(browser);
     let session = session.clone();
     let btn = IconButton::new(
         "header-sidebar-toggle",
@@ -258,16 +262,20 @@ pub(crate) fn render_sidebar_toggle(
     .surface(colors.surface)
     .enabled(!layout.sidebar_creating_space)
     .on_click(move |event, _, cx| {
-        let browser = Rc::clone(&browser);
-        let session = session.clone();
-        // The keyboard shows and hides it at once.
         let slides = matches!(event, ClickEvent::Mouse(_));
-        cx.defer(move |cx| {
-            if slides && let Some(session) = session.upgrade() {
-                session.update(cx, |session, _| session.note_sidebar_click());
+        let origin = crate::session::commands::click_origin(event.modifiers());
+        drop(session.update(cx, |session, cx| {
+            if slides {
+                session.note_sidebar_click();
             }
-            browser.toggle_sidebar(SidebarToggle::Compact, cx);
-        });
+            session.dispatch(
+                kr_core::command::UiCommand::Layout(
+                    kr_core::command::layout::LayoutAction::ToggleSidebar(SidebarToggle::Compact),
+                ),
+                origin,
+                cx,
+            );
+        }));
     });
     div()
         .flex_none()
@@ -604,7 +612,6 @@ pub(crate) fn render_single_sidebar_header(
                             session, collector, true, colors, theme,
                         ))
                         .child(render_sidebar_toggle(
-                            browser,
                             session,
                             layout,
                             colors,
@@ -614,7 +621,7 @@ pub(crate) fn render_single_sidebar_header(
                         .children(chat),
                 )
                 .child(render_navigation_buttons(
-                    browser, nav, colors, theme, collector, true,
+                    session, nav, colors, theme, collector, true,
                 )),
         )
         .children(pill)

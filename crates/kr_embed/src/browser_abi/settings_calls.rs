@@ -87,7 +87,9 @@ impl SettingsCallbacks {
         let Some(callback) = self.settings_visibility_changed else {
             return;
         };
-        let raw_section = section_to_abi(section);
+        let Some(raw_section) = section_to_abi(section) else {
+            return;
+        };
         host_call(cx, || {
             // SAFETY: Host context is live on this UI thread.
             unsafe { callback(context, raw_section, visible) };
@@ -163,8 +165,8 @@ impl SettingsCallbacks {
     }
 }
 
-const fn section_to_abi(section: SettingsSection) -> u32 {
-    match section {
+const fn section_to_abi(section: SettingsSection) -> Option<u32> {
+    Some(match section {
         SettingsSection::General => 0,
         SettingsSection::Appearance => 1,
         SettingsSection::Privacy => 2,
@@ -180,5 +182,6 @@ const fn section_to_abi(section: SettingsSection) -> u32 {
         SettingsSection::Containers => 13,
         SettingsSection::Sync => 14,
         SettingsSection::Assistant => 15,
-    }
+        SettingsSection::Plugins => return None,
+    })
 }

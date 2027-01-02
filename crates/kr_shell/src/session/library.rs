@@ -293,7 +293,12 @@ impl ShellSession {
         self.show_workspace_editor(None, cx);
     }
 
-    pub(crate) fn move_library_space(&self, space: SpaceId, index: usize, cx: &mut Context<Self>) {
+    pub(crate) fn move_library_space(
+        &mut self,
+        space: SpaceId,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(moved) = self.store.library_space_drop(space, index) {
             self.move_space(moved.space, moved.index, cx);
         }

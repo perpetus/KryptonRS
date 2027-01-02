@@ -344,8 +344,14 @@ impl SpaceStrip {
         }
         // The keyboard switches at once.
         self.clicked = matches!(event, ClickEvent::Mouse(_)).then_some(space);
-        let browser = Rc::clone(&self.browser);
-        cx.defer(move |cx| browser.select_space(space, cx));
+        crate::session::commands::request(
+            &self.session,
+            kr_core::command::UiCommand::Spaces(kr_core::command::spaces::SpaceAction::Select(
+                space,
+            )),
+            crate::session::commands::click_origin(event.modifiers()),
+            cx,
+        );
     }
 
     fn open_menu(&self, space: SpaceId, event: &MouseDownEvent, cx: &mut Context<Self>) {

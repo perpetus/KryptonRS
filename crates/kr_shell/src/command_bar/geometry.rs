@@ -48,6 +48,7 @@ pub(crate) struct CommandBarGeometry {
     /// The parts of a chat, which stand in place of the search field.
     pub(crate) chat: Option<ChatFrame>,
     pub(crate) results_height: Pixels,
+    pub(crate) plugin_height: f32,
     pub(crate) card_bounds: Rect,
     pub(crate) shadow_insets: PopupShadowInsets,
     pub(crate) launcher_headroom: Pixels,
@@ -84,6 +85,7 @@ impl CommandBarGeometry {
         draft: Option<&Draft<'_>>,
         theme: &Theme,
         clipboard_row: bool,
+        requested_plugin_height: f32,
     ) -> Option<Self> {
         let Surroundings {
             client,
@@ -166,9 +168,19 @@ impl CommandBarGeometry {
         } else {
             popup_viewport(client).height
         };
+        let plugin_height = if available
+            >= measured_input + requested_plugin_height + f32::from(theme.spacing.field_height)
+            && !address_only
+            && chat.is_none()
+        {
+            requested_plugin_height
+        } else {
+            0.0
+        };
         let viewport = compute_search_results_max_height(client, measured_input).min(
             (available
                 - measured_input
+                - plugin_height
                 - 2.0 * border_w
                 - f32::from(OVERLAY.results_bottom_margin))
             .max(0.0),
@@ -180,6 +192,7 @@ impl CommandBarGeometry {
         };
         let total_height = 2.0 * border_w
             + field_height
+            + plugin_height
             + if results_height > px(0.0) {
                 divider + f32::from(results_height + OVERLAY.results_bottom_margin)
             } else {
@@ -246,6 +259,7 @@ impl CommandBarGeometry {
             input_height_dip,
             chat,
             results_height,
+            plugin_height,
             card_bounds,
             shadow_insets,
             launcher_headroom,

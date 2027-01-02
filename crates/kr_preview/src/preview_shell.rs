@@ -59,6 +59,17 @@ impl PreviewHost {
 }
 
 impl ShellHost for PreviewHost {
+    fn plugin_directory(&self) -> Option<std::path::PathBuf> {
+        Some(std::env::var_os("KRYPTON_PREVIEW_PLUGINS").map_or_else(
+            || std::env::temp_dir().join("krypton-preview").join("plugins"),
+            std::path::PathBuf::from,
+        ))
+    }
+
+    fn open_plugin_folder(&self, folder: &std::path::Path, cx: &mut App) {
+        cx.open_with_system(folder);
+    }
+
     fn open_tool_window(&self, kind: ToolWindowKind, _cx: &mut App) {
         log::info!("preview: open tool window {kind:?} (lands in Phase 8)");
     }
@@ -105,6 +116,7 @@ impl PreviewShell {
         let host = Rc::new(PreviewHost::new(window.window_handle()));
         let browser_trait: Rc<dyn Browser> = browser.clone();
         let session = create_session(browser_trait, host, cx);
+        window.set_context_entity(session.entity_id(), cx);
 
         let quick = matches!(options.open, Some(SampleView::QuickWindow));
         let initial_state = window_state_from_gpui(window, quick);

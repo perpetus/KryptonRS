@@ -1,5 +1,4 @@
 //! A row dragged to a side of the sidebar goes on to the Space there.
-use std::rc::Rc;
 
 use gpui::{Context, Window};
 use kr_core::core::ids::SpaceId;
@@ -24,8 +23,14 @@ impl SidebarChrome {
             |this, space, cx| {
                 this.space_strip
                     .update(cx, |strip, _| strip.slide_to(space));
-                let browser = Rc::clone(&this.browser);
-                cx.defer(move |cx| browser.select_space(space, cx));
+                crate::session::commands::request(
+                    &this.session,
+                    kr_core::command::UiCommand::Spaces(
+                        kr_core::command::spaces::SpaceAction::Select(space),
+                    ),
+                    kr_core::command::CommandOrigin::User,
+                    cx,
+                );
             },
         );
     }

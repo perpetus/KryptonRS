@@ -274,6 +274,14 @@ fn place_and_show_anchor(
 }
 
 impl ShellHost for EmbedHost {
+    fn plugin_directory(&self) -> Option<std::path::PathBuf> {
+        self.host.plugins_folder()
+    }
+
+    fn open_plugin_folder(&self, _folder: &std::path::Path, cx: &mut App) {
+        self.host.open_plugins_folder(cx);
+    }
+
     fn interaction_generation(&self) -> Option<u64> {
         Some(self.input.interaction())
     }

@@ -11,6 +11,7 @@
 )]
 
 mod abi;
+mod plugin_schema;
 mod winappsdk;
 
 use std::fmt;
@@ -31,6 +32,8 @@ gpui commands:
   gpui edit                   turn the series into commits on a local branch, to change it
   gpui export                 write that branch's commits back as the series, then apply it
 
+plugin-schema [--check]      generate or check the plugin schema and drafting guide
+
 abi commands:
   abi bindgen                 regenerate the checked-in Krypton UI ABI types
 
@@ -49,6 +52,12 @@ fn main() -> ExitCode {
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match arg_refs.as_slice() {
         ["gpui", command] => Repo::locate().and_then(|repo| repo.run(command)),
+        ["plugin-schema"] => {
+            Repo::locate().and_then(|repo| plugin_schema::generate(&repo.layout.root, false))
+        }
+        ["plugin-schema", "--check"] => {
+            Repo::locate().and_then(|repo| plugin_schema::generate(&repo.layout.root, true))
+        }
         ["abi", "bindgen"] => Repo::locate().and_then(|repo| abi::generate(&repo.layout.root)),
         ["winappsdk", rest @ ..] => {
             Repo::locate().and_then(|repo| winappsdk::run(&repo.layout.root, rest))

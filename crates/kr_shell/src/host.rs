@@ -81,6 +81,14 @@ pub struct FlyoutLightDismiss {
 
 /// Host operations that `kr_shell` delegates to `kr_preview` or `kr_embed`.
 pub trait ShellHost: 'static {
+    /// Profile-owned plugin directory for a regular window. Private and guest hosts return None.
+    fn plugin_directory(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// Opens the directory the host supplied in the system file manager.
+    fn open_plugin_folder(&self, _folder: &std::path::Path, _cx: &mut App) {}
+
     /// Current native input generation for deferred keyboard-focus claims.
     fn interaction_generation(&self) -> Option<u64> {
         None

@@ -237,7 +237,12 @@ impl HorizontalTabStrip {
     /// Handles a mouse-initiated tab close (close button or middle-click),
     /// entering host closing mode so rapid closes keep tab widths locked
     /// (`horizontal_tab_closing_helper.cc:113-149, 223-309`).
-    fn close_tab_from_mouse(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+    fn close_tab_from_mouse(
+        &mut self,
+        tab_id: TabId,
+        origin: kr_core::command::CommandOrigin,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session_entity) = self.session.upgrade() else {
             return;
         };
@@ -283,6 +288,11 @@ impl HorizontalTabStrip {
             (is_essential, is_active, is_last_visible, width)
         };
 
+        if !session_entity.update(cx, |session, cx| {
+            session.dispatch_mouse_close(tab_id, origin, cx)
+        }) {
+            return;
+        }
         if !self.closing.is_active() && !is_essential {
             self.closing.maybe_enter(
                 self.last_regular_count,
@@ -304,9 +314,6 @@ impl HorizontalTabStrip {
             self.pending_animate = true;
         }
         cx.notify();
-        self.request(cx, move |browser, cx| {
-            browser.close_tab(tab_id, cx);
-        });
     }
 
     /// Window-space bounds of the tab pill or folder chip a title editor
@@ -1134,15 +1141,18 @@ impl Render for HorizontalTabStrip {
                                 if this.drag.is_dragging() {
                                     return;
                                 }
-                                this.request(cx, move |browser, cx| {
-                                    let cmd = FolderCommand {
-                                        kind: FolderCommandKind::Collapse,
-                                        folder: Some(id),
-                                        collapsed: !collapsed,
-                                        ..FolderCommand::default()
-                                    };
-                                    drop(browser.folder_command(&cmd, cx));
-                                });
+                                let cmd = FolderCommand {
+                                    kind: FolderCommandKind::Collapse,
+                                    folder: Some(id),
+                                    collapsed: !collapsed,
+                                    ..FolderCommand::default()
+                                };
+                                crate::session::commands::request(
+                                    &this.session,
+                                    kr_core::command::UiCommand::Folders(cmd),
+                                    kr_core::command::CommandOrigin::User,
+                                    cx,
+                                );
                             }),
                         );
                         Some(with_focus(DragSlotKey::Folder(id), chip, tab_radius))
@@ -1512,9 +1522,15 @@ impl Render for HorizontalTabStrip {
                                     .when_some(close_link.clone(), IconButton::revealed_by)
                                     .when(is_active, IconButton::tab_stop)
                                     .on_click(cx.listener(
-                                        move |this, _, _, cx| {
+                                        move |this, event: &gpui::ClickEvent, _, cx| {
                                             cx.stop_propagation();
-                                            this.close_tab_from_mouse(id, cx);
+                                            this.close_tab_from_mouse(
+                                                id,
+                                                crate::session::commands::click_origin(
+                                                    event.modifiers(),
+                                                ),
+                                                cx,
+                                            );
                                         },
                                     )),
                                 )
@@ -1639,18 +1655,22 @@ impl Render for HorizontalTabStrip {
                                     );
                                 }),
                             )
-                            .on_aux_click(middle_only(cx.listener(move |this, _, _, cx| {
-                                let session = this.session.upgrade();
-                                if let Some(session) = session
-                                    && session.read(cx).middle_click_sleeps(id)
-                                {
-                                    session.update(cx, |session, cx| {
-                                        session.middle_click_tab(id, cx);
-                                    });
-                                } else {
-                                    this.close_tab_from_mouse(id, cx);
-                                }
-                            })))
+                            .on_aux_click(middle_only(cx.listener(
+                                move |this, event: &gpui::ClickEvent, _, cx| {
+                                    let origin =
+                                        crate::session::commands::click_origin(event.modifiers());
+                                    let session = this.session.upgrade();
+                                    if let Some(session) = session
+                                        && session.read(cx).middle_click_sleeps(id)
+                                    {
+                                        session.update(cx, |session, cx| {
+                                            session.middle_click_tab(id, origin, cx);
+                                        });
+                                    } else {
+                                        this.close_tab_from_mouse(id, origin, cx);
+                                    }
+                                },
+                            )))
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, event: &MouseDownEvent, _w, cx| {

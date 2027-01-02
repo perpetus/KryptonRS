@@ -45,7 +45,7 @@ pub(super) fn render(
     let metrics = caption_metrics();
     let ids = ["quick-minimize", "quick-maximize", "quick-close"];
     let mut buttons = window_buttons(ids, maximized).map(|button| {
-        let press = send(button.command, &host.browser);
+        let press = send(button.command, &host.session);
         let drawn = match caption_sizes() {
             None => button.render(look, None, press, theme),
             Some(sizes) => separate_button(&button, sizes, ink, active, press, theme)

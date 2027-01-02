@@ -357,7 +357,7 @@ impl MenuHost {
                     tree,
                     full_context,
                     ..
-                } => Some(MenuGeometry::compute(
+                } => Some(MenuGeometry::compute_with_plugin_rows(
                     &MenuModel::Browser {
                         kind: *kind,
                         tree,
@@ -365,6 +365,8 @@ impl MenuHost {
                         expanded: *full_context || tree.full_context_menu,
                         submenu_header: false,
                     },
+                    crate::plugins::mount::menu_slot(*kind)
+                        .map_or(0.0, |slot| guard.plugin_slot_height(slot, cx)),
                     parent_window,
                     cx,
                 )),

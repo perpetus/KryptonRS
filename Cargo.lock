@@ -2641,6 +2641,8 @@ dependencies = [
  "kr_i18n",
  "kr_ui",
  "log",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5866,6 +5868,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 name = "xtask"
 version = "0.1.1"
 dependencies = [
+ "kr_core",
  "kr_gpui_patches",
  "sha2",
  "windows-bindgen",

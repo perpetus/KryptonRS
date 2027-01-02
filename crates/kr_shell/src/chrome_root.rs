@@ -214,7 +214,14 @@ impl ChromeSurfaceContent {
         let theme = cx.theme();
         let colors =
             ToolbarColors::resolve(theme, None, false).blend_ink(session.control_ink(cx).0);
-        drawn_captions::render(home, surface, session, colors, theme)
+        drawn_captions::render(
+            home,
+            surface,
+            session,
+            &self.session.downgrade(),
+            colors,
+            theme,
+        )
     }
 
     fn render_quick_bar(&mut self, layout: &ShellLayout, cx: &mut Context<Self>) -> AnyElement {
@@ -1211,6 +1218,7 @@ impl ChromeRoot {
                 .children(self.onboarding.clone())
                 .into_any_element(),
             ChromeSurface::StartPage => div()
+                .relative()
                 .size_full()
                 .on_key_down(cx.listener(Self::on_unhandled_key_down))
                 .children(
@@ -1218,6 +1226,7 @@ impl ChromeRoot {
                         .clone()
                         .map(|page| page.cached(StyleRefinement::default().size_full())),
                 )
+                .children(crate::plugins::mount::start_page(self.session.read(cx), cx))
                 .into_any_element(),
             ChromeSurface::Chat(_) => div()
                 .size_full()

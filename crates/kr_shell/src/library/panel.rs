@@ -8,7 +8,6 @@ use gpui::{
 use kr_core::{
     model::library::{LIBRARY_SECTION_COUNT, LibrarySection},
     presentation::library::sections::library_section_text,
-    state::store::Store,
 };
 use kr_i18n::t;
 use kr_ui::{
@@ -242,7 +241,13 @@ impl LibraryPanel {
             });
         }
         self.update_session(cx, move |session, cx| {
-            session.update_library(cx, |store| Store::select_library_section(store, section));
+            session.dispatch(
+                kr_core::command::UiCommand::Library(
+                    kr_core::command::library::LibraryAction::Select(section),
+                ),
+                kr_core::command::CommandOrigin::User,
+                cx,
+            );
         });
     }
 

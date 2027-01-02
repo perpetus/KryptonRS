@@ -90,17 +90,24 @@ impl ShellSession {
     }
 
     /// Closes `tab`, or puts it to sleep when the setting says so.
-    pub(crate) fn middle_click_tab(&self, tab: TabId, cx: &mut Context<Self>) {
+    pub(crate) fn middle_click_tab(
+        &mut self,
+        tab: TabId,
+        origin: kr_core::command::CommandOrigin,
+        cx: &mut Context<Self>,
+    ) {
+        use kr_core::command::{UiCommand, tabs::TabAction};
         let sleeps = self.middle_click_sleeps(tab);
         let tab = self.focused_pane(tab);
-        let browser = Rc::clone(&self.browser);
-        cx.defer(move |cx| {
-            if sleeps {
-                browser.sleep_tab(tab, cx);
+        self.dispatch(
+            UiCommand::Tabs(if sleeps {
+                TabAction::Sleep(tab)
             } else {
-                browser.close_tab(tab, cx);
-            }
-        });
+                TabAction::Close(tab)
+            }),
+            origin,
+            cx,
+        );
     }
 
     /// Whether `tab` shows a way back to the page it was pinned on.
@@ -210,8 +217,13 @@ impl ShellSession {
             drop(session.update(cx, |session, cx| match action {
                 NewTabMenuAction::Run(command) => session.run_tab_command(command, cx),
                 NewTabMenuAction::Activate(tab) => {
-                    let browser = Rc::clone(&session.browser);
-                    cx.defer(move |cx| browser.activate_tab(tab, cx));
+                    session.dispatch(
+                        kr_core::command::UiCommand::Tabs(
+                            kr_core::command::tabs::TabAction::Activate(tab),
+                        ),
+                        kr_core::command::CommandOrigin::Menu,
+                        cx,
+                    );
                 }
             }));
         });

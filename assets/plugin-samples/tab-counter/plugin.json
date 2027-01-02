@@ -1,0 +1,46 @@
+{
+  "manifestVersion": 1,
+  "id": "org.krypton.tab-counter",
+  "name": "Tab counter and pin guard",
+  "version": "1.0.0",
+  "description": "Counts tabs in the active Space and asks for Shift before closing a pinned tab.",
+  "permissions": [
+    "ui.slots",
+    "tabs.read",
+    "hook:tabs.close"
+  ],
+  "contributes": {
+    "slots": [
+      {
+        "slot": "sidebar.footer",
+        "mode": "before",
+        "priority": 10,
+        "view": {
+          "type": "row",
+          "style": {
+            "background": "surface",
+            "radius": "medium",
+            "gap": "small"
+          },
+          "children": [
+            {
+              "type": "icon",
+              "icon": "tabs"
+            },
+            {
+              "type": "text",
+              "bind": "space.tab_count"
+            }
+          ]
+        }
+      }
+    ],
+    "rules": [
+      {
+        "before": "tabs.close",
+        "condition": "pinned_without_shift",
+        "decision": "cancel"
+      }
+    ]
+  }
+}

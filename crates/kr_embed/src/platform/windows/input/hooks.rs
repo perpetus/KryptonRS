@@ -18,7 +18,7 @@ use windows::{
                 MapVirtualKeyW, ToUnicode, VIRTUAL_KEY, VK_APPS, VK_BACK, VK_BROWSER_BACK,
                 VK_BROWSER_FORWARD, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1,
                 VK_F6, VK_F24, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LWIN,
-                VK_MENU, VK_NEXT, VK_PACKET, VK_PRIOR, VK_PROCESSKEY, VK_RCONTROL, VK_RETURN,
+                VK_MENU, VK_NEXT, VK_PACKET, VK_PRIOR, VK_PROCESSKEY, VK_R, VK_RCONTROL, VK_RETURN,
                 VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
             },
             WindowsAndMessaging::{
@@ -612,6 +612,26 @@ pub(crate) fn try_handle_switcher_key(message: &MSG) -> bool {
     false
 }
 
+fn try_plugin_recovery(message: &MSG) -> bool {
+    if !matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN)
+        || message.wParam.0 != usize::from(VK_R.0)
+    {
+        return false;
+    }
+    // SAFETY: These are read-only modifier queries on the host input thread.
+    let held = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) } < 0;
+    if !held(VK_CONTROL) || !held(VK_MENU) || !held(VK_SHIFT) || held(VK_LWIN) || held(VK_RWIN) {
+        return false;
+    }
+    let Some(Route { owner, .. }) = route(message.hwnd) else {
+        return false;
+    };
+    if message.lParam.0 & (1 << 30) == 0 {
+        crate::shell::input_actions::recover_plugins_from_input(owner.id);
+    }
+    true
+}
+
 pub(crate) unsafe extern "system" fn removed_message(
     code: i32,
     wparam: WPARAM,
@@ -620,7 +640,10 @@ pub(crate) unsafe extern "system" fn removed_message(
     if code >= 0 && wparam.0 == PM_REMOVE.0 as usize && lparam.0 != 0 {
         // SAFETY: WH_GETMESSAGE passes a writable LPMSG for this nonnegative notification.
         let message = unsafe { &mut *(lparam.0 as *mut MSG) };
-        if try_handle_switcher_key(message) || glance_prompt::try_handle_key(message) {
+        if try_plugin_recovery(message)
+            || try_handle_switcher_key(message)
+            || glance_prompt::try_handle_key(message)
+        {
             message.message = WM_NULL;
             // SAFETY: Forward the consumed native shortcut as WM_NULL.
             return unsafe { CallNextHookEx(None, code, wparam, lparam) };

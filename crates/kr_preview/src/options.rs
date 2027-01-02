@@ -94,6 +94,7 @@ fn settings_page(name: &str) -> Option<SettingsSection> {
     Some(match name {
         "general" => SettingsSection::General,
         "appearance" => SettingsSection::Appearance,
+        "plugins" => SettingsSection::Plugins,
         "privacy" => SettingsSection::Privacy,
         "search" => SettingsSection::Search,
         "downloads" => SettingsSection::Downloads,

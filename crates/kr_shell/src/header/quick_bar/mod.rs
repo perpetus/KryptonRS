@@ -537,7 +537,7 @@ impl Render for QuickBar {
 }
 
 fn back_button(host: &QuickHost, colors: ToolbarColors, theme: &Theme) -> impl IntoElement {
-    let browser = Rc::clone(&host.browser);
+    let session = host.session.clone();
     IconButton::new(
         "nav-back",
         Icon::Role(IconRole::Back),
@@ -548,9 +548,15 @@ fn back_button(host: &QuickHost, colors: ToolbarColors, theme: &Theme) -> impl I
     .icon_size(theme.spacing.icon_size)
     .color(colors.icon)
     .surface(colors.surface)
-    .on_click(move |_, _, cx| {
-        let browser = Rc::clone(&browser);
-        cx.defer(move |cx| browser.nav_command(NavCommand::Back, cx));
+    .on_click(move |event, _, cx| {
+        crate::session::commands::request(
+            &session,
+            kr_core::command::UiCommand::Navigation(
+                kr_core::command::navigation::NavigationAction::Step(NavCommand::Back),
+            ),
+            crate::session::commands::click_origin(event.modifiers()),
+            cx,
+        );
     })
 }
 

@@ -486,8 +486,14 @@ impl SettingsView {
     }
 
     pub(super) fn apply_switch_space(&self, space: SpaceId, cx: &mut Context<Self>) {
-        let browser = Rc::clone(&self.browser);
-        cx.defer(move |cx| browser.select_space(space, cx));
+        crate::session::commands::request(
+            &self.session,
+            kr_core::command::UiCommand::Spaces(kr_core::command::spaces::SpaceAction::Select(
+                space,
+            )),
+            kr_core::command::CommandOrigin::User,
+            cx,
+        );
     }
 
     pub(super) fn apply_search_engine(&self, engine: SearchEngineId, cx: &mut Context<Self>) {
@@ -511,10 +517,14 @@ impl SettingsView {
     }
 
     pub(super) fn apply_sidebar_width(&self, width: f32, cx: &mut Context<Self>) {
-        let browser = Rc::clone(&self.browser);
-        cx.defer(move |cx| {
-            browser.resize_sidebar(width, cx);
-        });
+        crate::session::commands::request(
+            &self.session,
+            kr_core::command::UiCommand::Layout(
+                kr_core::command::layout::LayoutAction::ResizeSidebar(width),
+            ),
+            kr_core::command::CommandOrigin::User,
+            cx,
+        );
     }
 
     pub(super) fn apply_look(&self, look: InterfaceLook, cx: &mut Context<Self>) {

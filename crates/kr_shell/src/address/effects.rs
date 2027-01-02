@@ -235,10 +235,15 @@ pub(crate) fn run_open_launcher(
         outcome.action,
         LauncherAction::NewTab | LauncherAction::OpenAgentChatOrNewTab
     ) {
-        let browser = Rc::clone(session.browser());
-        cx.defer(move |cx| match container {
-            Some(choice) => browser.new_tab_in_container(&choice, cx),
-            None => browser.new_tab(cx),
-        });
+        if let Some(choice) = container {
+            let browser = Rc::clone(session.browser());
+            cx.defer(move |cx| browser.new_tab_in_container(&choice, cx));
+        } else {
+            session.dispatch(
+                kr_core::command::UiCommand::Tabs(kr_core::command::tabs::TabAction::New),
+                kr_core::command::CommandOrigin::User,
+                cx,
+            );
+        }
     }
 }

@@ -7,6 +7,19 @@ use kr_core::state::store::Store;
 use kr_shell::ShellSession;
 use std::{num::NonZeroU32, rc::Rc};
 
+#[cfg(target_os = "windows")]
+pub(crate) fn recover_plugins_from_input(id: ShellId) {
+    let Some(app) = SHELLS.with_borrow(|shells| shells.get(id).map(|shell| Rc::clone(&shell.app)))
+    else {
+        return;
+    };
+    reentrancy::defer_or_run(&app, Some(id), move |cx| {
+        with_live(id, |live| {
+            live.update_session_direct(cx, |session, cx, _| session.pause_plugins(cx));
+        });
+    });
+}
+
 pub(crate) fn move_tab_switcher_from_input(id: ShellId, delta: i32) {
     let Some(app) = SHELLS.with_borrow(|shells| shells.get(id).map(|shell| Rc::clone(&shell.app)))
     else {

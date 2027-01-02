@@ -118,8 +118,14 @@ impl SplitPaneView {
                 };
                 let live = session.read(cx);
                 if live.store().multi_page().split_for_tab(id).is_some() {
-                    let browser = Rc::clone(live.browser());
-                    browser.close_tab(id, cx);
+                    crate::session::commands::request(
+                        &session.downgrade(),
+                        kr_core::command::UiCommand::Tabs(
+                            kr_core::command::tabs::TabAction::Close(id),
+                        ),
+                        kr_core::command::CommandOrigin::User,
+                        cx,
+                    );
                 }
             });
         }

@@ -33,6 +33,7 @@ pub struct SettingsState {
     appearance: AppearancePrefs,
     interface_font: Option<String>,
     look: InterfaceLook,
+    plugin_look: Option<InterfaceLook>,
     system_look: ResolvedLook,
     interface_themes: String,
     pub open: bool,
@@ -72,10 +73,23 @@ impl SettingsState {
         self.system_look
     }
 
+    /// Whether a selected plugin currently overrides the base look.
+    pub const fn using_plugin_look(&self) -> bool {
+        self.plugin_look.is_some()
+    }
+
     /// The look to draw.
     #[must_use]
     pub const fn look(&self) -> ResolvedLook {
-        self.look.resolve(self.system_look)
+        match self.plugin_look {
+            Some(look) => look.resolve(self.system_look),
+            None => self.look.resolve(self.system_look),
+        }
+    }
+
+    /// Updates the local override without changing the browser's recorded Look.
+    pub(crate) fn set_plugin_look(&mut self, look: Option<InterfaceLook>) -> bool {
+        std::mem::replace(&mut self.plugin_look, look) != look
     }
 
     /// Applies the profile's choice and reports whether it changed.

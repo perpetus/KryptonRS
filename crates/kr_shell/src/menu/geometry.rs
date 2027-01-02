@@ -120,6 +120,15 @@ impl MenuGeometry {
     /// active menu tree/level and the anchor window's monitor work area.
     #[must_use]
     pub(crate) fn compute(model: &MenuModel<'_>, window: &Window, cx: &App) -> Self {
+        Self::compute_with_plugin_rows(model, 0.0, window, cx)
+    }
+
+    pub(crate) fn compute_with_plugin_rows(
+        model: &MenuModel<'_>,
+        plugin_height: f32,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
         let theme = cx.theme();
         let scale = window.scale_factor().max(0.5);
         let show_shadows = theme.customization.show_shadows && !theme.system.high_contrast;
@@ -160,6 +169,7 @@ impl MenuGeometry {
                 } => measure_folder_menu(folder, *can_add_child, spaces, *level, window, theme),
             };
 
+        let natural_h = natural_h + plugin_height;
         let resolved_radius = f32::from(theme.resolve_radius(px(corner_radius_dip)));
         let panel = matches!(model, MenuModel::Browser { tree, .. } if tree.panel);
         let max_card_h = available_menu_max_height_dip(shadow_insets, panel, window, cx);

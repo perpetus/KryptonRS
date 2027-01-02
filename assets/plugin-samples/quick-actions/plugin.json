@@ -1,0 +1,83 @@
+{
+  "manifestVersion": 1,
+  "id": "org.krypton.quick-actions",
+  "name": "Quick actions",
+  "version": "1.0.0",
+  "description": "Adds shortcuts, menu rows and a toolbar control for common tab actions.",
+  "permissions": [
+    "ui.slots",
+    "commands.run"
+  ],
+  "contributes": {
+    "slots": [
+      {
+        "slot": "toolbar.trailing",
+        "mode": "before",
+        "view": {
+          "type": "button",
+          "label": "New tab",
+          "run": [
+            {
+              "command": "tabs.new"
+            }
+          ]
+        }
+      },
+      {
+        "slot": "menu.app",
+        "mode": "after",
+        "view": {
+          "type": "button",
+          "label": "Open Library",
+          "run": [
+            {
+              "command": "library.toggle"
+            }
+          ]
+        }
+      },
+      {
+        "slot": "menu.tab",
+        "mode": "after",
+        "view": {
+          "type": "button",
+          "label": "Sleep tab",
+          "run": [
+            {
+              "command": "tabs.sleep",
+              "target": "menu"
+            }
+          ]
+        }
+      }
+    ],
+    "commands": [
+      {
+        "name": "new-tab",
+        "run": [
+          {
+            "command": "tabs.new"
+          }
+        ]
+      },
+      {
+        "name": "open-library",
+        "run": [
+          {
+            "command": "library.toggle"
+          }
+        ]
+      }
+    ],
+    "shortcuts": [
+      {
+        "key": "ctrl-alt-n",
+        "command": "new-tab"
+      },
+      {
+        "key": "ctrl-alt-l",
+        "command": "open-library"
+      }
+    ]
+  }
+}

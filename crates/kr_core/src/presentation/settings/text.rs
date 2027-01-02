@@ -13,9 +13,17 @@ pub enum SettingsLabel {
     Containers(ContainersText),
     Glass(GlassText),
     Layout(LayoutText),
+    Plugins(PluginText),
     Services(ServicesText),
     Sync(SyncText),
     Tabs(TabsText),
+}
+
+/// Built-in plugin settings labels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginText {
+    Title,
+    Help,
 }
 
 impl SettingsLabel {
@@ -28,6 +36,8 @@ impl SettingsLabel {
             Self::Containers(text) => text.fluent_id(),
             Self::Glass(text) => text.fluent_id(),
             Self::Layout(text) => text.fluent_id(),
+            Self::Plugins(PluginText::Title) => "plugins-title",
+            Self::Plugins(PluginText::Help) => "plugins-page-help",
             Self::Services(text) => text.fluent_id(),
             Self::Sync(text) => text.fluent_id(),
             Self::Tabs(text) => text.fluent_id(),

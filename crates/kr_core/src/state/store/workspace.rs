@@ -193,6 +193,12 @@ impl Store {
         look_changes(changed)
     }
 
+    /// Applies a reversible plugin look to the current window.
+    #[must_use]
+    pub fn set_plugin_look(&mut self, look: Option<InterfaceLook>) -> Changes {
+        look_changes(self.settings.set_plugin_look(look))
+    }
+
     /// Records the desktop's own look, which the platform reports once.
     #[must_use]
     pub fn set_system_look(&mut self, look: ResolvedLook) -> Changes {

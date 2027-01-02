@@ -1,0 +1,368 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Krypton declarative plugin",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "manifestVersion",
+    "id",
+    "name",
+    "version",
+    "description"
+  ],
+  "properties": {
+    "manifestVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "maxLength": 120,
+      "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*){2,}$"
+    },
+    "name": {
+      "$ref": "#/$defs/label"
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "entry": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160
+    },
+    "apiVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "permissions": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "enum": [
+          "ui.slots", "ui.override", "tabs.read", "commands.run", "events.observe", "appearance.look", "hook:tabs.new", "hook:tabs.activate", "hook:tabs.close", "hook:tabs.sleep", "hook:navigation.back", "hook:navigation.forward", "hook:navigation.reload", "hook:spaces.select", "hook:library.toggle"
+        ]
+      }
+    },
+    "contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "slots": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "slot",
+              "mode",
+              "view"
+            ],
+            "properties": {
+              "slot": {
+                "enum": [
+                  "sidebar.header", "sidebar.footer", "toolbar.leading", "toolbar.trailing", "start_page.below_bar", "command_bar.results", "menu.app", "menu.tab", "menu.space", "settings.nav"
+                ]
+              },
+              "mode": {
+                "enum": [
+                  "before", "after", "wrap", "replace"
+                ]
+              },
+              "priority": {
+                "type": "integer",
+                "minimum": -100,
+                "maximum": 100
+              },
+              "view": {
+                "$ref": "#/$defs/node"
+              }
+            }
+          }
+        },
+        "commands": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "run"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40
+              },
+              "run": {
+                "$ref": "#/$defs/run"
+              }
+            }
+          }
+        },
+        "shortcuts": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "command"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "pattern": "^ctrl-(shift-)?alt-[a-z0-9]$",
+                "not": {
+                  "const": "ctrl-shift-alt-r"
+                }
+              },
+              "command": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 40
+              }
+            }
+          }
+        },
+        "rules": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "before": {
+                "enum": [
+                  "tabs.new", "tabs.activate", "tabs.close", "tabs.sleep", "navigation.back", "navigation.forward", "navigation.reload", "spaces.select", "library.toggle"
+                ]
+              },
+              "finished": {
+                "enum": [
+                  "tabs.new", "tabs.activate", "tabs.close", "tabs.sleep", "navigation.back", "navigation.forward", "navigation.reload", "spaces.select", "library.toggle", "menu.app", "menu.tab", "menu.space", "layout.resize_sidebar", "window.minimize", "window.toggle_maximize"
+                ]
+              },
+              "event": {
+                "enum": [
+                  "tabs.changed", "tabs.active_changed", "spaces.changed", "layout.changed", "library.changed"
+                ]
+              },
+              "condition": {
+                "enum": [
+                  "always", "pinned_without_shift"
+                ]
+              },
+              "run": {
+                "$ref": "#/$defs/run"
+              },
+              "change": {
+                "$ref": "#/$defs/action"
+              },
+              "decision": {
+                "const": "cancel"
+              }
+            },
+            "allOf": [
+              {
+                "oneOf": [
+                  {
+                    "required": [
+                      "before"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "finished"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "event"
+                    ]
+                  }
+                ]
+              },
+              {
+                "oneOf": [
+                  {
+                    "required": [
+                      "run"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "change"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "decision"
+                    ]
+                  }
+                ]
+              },
+              {
+                "if": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "change"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "decision"
+                      ]
+                    }
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "before"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "look": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "base"
+          ],
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/label"
+            },
+            "base": {
+              "enum": [
+                "system",
+                "windows",
+                "macos",
+                "gnome",
+                "plasma"
+              ]
+            },
+            "scheme": {
+              "enum": ["system", "light", "dark"]
+            },
+            "accent": { "type": "string", "pattern": "^#[a-fA-F0-9]{6}$" }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "run": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/action"
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "command": {
+          "enum": [
+            "tabs.new", "tabs.activate", "tabs.close", "tabs.sleep", "navigation.back", "navigation.forward", "navigation.reload", "spaces.select", "library.toggle"
+          ]
+        },
+        "target": {
+          "enum": [
+            "active", "menu"
+          ]
+        }
+      },
+      "if": {
+        "required": [
+          "target"
+        ]
+      },
+      "then": {
+        "properties": {
+          "command": {
+            "enum": [
+              "tabs.activate", "tabs.close", "tabs.sleep", "spaces.select"
+            ]
+          }
+        }
+      }
+    },
+    "style": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gap": {
+          "enum": [
+            "small",
+            "medium",
+            "large"
+          ]
+        },
+        "radius": {
+          "enum": [
+            "small",
+            "medium",
+            "large"
+          ]
+        },
+        "color": {
+          "enum": [
+            "text",
+            "muted",
+            "accent",
+            "surface"
+          ]
+        },
+        "background": {
+          "enum": [
+            "text",
+            "muted",
+            "accent",
+            "surface"
+          ]
+        }
+      }
+    },
+    "node": {
+      "$comment": "Krypton additionally checks UTF-8 byte lengths, total tree bounds, permissions, slot modes and exact original-node counts.",
+      "oneOf": [
+                {"type":"object","additionalProperties":false,"required":["type"],"properties":{"type":{"const":"row"},"style":{"$ref":"#/$defs/style"}, "children":{"type":"array","maxItems":16,"items":{"$ref":"#/$defs/node"}}}},
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{"type":{"const":"column"},"style":{"$ref":"#/$defs/style"}, "children":{"type":"array","maxItems":16,"items":{"$ref":"#/$defs/node"}}}},
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{"type":{"const":"text"},"style":{"$ref":"#/$defs/style"}, "label":{"type":"string","minLength":1,"maxLength":160}, "bind":{"const":"space.tab_count"}}, "oneOf":[{"required":["label"]},{"required":["bind"]}]},
+        {"type":"object","additionalProperties":false,"required":["type", "icon"],"properties":{"type":{"const":"icon"},"style":{"$ref":"#/$defs/style"}, "icon":{"enum":["tabs", "add", "library", "reload", "back", "forward"]}}},
+        {"type":"object","additionalProperties":false,"required":["type", "asset", "label"],"properties":{"type":{"const":"image"},"style":{"$ref":"#/$defs/style"}, "asset":{"type":"string","pattern":"^[a-zA-Z0-9_-]+\\.png$","maxLength":80}, "label":{"$ref":"#/$defs/label"}}},
+        {"type":"object","additionalProperties":false,"required":["type", "label", "run"],"properties":{"type":{"const":"button"},"style":{"$ref":"#/$defs/style"}, "label":{"$ref":"#/$defs/label"}, "run":{"$ref":"#/$defs/run"}}},
+        {"type":"object","additionalProperties":false,"required":["type", "label", "run"],"properties":{"type":{"const":"toggle"},"style":{"$ref":"#/$defs/style"}, "label":{"$ref":"#/$defs/label"}, "run":{"$ref":"#/$defs/run"}}},
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{"type":{"const":"spacer"},"style":{"$ref":"#/$defs/style"}}},
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{"type":{"const":"divider"},"style":{"$ref":"#/$defs/style"}}},
+        {"type":"object","additionalProperties":false,"required":["type", "label", "child"],"properties":{"type":{"const":"tooltip"},"style":{"$ref":"#/$defs/style"}, "label":{"type":"string","minLength":1,"maxLength":100}, "child":{"$ref":"#/$defs/node"}}},
+        {"type":"object","additionalProperties":false,"required":["type"],"properties":{"type":{"const":"original"},"style":{"$ref":"#/$defs/style"}}}
+      ]
+    }
+  }
+}
