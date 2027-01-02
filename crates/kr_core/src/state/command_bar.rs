@@ -10,6 +10,26 @@ use crate::{
     },
 };
 
+/// What the bar is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BarMode {
+    /// Addresses and searches, which the browser completes.
+    #[default]
+    Address,
+    /// This window's open tabs.
+    TabSearch,
+    /// A question to the assistant.
+    Chat,
+}
+
+impl BarMode {
+    /// Whether the browser never hears what is typed.
+    #[must_use]
+    pub const fn stays_local(self) -> bool {
+        !matches!(self, Self::Address)
+    }
+}
+
 /// Last command-bar suggestion snapshot presented to the user.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RenderedCommandBar {
@@ -28,8 +48,7 @@ pub struct CommandBarState {
     pub launcher: bool,
     /// The container that the launcher's tab opens in, if the user picked one.
     pub container: Option<ContainerChoice>,
-    /// The bar searches the open tabs and stays out of the browser's autocomplete.
-    pub tab_search: bool,
+    pub mode: BarMode,
     pub automatic_focus: Option<u64>,
     /// The bar of a page in a split that this field covers, in the browser window.
     pub anchor: Option<Rect>,
@@ -44,6 +63,8 @@ pub struct CommandBarState {
     pub browser_edits: u64,
     /// While the browser's text shows, whether nothing had been typed.
     untyped: Option<bool>,
+    /// What had been typed before the browser showed its own text.
+    typed_text: Option<String>,
     pub open_serial: u32,
     request_id: Option<NonZeroU32>,
     next_request: NonZeroU32,
@@ -71,7 +92,7 @@ impl Default for CommandBarState {
             typed: false,
             launcher: false,
             container: None,
-            tab_search: false,
+            mode: BarMode::Address,
             automatic_focus: None,
             anchor: None,
             text: String::new(),
@@ -81,6 +102,7 @@ impl Default for CommandBarState {
             edit_revision: 0,
             browser_edits: 0,
             untyped: None,
+            typed_text: None,
             open_serial: 0,
             request_id: None,
             next_request: NonZeroU32::MIN,
@@ -119,7 +141,8 @@ impl CommandBarState {
         self.open = true;
         self.pointer_open = false;
         self.typed = false;
-        self.tab_search = false;
+        self.mode = BarMode::Address;
+        self.typed_text = None;
         self.awaiting_first_batch = true;
         self.automatic_focus = automatic_focus;
         self.text = text;
@@ -169,7 +192,7 @@ impl CommandBarState {
             self.automatic_focus = None;
             self.launcher = false;
             self.container = None;
-            self.tab_search = false;
+            self.mode = BarMode::Address;
             self.keyword = None;
             self.clear_suggestions();
         }
@@ -185,6 +208,7 @@ impl CommandBarState {
     pub fn set_text(&mut self, text: String) -> NonZeroU32 {
         self.text = text;
         self.untyped = None;
+        self.typed_text = None;
         self.select_all = false;
         self.begin_query()
     }
@@ -213,6 +237,7 @@ impl CommandBarState {
         self.text = text;
         self.selection = selection;
         self.untyped = None;
+        self.typed_text = None;
         self.select_all = false;
         if native {
             self.edit_revision = self.edit_revision.wrapping_add(1);
@@ -222,8 +247,13 @@ impl CommandBarState {
     /// Shows text the browser chose. What was typed still owns the rows.
     pub fn show_browser_edit(&mut self, text: String, selection: AddressSelection) {
         let untyped = self.nothing_typed();
+        let typed = self
+            .typed_text
+            .take()
+            .unwrap_or_else(|| std::mem::take(&mut self.text));
         self.set_edit(text, selection, false);
         self.untyped = Some(untyped);
+        self.typed_text = Some(typed);
         self.browser_edits = self.browser_edits.wrapping_add(1);
     }
 
@@ -232,6 +262,18 @@ impl CommandBarState {
     #[must_use]
     pub fn nothing_typed(&self) -> bool {
         self.keyword.is_none() && self.untyped.unwrap_or(self.text.is_empty())
+    }
+
+    /// What was typed, whatever the browser shows.
+    #[must_use]
+    pub fn typed_text(&self) -> &str {
+        self.typed_text.as_deref().unwrap_or(&self.text)
+    }
+
+    /// Whether the bar holds a question to the assistant.
+    #[must_use]
+    pub const fn chatting(&self) -> bool {
+        self.open && matches!(self.mode, BarMode::Chat)
     }
 
     /// Whether the browser completed the typed text, and the rest is selected.
@@ -310,10 +352,10 @@ impl CommandBarState {
         self.request_id
     }
 
-    /// The request the browser knows about. Tab search never reaches it.
+    /// The request the browser knows about. Tab search and chats never reach it.
     #[must_use]
     pub const fn browser_request_id(&self) -> Option<NonZeroU32> {
-        if self.tab_search {
+        if self.mode.stays_local() {
             None
         } else {
             self.request_id

@@ -7,7 +7,9 @@
 
 mod address_engine;
 mod appearance_editors;
+mod assistant;
 mod browser_dialogs;
+mod chat_panel;
 mod chrome_text;
 mod closing;
 mod containers;
@@ -21,10 +23,12 @@ pub(crate) mod live_folder;
 pub(crate) mod look;
 mod multi_page;
 mod onboarding;
+mod program_bar;
 pub(crate) mod rename;
 pub(crate) mod rename_flyout;
 mod sidebar_slide;
 mod spaces;
+mod start_page;
 mod sync;
 mod tab_commands;
 mod window_buttons;
@@ -201,6 +205,7 @@ pub struct ShellSession {
     appearance_host: Option<Entity<appearance_editors::AppearanceHost>>,
     dialogs: browser_dialogs::SessionDialogs,
     find_bar: find_bar::SessionFindBar,
+    program_bar: program_bar::SessionProgramBar,
     settings_signal: Entity<DirtySignal>,
     browser_tools_signal: Entity<DirtySignal>,
     notification_signal: Entity<DirtySignal>,
@@ -251,6 +256,12 @@ pub struct ShellSession {
     toolbar_reveal_backdrop: Entity<GradientSurface>,
     library_backdrop: Entity<GradientSurface>,
     onboarding_backdrop: Entity<GradientSurface>,
+    start_page: start_page::SessionStartPage,
+    chat: chat_panel::SessionChat,
+    /// The search bar held a chat after the last change.
+    chatting: bool,
+    /// The text that the search engine was last asked about, for a chat field.
+    searched: String,
     /// Where first-run setup's card is going, in window client DIPs.
     onboarding_card: Rect,
     /// The browser was told that something shows sync.
@@ -551,6 +562,8 @@ impl ShellSession {
         let toolbar_reveal_backdrop = cx.new(|_| GradientSurface::new());
         let library_backdrop = cx.new(|_| GradientSurface::new());
         let onboarding_backdrop = cx.new(|_| GradientSurface::following());
+        let start_page = start_page::SessionStartPage::new(cx);
+        let chat = chat_panel::SessionChat::new(cx);
         let swipe_slots: [Entity<GradientSurface>; SLOT_COUNT] =
             std::array::from_fn(|_| cx.new(|_| GradientSurface::new()));
         for slot in &swipe_slots {
@@ -609,6 +622,7 @@ impl ShellSession {
             appearance_host: None,
             dialogs: browser_dialogs::SessionDialogs::default(),
             find_bar: find_bar::SessionFindBar::default(),
+            program_bar: program_bar::SessionProgramBar::default(),
             settings_signal,
             browser_tools_signal,
             notification_signal,
@@ -646,6 +660,10 @@ impl ShellSession {
             toolbar_reveal_backdrop,
             library_backdrop,
             onboarding_backdrop,
+            start_page,
+            chat,
+            chatting: false,
+            searched: String::new(),
             onboarding_card: Rect::default(),
             sync_watched: false,
             library_placement: library::LibraryPlacement::default(),
@@ -788,6 +806,9 @@ impl ShellSession {
     /// Active tab's sampled top colour when seamless toolbar tinting is enabled.
     #[must_use]
     pub fn seamless_page_color(&self) -> Option<Color> {
+        if self.store.draws_start_page() || self.layout.chat_page {
+            return None;
+        }
         let tabs = self.store.tabs();
         let active = tabs.active()?;
         let color = tabs.find(active)?.page_color;
@@ -1978,6 +1999,7 @@ impl ShellSession {
             self.command_bar_signal.update(cx, |_, cx| cx.notify());
             self.multi_page_signal.update(cx, |_, cx| cx.notify());
             self.quick_window_signal.update(cx, |_, cx| cx.notify());
+            self.follow_program_bar(cx);
             // Playback notes follow presentation (`MediaStack::SetPresented`).
             self.library_signal.update(cx, |_, cx| cx.notify());
         }
@@ -2425,7 +2447,12 @@ impl ShellSession {
             ChromeSurface::Toolbar => 1,
             ChromeSurface::SidebarReveal => 2,
             ChromeSurface::ToolbarReveal => 3,
-            ChromeSurface::Library | ChromeSurface::Onboarding => return None,
+            ChromeSurface::Library
+            | ChromeSurface::Onboarding
+            | ChromeSurface::StartPage
+            | ChromeSurface::Chat(_) => {
+                return None;
+            }
         };
         self.workspace_swipe_backdrop
             .layer(index, Instant::now(), cx)
@@ -2559,7 +2586,9 @@ impl ShellSession {
             | ChromeSurface::SidebarReveal
             | ChromeSurface::ToolbarReveal
             | ChromeSurface::Library
-            | ChromeSurface::Onboarding => false,
+            | ChromeSurface::Onboarding
+            | ChromeSurface::StartPage
+            | ChromeSurface::Chat(_) => false,
         };
         if changed {
             self.recompute_layout(cx);
@@ -2792,7 +2821,9 @@ impl ShellSession {
             ChromeSurface::Sidebar
             | ChromeSurface::Toolbar
             | ChromeSurface::Library
-            | ChromeSurface::Onboarding => {}
+            | ChromeSurface::Onboarding
+            | ChromeSurface::StartPage
+            | ChromeSurface::Chat(_) => {}
         }
     }
 
@@ -2894,7 +2925,10 @@ impl ShellSession {
         match surface {
             ChromeSurface::Sidebar | ChromeSurface::Toolbar => self.docked_chrome_clear,
             ChromeSurface::SidebarReveal | ChromeSurface::ToolbarReveal => self.reveal_chrome_clear,
-            ChromeSurface::Library | ChromeSurface::Onboarding => false,
+            ChromeSurface::Library
+            | ChromeSurface::Onboarding
+            | ChromeSurface::StartPage
+            | ChromeSurface::Chat(_) => false,
         }
     }
 
@@ -2906,6 +2940,8 @@ impl ShellSession {
             ChromeSurface::ToolbarReveal => self.toolbar_reveal_backdrop.clone(),
             ChromeSurface::Library => self.library_backdrop.clone(),
             ChromeSurface::Onboarding => self.onboarding_backdrop.clone(),
+            ChromeSurface::StartPage => self.start_page.backdrop.clone(),
+            ChromeSurface::Chat(_) => self.chat.backdrop.clone(),
         }
     }
 
@@ -2968,6 +3004,8 @@ impl ShellSession {
             }
             ChromeSurface::Library => self.library_region(),
             ChromeSurface::Onboarding => self.window_state().client,
+            ChromeSurface::StartPage => self.start_page_region(),
+            ChromeSurface::Chat(part) => self.chat_region(part),
         }
     }
 
@@ -3051,6 +3089,9 @@ impl ShellSession {
         if changes.has(Dirty::Tabs) {
             changes |= self.store.refresh_tab_search();
         }
+        if has_any_dirty(changes, &[Dirty::Agent, Dirty::CommandBar]) {
+            self.follow_chat(changes, cx);
+        }
 
         if has_any_dirty(changes, &[Dirty::Spaces, Dirty::Containers]) {
             self.reconcile_container_default(cx);
@@ -3076,6 +3117,9 @@ impl ShellSession {
         {
             self.repaint_captions(cx);
         }
+        if activation_changed {
+            self.resume_chat_text(cx);
+        }
 
         if let Some(folder_req) = self.local_folder_menu
             && self.store.folders().find(folder_req.folder_id).is_none()
@@ -3088,16 +3132,18 @@ impl ShellSession {
         self.discard_removed_rename_target(cx);
 
         let horizontal_before = self.layout.tabs != TabLayout::Vertical;
-        let needs_layout = has_any_dirty(
-            changes,
-            &[
-                Dirty::Window,
-                Dirty::Layout,
-                Dirty::Theme,
-                Dirty::Onboarding,
-            ],
-        ) || (horizontal_before
-            && has_any_dirty(changes, &[Dirty::Tabs, Dirty::Spaces]))
+        let chat_moved = self.chat_moved();
+        let needs_layout = chat_moved
+            || has_any_dirty(
+                changes,
+                &[
+                    Dirty::Window,
+                    Dirty::Layout,
+                    Dirty::Theme,
+                    Dirty::Onboarding,
+                ],
+            )
+            || (horizontal_before && has_any_dirty(changes, &[Dirty::Tabs, Dirty::Spaces]))
             || (changes.has(Dirty::CommandBar)
                 && self.layout.horizontal_compact()
                 && self.layout.toolbar_visible != self.toolbar_revealed())
@@ -3251,6 +3297,7 @@ impl ShellSession {
             changes,
             &[
                 Dirty::CommandBar,
+                Dirty::Agent,
                 Dirty::Nav,
                 Dirty::Actions,
                 Dirty::Images,
@@ -3298,6 +3345,9 @@ impl ShellSession {
         }
         self.notify_dialogs(changes, cx);
         self.notify_find_bar(changes, cx);
+        self.notify_program_bar(changes, cx);
+        self.notify_start_page(changes, cx);
+        self.notify_chat(changes, cx);
 
         if has_any_dirty(
             changes,
@@ -3500,6 +3550,7 @@ impl ShellSession {
         }
 
         self.sync_theme_ink_and_backdrops(cx);
+        self.place_chat(cx);
 
         if prev.sidebar_visible && !next.sidebar_visible {
             self.stop_workspace_swipe(cx);
@@ -3652,6 +3703,7 @@ impl ShellSession {
             layout.toolbar,
             cx,
         );
+        self.sync_start_page_backdrop(cx);
         let sidebar_reveal_active = sidebar.sidebar_visible && sidebar.sidebar_overlays;
         let sidebar_compact = matches!(
             layout.compact_mode,
@@ -3753,7 +3805,7 @@ impl ShellSession {
             caps.layout_editable,
             caps.shortcuts_available,
         )?;
-        let privacy_visible = active == kr_core::model::settings::SettingsSection::Privacy;
+        let privacy_visible = active.lists_optional_features();
         let privacy_changes = self.store.set_privacy_visible(
             privacy_visible,
             self.browser.can_edit_privacy_features(),
@@ -3765,14 +3817,14 @@ impl ShellSession {
             if let Some(prev) = previous
                 && prev != active
             {
-                if prev == kr_core::model::settings::SettingsSection::Privacy {
+                if prev.lists_optional_features() {
                     browser.privacy_features_visibility_changed(false, cx);
                 } else if prev == kr_core::model::settings::SettingsSection::KeyboardShortcuts {
                     browser.suspend_shortcuts(false, cx);
                 }
                 browser.settings_visibility_changed(prev, false, cx);
             }
-            if active == kr_core::model::settings::SettingsSection::Privacy {
+            if active.lists_optional_features() {
                 browser.privacy_features_visibility_changed(true, cx);
             } else if active == kr_core::model::settings::SettingsSection::KeyboardShortcuts {
                 browser.request_shortcuts(cx);
@@ -3793,7 +3845,7 @@ impl ShellSession {
         if let Some(section) = previous {
             let browser = Rc::clone(&self.browser);
             cx.defer(move |cx| {
-                if section == kr_core::model::settings::SettingsSection::Privacy {
+                if section.lists_optional_features() {
                     browser.privacy_features_visibility_changed(false, cx);
                 } else if section == kr_core::model::settings::SettingsSection::KeyboardShortcuts {
                     browser.suspend_shortcuts(false, cx);
@@ -3814,7 +3866,7 @@ impl ShellSession {
         let (changes, previous) = self
             .store
             .select_settings_section(section, shortcuts_available);
-        let privacy_visible = section == kr_core::model::settings::SettingsSection::Privacy;
+        let privacy_visible = section.lists_optional_features();
         let privacy_changes = self.store.set_privacy_visible(
             privacy_visible,
             self.browser.can_edit_privacy_features(),
@@ -3824,13 +3876,13 @@ impl ShellSession {
         if let Some(prev) = previous {
             let browser = Rc::clone(&self.browser);
             cx.defer(move |cx| {
-                if prev == kr_core::model::settings::SettingsSection::Privacy {
+                if prev.lists_optional_features() {
                     browser.privacy_features_visibility_changed(false, cx);
                 } else if prev == kr_core::model::settings::SettingsSection::KeyboardShortcuts {
                     browser.suspend_shortcuts(false, cx);
                 }
                 browser.settings_visibility_changed(prev, false, cx);
-                if section == kr_core::model::settings::SettingsSection::Privacy {
+                if section.lists_optional_features() {
                     browser.privacy_features_visibility_changed(true, cx);
                 } else if section == kr_core::model::settings::SettingsSection::KeyboardShortcuts {
                     browser.request_shortcuts(cx);
@@ -3984,14 +4036,15 @@ impl ShellSession {
             return;
         }
         let (send, changes) = self.store.confirm_privacy_feature(id);
+        let enabled = self.store.privacy_features().pending(id);
         self.apply_changes(changes, cx);
-        if send {
+        if let Some(enabled) = enabled.filter(|_| send) {
             let browser = Rc::clone(&self.browser);
             let weak = cx.entity().downgrade();
             cx.defer(move |cx| {
-                let accepted = browser.set_privacy_feature(id, true, cx).is_ok();
+                let accepted = browser.set_privacy_feature(id, enabled, cx).is_ok();
                 drop(weak.update(cx, |session, cx| {
-                    session.settle_privacy_feature(id, true, accepted, cx);
+                    session.settle_privacy_feature(id, enabled, accepted, cx);
                 }));
             });
         }

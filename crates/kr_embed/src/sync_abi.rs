@@ -16,10 +16,11 @@ use kr_core::{
 use crate::{
     abi_input::{Record, field, owned, records, variant},
     shell::with_result,
+    sync_account_abi::read_account,
 };
 
 /// Problems in the contract's order, which starts at one.
-const PROBLEMS: [SyncProblem; 9] = [
+const PROBLEMS: [SyncProblem; 16] = [
     SyncProblem::FolderMissing,
     SyncProblem::FolderDenied,
     SyncProblem::KeyMistyped,
@@ -29,6 +30,13 @@ const PROBLEMS: [SyncProblem; 9] = [
     SyncProblem::TooNew,
     SyncProblem::Failed,
     SyncProblem::FilesMissing,
+    SyncProblem::Offline,
+    SyncProblem::SignInFailed,
+    SyncProblem::EmailMistyped,
+    SyncProblem::EmailExpired,
+    SyncProblem::TooManyTries,
+    SyncProblem::PasskeyUnusable,
+    SyncProblem::NotApproved,
 ];
 
 pub(super) fn install(table: &mut KrShellUI) {
@@ -82,6 +90,14 @@ fn read_state(record: &Record<'_, KrSyncState>) -> Option<SyncState> {
     let devices = rows
         .map(|row| row.and_then(|row| read_device(&row)))
         .collect::<Option<Vec<_>>>()?;
+    let account = match field!(record, KrSyncState, account) {
+        Some(account) if !account.is_null() => {
+            // SAFETY: The host keeps the account readable for this call.
+            let account = unsafe { Record::new(account) }?;
+            Some(read_account(&account)?)
+        }
+        _ => None,
+    };
     Some(SyncState {
         status,
         flags,
@@ -91,6 +107,7 @@ fn read_state(record: &Record<'_, KrSyncState>) -> Option<SyncState> {
         synced_at_ms: (synced_at_ms > 0).then_some(synced_at_ms),
         recovery_key: RecoveryKey::new(&recovery_key),
         devices,
+        account,
     })
 }
 

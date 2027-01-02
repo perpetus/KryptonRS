@@ -17,7 +17,10 @@ use gpui::{
     div, point, px, transformed,
 };
 use kr_core::{
-    model::suggestions::{Suggestion, SuggestionKey},
+    model::{
+        agent::ChatRow,
+        suggestions::{Suggestion, SuggestionKey},
+    },
     state::command_bar::CommandBarState,
 };
 use kr_ui::{
@@ -200,6 +203,9 @@ pub(super) struct SuggestionMotion {
 /// Whether the row shows the text being typed, which changes with every key.
 /// Such a row follows the text at once.
 fn follows_typing(old: &Suggestion, new: &Suggestion, text: &str) -> bool {
+    if new.chat == Some(ChatRow::Search) {
+        return old.chat == new.chat;
+    }
     old.kind == new.kind
         && old.description == new.description
         && new.contents == text.trim()

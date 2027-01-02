@@ -2,11 +2,11 @@
 //! indicator, error banner, and hyperlink action rows (`settings_browser.cpp`).
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ClickEvent, Role, SharedString, Window, div, px};
+use gpui::{AnyElement, App, ClickEvent, Div, Role, SharedString, Stateful, Window, div, px};
 use kr_core::{
     model::browser_settings::SettingsAction, presentation::settings::text::SettingsLabel,
 };
-use kr_ui::{ActiveTheme as _, SettingsRow, tokens::settings::SETTINGS};
+use kr_ui::{ActiveTheme as _, FocusStop, SettingsRow, tokens::settings::SETTINGS};
 
 use super::control_style::{SettingsControlFrame as _, SettingsControlStates as _};
 use super::style::SettingsStyle;
@@ -96,6 +96,26 @@ pub(crate) fn row_button(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
+    button_shape(button, style, on_click, cx).into_any_element()
+}
+
+/// The same button, which Tab reaches too.
+pub(crate) fn focusable_button(
+    button: RowButton,
+    style: SettingsStyle,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let shape = button_shape(button, style, on_click, cx).relative();
+    FocusStop::new(shape, style.controls.button_radius).into_any_element()
+}
+
+fn button_shape(
+    button: RowButton,
+    style: SettingsStyle,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
     div()
         .id(button.id)
         .role(Role::Button)
@@ -116,7 +136,6 @@ pub(crate) fn row_button(
                 })
         })
         .child(button.label)
-        .into_any_element()
 }
 
 /// Renders the inline error banner shown when the last browser settings edit or

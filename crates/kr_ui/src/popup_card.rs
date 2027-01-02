@@ -20,6 +20,7 @@ const SHADOW_DEPTH: PopupShadowDepth = PopupShadowDepth::Medium { tier: 0 };
 pub struct DropdownFrame {
     card: Size<Pixels>,
     border: Pixels,
+    padding: Pixels,
     insets: PopupShadowInsets,
     show_shadows: bool,
 }
@@ -42,13 +43,23 @@ impl DropdownFrame {
             }
         };
         let border = round_layout_at(theme.sizes.menu.border_width, scale);
-        let chrome = 2.0 * (theme.sizes.menu.padding + border);
+        let padding = theme.sizes.menu.padding;
+        let chrome = 2.0 * (padding + border);
         Self {
             card: size(content.width + chrome, content.height + chrome),
             border,
+            padding,
             insets,
             show_shadows,
         }
+    }
+
+    /// Lets the content reach the card's border.
+    #[must_use]
+    pub fn without_padding(mut self) -> Self {
+        let padding = std::mem::take(&mut self.padding) * 2.0;
+        self.card = size(self.card.width - padding, self.card.height - padding);
+        self
     }
 
     fn window_size(&self) -> Size<Pixels> {
@@ -217,7 +228,7 @@ pub fn render_dropdown(
         .shadow(theme.surface_shadows(Vec::new()))
         .border(frame.border)
         .border_color(theme.menu.border)
-        .p(theme.sizes.menu.padding)
+        .p(frame.padding)
         .child(content);
     let insets = frame.insets;
     div()

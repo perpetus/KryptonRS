@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, App, CompositionSurfaceId, CompositorMotion, CompositorMotionKey, IntoElement,
     SubtreeTransform, Window, point, px, transformed,
 };
-use kr_ui::{Theme, composition_layer::CompositionLayer, tokens::multi_page::dialog};
+use kr_ui::{Theme, composition_layer::CompositionLayer, last_frame, tokens::multi_page::dialog};
 
 #[derive(Clone, Copy)]
 enum Direction {
@@ -51,6 +51,8 @@ struct Clock {
     direction: Direction,
     timings: Timings,
     started: Instant,
+    /// A last frame is certain.
+    ends: bool,
 }
 
 /// Retained smoke and card layers. Entry uses the scene transform because it
@@ -98,6 +100,7 @@ impl DialogMotion {
             direction,
             timings,
             started: Instant::now(),
+            ends: false,
         });
     }
 
@@ -205,10 +208,14 @@ impl DialogMotion {
     }
 
     fn sample(&mut self, theme: &Theme, window: &Window, cx: &App) -> (f32, f32) {
-        let Some(clock) = &self.clock else {
+        let Some(clock) = &mut self.clock else {
             return (1.0, 1.0);
         };
         let elapsed = clock.started.elapsed();
+        if !std::mem::replace(&mut clock.ends, true) {
+            let length = clock.timings.scale.max(clock.timings.fade);
+            last_frame::ensure(length.saturating_sub(elapsed), window, cx);
+        }
         let reset_group = self.grouped
             && matches!(clock.direction, Direction::Show)
             && (elapsed >= clock.timings.fade || !theme.animations_enabled(cx));

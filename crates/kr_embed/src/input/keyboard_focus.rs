@@ -22,6 +22,10 @@ pub(super) struct KeyboardFocus {
     in_chrome: Cell<bool>,
     /// It has gone back since, and the focus rectangle is still drawn.
     left: Cell<bool>,
+    /// The user types in the chat. That stays while another app is active, so
+    /// that the chat gets the keyboard back with the window.
+    chat: Cell<bool>,
+    chat_left: Cell<bool>,
 }
 
 impl InputState {
@@ -67,9 +71,30 @@ impl InputState {
         self.keyboard.left.set(false);
     }
 
+    pub(crate) fn set_chat_typing(&self, typing: bool) {
+        self.keyboard.chat.set(typing);
+    }
+
+    pub(crate) fn chat_typing(&self) -> bool {
+        self.keyboard.chat.get()
+    }
+
+    /// Whether the page has taken the keyboard from the chat since the last
+    /// call, for example with a change of the tab.
+    pub(crate) fn take_chat_left(&self) -> bool {
+        self.keyboard.chat_left.replace(false)
+            && self.chat_typing()
+            && self.active.get()
+            && self.window_activation.get() != Some(false)
+            && !input::keyboard_in_chrome(self.id)
+    }
+
     /// Focus moved from the browser's own surfaces, a menu included, to the page
     /// or another window.
     pub(crate) fn note_keyboard_left_chrome(&self) {
+        if self.chat_typing() && !self.keyboard.chat_left.replace(true) {
+            self.queue_hover_refresh();
+        }
         if self.keyboard.in_chrome.replace(false) {
             self.keyboard.left.set(true);
             self.queue_hover_refresh();

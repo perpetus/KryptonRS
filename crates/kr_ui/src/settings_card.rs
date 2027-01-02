@@ -139,6 +139,7 @@ pub struct SettingsRow {
     label: SharedString,
     /// A symbol before the label and the font that has it.
     glyph: Option<(SharedString, SharedString)>,
+    leading: Option<AnyElement>,
     description: Option<SharedString>,
     extra_description: Option<SharedString>,
     state: Option<SharedString>,
@@ -156,6 +157,7 @@ impl SettingsRow {
         Self {
             label: label.into(),
             glyph: None,
+            leading: None,
             description: None,
             extra_description: None,
             state: None,
@@ -173,6 +175,13 @@ impl SettingsRow {
     pub fn glyph(mut self, glyph: impl Into<SharedString>, family: SharedString) -> Self {
         let glyph: SharedString = glyph.into();
         self.glyph = (!glyph.is_empty()).then_some((glyph, family));
+        self
+    }
+
+    /// Puts a picture before the label and its help text.
+    #[must_use]
+    pub fn leading(mut self, picture: impl IntoElement) -> Self {
+        self.leading = Some(picture.into_any_element());
         self
     }
 
@@ -300,7 +309,17 @@ impl RenderOnce for SettingsRow {
                     .justify_between()
                     .gap(SETTINGS.control_gap)
             })
-            .child(label_block)
+            .child(match self.leading {
+                Some(picture) => div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(SETTINGS.control_gap)
+                    .child(div().flex_none().child(picture))
+                    .child(label_block),
+                None => label_block,
+            })
             .when_some(self.control, |el, control| {
                 el.child(div().flex_none().flex().items_center().child(control))
             })

@@ -3,6 +3,7 @@
 //! (ported from `chrome_header.cpp` and `top_chrome.cpp`).
 
 pub(crate) mod address_pill;
+mod chat_button;
 pub(crate) mod drawn_captions;
 pub(crate) mod quick_bar;
 pub(crate) mod seamless_motion;
@@ -397,16 +398,22 @@ pub(crate) fn build_address_pill(
         .map(ShellSession::address_progress_entity);
     let field_height = address_field_height(layout, theme);
 
-    let (actions, _) = session.map_or_else(
-        || (Vec::new(), 0.0),
-        |session| {
-            ActionStrip::new(session, session_weak, collector, colors, single).page(
-                available_width,
-                window,
-                theme,
-            )
-        },
-    );
+    let actions = session.map_or_else(Vec::new, |session| {
+        // The header above has no room for it.
+        let here = single && !chat_button::fits_sidebar(single_header_room(layout, theme), theme);
+        let chat = here
+            .then(|| chat_button::chat_button(session, session_weak, colors, theme, None))
+            .flatten();
+        let taken = if chat.is_some() {
+            chat_button::extent(theme)
+        } else {
+            0.0
+        };
+        let (mut actions, _) = ActionStrip::new(session, session_weak, collector, colors, single)
+            .page((available_width - taken).max(0.0), window, theme);
+        actions.extend(chat);
+        actions
+    });
     let font = Font {
         family: theme.typography.family.clone(),
         weight: FontWeight::MEDIUM,
@@ -466,6 +473,23 @@ pub(crate) fn build_address_pill(
             });
         }
     })
+}
+
+/// Room beside the window buttons, if they're in the row of the single sidebar's
+/// buttons.
+fn beside_captions(layout: &ShellLayout, theme: &Theme) -> Pixels {
+    if layout.captions.home == CaptionHome::Sidebar && layout.sidebar_caption_row <= 0.0 {
+        let padding = f32::from(theme.spacing.sidebar_padding);
+        px((layout.system_look.metrics().caption_inset() - padding).max(0.0))
+    } else {
+        px(0.0)
+    }
+}
+
+/// What the single sidebar's buttons can share.
+fn single_header_room(layout: &ShellLayout, theme: &Theme) -> f32 {
+    layout.sidebar.width
+        - f32::from(2.0 * theme.spacing.sidebar_padding + beside_captions(layout, theme))
 }
 
 /// Renders the two single-sidebar header rows (`sidebar_top` + `address_row`)
@@ -535,11 +559,14 @@ pub(crate) fn render_single_sidebar_header(
     // Room for the window buttons, in this row or in one above it.
     let in_sidebar = layout.captions.home == CaptionHome::Sidebar;
     let caption_row = px(layout.sidebar_caption_row);
-    let beside_captions = if in_sidebar && layout.sidebar_caption_row <= 0.0 {
-        px((layout.system_look.metrics().caption_inset() - sidebar_pad).max(0.0))
-    } else {
-        px(0.0)
-    };
+    let beside_captions = beside_captions(layout, theme);
+    let chat = session_entity
+        .as_ref()
+        .filter(|_| chat_button::fits_sidebar(single_header_room(layout, theme), theme))
+        .and_then(|entity| {
+            let probe = sidebar_control_probe(Rc::clone(collector));
+            chat_button::chat_button(entity.read(cx), session, colors, theme, Some(probe))
+        });
     let leading_captions = layout.captions.set.leading;
 
     let toolbar_actions = session_entity.as_ref().map_or_else(Vec::new, |entity| {
@@ -583,7 +610,8 @@ pub(crate) fn render_single_sidebar_header(
                             colors,
                             theme,
                             Some(sidebar_control_probe(Rc::clone(collector))),
-                        )),
+                        ))
+                        .children(chat),
                 )
                 .child(render_navigation_buttons(
                     browser, nav, colors, theme, collector, true,
@@ -606,13 +634,14 @@ pub(crate) fn render_single_sidebar_header(
 /// Computes the inline tab-strip slot width in Compact top-bar mode
 /// (`chrome_header.cpp:122-125, 599-601, 1017-1030`): everything left in
 /// `layout.navigation` after the leading navigation cluster, the fixed
-/// `compact_address_width` column, and the trailing Library + App menu group.
+/// `compact_address_width` column, and the trailing Library + App menu group,
+/// with the chat's button where the window has one.
 #[must_use]
-pub(crate) fn compact_tab_strip_width(layout: &ShellLayout, theme: &Theme) -> f32 {
+pub(crate) fn compact_tab_strip_width(layout: &ShellLayout, chat: bool, theme: &Theme) -> f32 {
     let btn_extent =
         f32::from(theme.spacing.button_size) + 2.0 * f32::from(theme.spacing.button_margin);
     let leading_w = 3.0 * btn_extent;
-    let trailing_w = 2.0 * btn_extent;
+    let trailing_w = if chat { 3.0 } else { 2.0 } * btn_extent;
     let nav_w = layout.navigation.width.max(0.0);
     let address_w =
         toolbar_address_width(layout, nav_w, leading_w, trailing_w, theme).unwrap_or(0.0);

@@ -1,16 +1,20 @@
 use std::num::NonZeroU32;
 
 use crate::{
-    core::{flags::Flags, ids::TabId},
+    core::{
+        flags::Flags,
+        ids::{AgentProviderId, AgentRecordId, TabId},
+    },
     model::{
         address::{AddressFlag, AddressSelection, address_text_length},
         address_key::{AddressKey, AddressKeyRoute, AddressModifier, route_address_key},
+        agent::ChatRequest,
         containers::ContainerChoice,
         navigation::Disposition,
         window::AnchorTarget,
     },
     state::{
-        command_bar::{RenderedCommandBar, cyclic_selection},
+        command_bar::{BarMode, RenderedCommandBar, cyclic_selection},
         store::{Changes, Dirty, Store, change},
     },
 };
@@ -51,6 +55,13 @@ pub enum AddressSubmitAction {
         disposition: Disposition,
     },
     ActivateTab(TabId),
+    /// Starts a chat with the assistant.
+    Ask(ChatRequest),
+    OpenChat(AgentRecordId),
+    /// Connects a provider to the assistant. The bar stays open.
+    Connect(AgentProviderId),
+    /// Stops connecting it. The bar stays open.
+    CancelConnect(AgentProviderId),
 }
 
 /// Outbound browser actions and view dirtiness after an address or command-bar mutation.
@@ -138,15 +149,18 @@ impl Store {
     pub fn address_state(&self) -> AddressStateSnapshot<'_> {
         let bar = &self.command_bar;
         let mut flags = Flags::EMPTY;
-        flags.set(AddressFlag::Open, bar.open);
+        // During a chat, the browser believes that its address field is closed.
+        let open = bar.open && bar.mode != BarMode::Chat;
+        flags.set(AddressFlag::Open, open);
         flags.set(
             AddressFlag::Focused,
-            bar.open && self.navigation.address_focused(),
+            open && self.navigation.address_focused(),
         );
-        flags.set(AddressFlag::NewTab, bar.open && bar.launcher);
+        flags.set(AddressFlag::NewTab, open && bar.launcher);
         flags.set(AddressFlag::ShowsKeywords, true);
-        flags.set(AddressFlag::Keyword, bar.open && bar.keyword.is_some());
-        let reported = bar.open && !bar.tab_search;
+        flags.set(AddressFlag::Keyword, open && bar.keyword.is_some());
+        flags.set(AddressFlag::Chat, bar.chatting());
+        let reported = bar.open && !bar.mode.stays_local();
         AddressStateSnapshot {
             flags,
             request_id: bar.browser_request_id(),
@@ -236,8 +250,10 @@ impl Store {
         {
             return AddressEffects::default();
         }
-        if self.command_bar.tab_search {
-            return self.edit_tab_search(text, selection);
+        match self.command_bar.mode {
+            BarMode::Address => {}
+            BarMode::TabSearch => return self.edit_tab_search(text, selection),
+            BarMode::Chat => return AddressEffects::default(),
         }
         let changed = text != self.command_bar.text;
         let committed = self.command_bar.selection.composing && !selection.composing;
@@ -286,7 +302,7 @@ impl Store {
         if !bar.open || bar.selection.composing {
             return AddressSelectionEffect::default();
         }
-        if supports_snapshots && !bar.tab_search {
+        if supports_snapshots && !bar.mode.stays_local() {
             let rendered = bar.rendered();
             let Some(request) = rendered.request_id else {
                 return AddressSelectionEffect::default();
@@ -333,7 +349,7 @@ impl Store {
                 ..AddressEffects::default()
             };
         }
-        let (count, selected) = if supports_snapshots && !bar.tab_search {
+        let (count, selected) = if supports_snapshots && !bar.mode.stays_local() {
             let rendered = bar.rendered();
             (rendered.count, rendered.selected)
         } else {
@@ -371,8 +387,10 @@ impl Store {
         if !self.command_bar.open {
             return AddressEffects::default();
         }
-        if self.command_bar.tab_search {
-            return self.submit_tab_search(suggestion);
+        match self.command_bar.mode {
+            BarMode::Address => {}
+            BarMode::TabSearch => return self.submit_tab_search(suggestion),
+            BarMode::Chat => return self.submit_chat(suggestion, disposition),
         }
         let disposition = self.command_bar.disposition(disposition);
         let request = self.command_bar.request_id();
@@ -491,7 +509,7 @@ impl Store {
             return AddressKeyAction::StopDictation;
         }
         if bar.open
-            && !bar.tab_search
+            && !bar.mode.stays_local()
             && !bar.selection.composing
             && route_address_key(key, modifiers) == AddressKeyRoute::Address
         {

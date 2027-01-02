@@ -30,6 +30,7 @@ mod glide;
 mod hover_fill;
 pub mod icon;
 mod icon_button;
+pub mod last_frame;
 pub mod layout_preview;
 pub mod layout_rounding;
 pub mod look;
@@ -105,7 +106,7 @@ pub use sprite_icon::{Sprite, SpriteIcon, SpriteStripCache};
 pub use symbol_font::offers_symbol;
 pub use text_input::{
     TextInput, TextInputContextItem, TextInputContextMenu, TextInputPolicy, TextInputScope,
-    TextInputVariant,
+    TextInputVariant, prose_line_count, prose_line_height, search_font, search_font_size,
 };
 pub use text_trim::{EllipsisCache, truncate_character_ellipsis};
 pub use theme::{

@@ -5,7 +5,9 @@
     reason = "invokes size-checked C callbacks on the host UI thread"
 )]
 
+mod agent;
 mod anchors;
+mod chat_panel;
 mod chrome_actions;
 mod containers;
 mod dialogs;
@@ -224,6 +226,8 @@ pub(super) struct BrowserCallbacks {
     library: library::LibraryCalls,
     local_models: local_models::LocalModelCalls,
     sync: sync::SyncCalls,
+    agent: agent::AgentCalls,
+    chat: chat_panel::ChatCalls,
     can_edit_appearance: bool,
     can_edit_layout: bool,
 }
@@ -366,6 +370,8 @@ impl BrowserCallbacks {
             library: library::LibraryCalls::read(record),
             local_models: local_models::LocalModelCalls::read(record),
             sync: sync::SyncCalls::read(record),
+            agent: agent::AgentCalls::read(record),
+            chat: chat_panel::ChatCalls::read(record),
             can_edit_appearance: field!(record, KrBrowser, set_appearance_prefs)
                 .flatten()
                 .is_some(),

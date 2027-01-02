@@ -73,6 +73,10 @@ pub struct ShellLayout {
     pub compact_mode: CompactMode,
     pub card: Rect,
     pub card_radius: f32,
+    /// The chat beside the page. Empty without one.
+    pub chat_panel: Rect,
+    /// The chat covers the page.
+    pub chat_page: bool,
     pub(super) drag_regions: [Rect; 3],
     pub(super) drag_region_count: usize,
     /// Matches the native caption band when the window supplies one.
@@ -127,6 +131,8 @@ impl Default for ShellLayout {
             compact_mode: CompactMode::Off,
             card: empty,
             card_radius: 0.0,
+            chat_panel: empty,
+            chat_page: false,
             drag_regions: [empty; 3],
             drag_region_count: 0,
             chrome_row_height: 0.0,

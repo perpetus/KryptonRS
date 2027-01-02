@@ -111,6 +111,12 @@ impl InputState {
         {
             // SAFETY: Programmatic editor focus targets an owned child surface on this UI thread.
             let _previous = unsafe { SetFocus(Some(hwnd)) };
+            // Coming from a popup this activates the window first, and the
+            // browser gives the keyboard to the page on the way.
+            // SAFETY: Read-only focus query on this UI thread.
+            if !self.text_input_active.get() && unsafe { GetFocus() } == hwnd {
+                let _begun = self.begin_text_focus();
+            }
         }
     }
 

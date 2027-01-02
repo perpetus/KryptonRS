@@ -3,6 +3,10 @@
 pub mod actions;
 pub mod address;
 pub mod address_key;
+pub mod agent;
+pub mod agent_permissions;
+pub mod agent_programs;
+pub mod agent_requests;
 pub mod appearance;
 pub mod appearance_controls;
 pub mod boost;

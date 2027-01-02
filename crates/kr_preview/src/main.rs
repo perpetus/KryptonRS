@@ -2,6 +2,7 @@
 
 #[cfg(feature = "backdrop-spike")]
 mod backdrop_spike;
+mod fake_assistant;
 mod fake_browser;
 mod fake_folders;
 mod fake_library;

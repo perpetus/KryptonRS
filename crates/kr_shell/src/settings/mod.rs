@@ -4,6 +4,8 @@
 mod actions;
 mod appearance;
 pub(crate) mod appearance_options;
+mod assistant;
+mod assistant_programs;
 mod browser_icon;
 mod browser_pages;
 mod browser_rows;
@@ -17,6 +19,7 @@ pub(crate) mod layout_diagram;
 mod links;
 mod local_models;
 mod look_cards;
+mod new_tab_start;
 pub(crate) mod privacy;
 mod reorder;
 mod search;
@@ -72,6 +75,7 @@ use crate::{
 use self::{
     appearance::render_appearance,
     appearance_options::AppearanceCallbacks,
+    assistant::{AssistantPage, render_assistant},
     browser_icon::render_browser_icon,
     browser_pages::{
         BrowserPageCallbacks, render_about, render_accessibility, render_downloads,
@@ -356,6 +360,10 @@ pub struct SettingsView {
     model_choices: ModelChoices,
     space_drag: Option<reorder::RowDrag<SpaceId>>,
     workspace_dialog: Option<WorkspaceDialogDraft>,
+    /// The user is asked whether every saved chat should go.
+    deleting_chats: bool,
+    /// The visit to the AI page that asked for its programs.
+    programs_listed: Option<u32>,
     search_open: bool,
     subscriptions: Vec<Subscription>,
 }
@@ -573,6 +581,8 @@ impl SettingsView {
             model_choices: ModelChoices::default(),
             space_drag: None,
             workspace_dialog: None,
+            deleting_chats: false,
+            programs_listed: None,
             search_open: false,
             subscriptions,
         };
@@ -603,6 +613,7 @@ impl SettingsView {
                 workspaces: store.workspaces(),
                 privacy: store.privacy_features(),
                 containers: Some(store.containers()),
+                agent: store.agent(),
             };
             self.pages.rebuild(&sources);
             if sources.privacy.revision != self.privacy_revision {
@@ -635,6 +646,7 @@ impl SettingsView {
             self.containers_ui.close_dialog();
             self.space_drag = None;
             self.workspace_dialog = None;
+            self.deleting_chats = false;
             self.scroll_offsets
                 .insert(self.last_section, self.scroll_handle.offset());
             self.last_section = section;
@@ -652,6 +664,7 @@ impl SettingsView {
             session_entity.update(cx, |session, _| session.new_container_editor_opened());
             self.open_container_editor(profile, None, false, cx);
         }
+        self.list_programs(cx);
         let current = self.sidebar_width_input.read(cx).value().to_owned();
         if current != width_text {
             self.sidebar_width_input.update(cx, |input, cx| {
@@ -673,6 +686,7 @@ fn section_icon_role(icon: SettingsSectionIcon) -> IconRole {
         SettingsSectionIcon::Image => IconRole::Image,
         SettingsSectionIcon::Privacy => IconRole::Privacy,
         SettingsSectionIcon::Search => IconRole::Search,
+        SettingsSectionIcon::Assistant => IconRole::Sparkles,
         SettingsSectionIcon::Download => IconRole::Download,
         SettingsSectionIcon::LocalLanguage => IconRole::LocalLanguage,
         SettingsSectionIcon::Keyboard => IconRole::Keyboard,
@@ -909,6 +923,7 @@ impl Render for SettingsView {
                 });
             })
         };
+        let assistant_callbacks = self.assistant_callbacks(cx);
         let can_manage_models = self.browser.can_manage_local_models();
         let on_model_command: LocalModelCommandHandler = {
             let entity = view_entity.clone();
@@ -1004,6 +1019,7 @@ impl Render for SettingsView {
                 workspaces: store.workspaces(),
                 privacy: store.privacy_features(),
                 containers: Some(store.containers()),
+                agent: store.agent(),
             };
             let native_titlebar = store.window().native_titlebar;
             let panel = present_settings(&self.pages, &sources, native_titlebar.enabled);
@@ -1036,6 +1052,15 @@ impl Render for SettingsView {
                 on_browser_setting: Rc::clone(&on_browser_setting),
                 on_search_engine,
                 on_action: Rc::clone(&on_action),
+            };
+            let privacy_cb = PrivacyCallbacks {
+                on_action: Rc::clone(&on_action),
+                on_browser_setting: Rc::clone(&browser_cb.on_browser_setting),
+                on_site_settings,
+                on_toggle_expand: on_privacy_expand,
+                on_toggle_feature: on_privacy_toggle,
+                on_manage: on_privacy_manage,
+                on_relaunch: on_privacy_relaunch,
             };
             let body_sections: Vec<AnyElement> = match section {
                 SettingsSection::General => render_general(
@@ -1104,14 +1129,20 @@ impl Render for SettingsView {
                     &self.privacy_rows,
                     &self.expanded_privacy,
                     style,
-                    &PrivacyCallbacks {
-                        on_action: Rc::clone(&on_action),
-                        on_browser_setting: Rc::clone(&browser_cb.on_browser_setting),
-                        on_site_settings,
-                        on_toggle_expand: on_privacy_expand,
-                        on_toggle_feature: on_privacy_toggle,
-                        on_manage: on_privacy_manage,
-                        on_relaunch: on_privacy_relaunch,
+                    &privacy_cb,
+                    store.agent().switch,
+                    cx,
+                ),
+                SettingsSection::Assistant => render_assistant(
+                    &AssistantPage {
+                        agent: store.agent(),
+                        features: store.privacy_features(),
+                        expanded: &self.expanded_privacy,
+                        privacy: &privacy_cb,
+                        open_dropdown: browser_cb.open_dropdown.as_ref(),
+                        on_toggle_dropdown: &browser_cb.on_toggle_dropdown,
+                        callbacks: assistant_callbacks,
+                        style,
                     },
                     cx,
                 ),
@@ -1166,7 +1197,8 @@ impl Render for SettingsView {
                     render_browser_icon(&panel, content_w, style, &on_appearance_edit, cx)
                 }
             };
-            let privacy_confirm = (section == SettingsSection::Privacy)
+            let privacy_confirm = section
+                .lists_optional_features()
                 .then(|| {
                     let privacy = store.privacy_features();
                     privacy
@@ -1488,6 +1520,10 @@ impl Render for SettingsView {
                         .sync_panel
                         .update(cx, |panel, cx| panel.close_question(window, cx))
                     {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if this.ask_about_chats(false, window, cx) {
                         cx.stop_propagation();
                         return;
                     }

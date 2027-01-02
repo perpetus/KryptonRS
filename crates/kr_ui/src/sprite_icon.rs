@@ -8,15 +8,15 @@
 //! Wakes are scheduled strictly at step boundaries — never on every vsync —
 //! with zero CPU use at rest.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, Corners, DevicePixels, Entity, Global, ImageFrame, IntoElement, Pixels,
-    Render, RenderImage, Rgba, Size, StyleRefinement, SvgRenderer, SvgSize, Task, Window, canvas,
-    point, px, size,
+    Render, RenderImage, Rgba, Size, StyleRefinement, SvgRenderer, SvgSize, Task, WeakEntity,
+    Window, canvas, point, px, size,
 };
 
 use crate::assets::library_sprite_svg;
@@ -91,7 +91,9 @@ struct SpriteStripKey {
 pub struct SpriteStripCache {
     ready: HashMap<SpriteStripKey, Arc<RenderImage>>,
     premultiplied: HashMap<gpui::ImageId, Arc<[u8]>>,
-    in_flight: HashSet<SpriteStripKey>,
+    /// Strips on their way, with every icon that waits for one: windows that
+    /// open together ask for the same strip.
+    in_flight: HashMap<SpriteStripKey, Vec<WeakEntity<SpriteIcon>>>,
 }
 
 impl Global for SpriteStripCache {}
@@ -102,22 +104,26 @@ impl SpriteStripCache {
         size_dip: f32,
         scale: f32,
         cx: &mut App,
-        on_ready: impl FnOnce(&mut App) + 'static,
+        icon: Option<WeakEntity<SpriteIcon>>,
     ) -> Option<Arc<RenderImage>> {
         if !cx.has_global::<Self>() {
             cx.set_global(Self::default());
         }
+        if let Some(image) = cx.global::<Self>().ready.get(&key) {
+            return Some(image.clone());
+        }
+        let cache = cx.global_mut::<Self>();
+        let started = cache.in_flight.contains_key(&key);
+        let waiting = cache.in_flight.entry(key).or_default();
+        if let Some(icon) = icon
+            && !waiting.contains(&icon)
         {
-            let cache = cx.global::<Self>();
-            if let Some(image) = cache.ready.get(&key) {
-                return Some(image.clone());
-            }
-            if cache.in_flight.contains(&key) {
-                return None;
-            }
+            waiting.push(icon);
+        }
+        if started {
+            return None;
         }
 
-        cx.global_mut::<Self>().in_flight.insert(key);
         let renderer = cx.svg_renderer();
         let bg = cx.background_executor().clone();
         cx.spawn(async move |cx| {
@@ -133,13 +139,15 @@ impl SpriteStripCache {
                 .await;
             cx.update(|cx| {
                 let cache = cx.global_mut::<Self>();
-                cache.in_flight.remove(&key);
+                let waiting = cache.in_flight.remove(&key).unwrap_or_default();
                 if let Some((image, bgra)) = rendered {
                     if let Some(bgra) = bgra {
                         cache.premultiplied.insert(image.id, bgra);
                     }
                     cache.ready.insert(key, image);
-                    on_ready(cx);
+                    for icon in waiting {
+                        drop(icon.update(cx, |_, cx| cx.notify()));
+                    }
                 }
             });
         })
@@ -404,10 +412,8 @@ impl Render for SpriteIcon {
             frame_px,
         };
 
-        let weak = cx.weak_entity();
-        if let Some(ready) = SpriteStripCache::get_or_request(key, size_dip, scale, cx, move |cx| {
-            drop(weak.update(cx, |_, cx| cx.notify()));
-        }) {
+        let icon = Some(cx.weak_entity());
+        if let Some(ready) = SpriteStripCache::get_or_request(key, size_dip, scale, cx, icon) {
             self.last_image = Some(ready);
         }
 
@@ -453,7 +459,7 @@ fn sprite_strip_image(
         frame_px: f32_to_u32_clamped((size_dip * scale).round().max(1.0)),
     };
     // A sampled sprite requests frames for as long as it is visible.
-    SpriteStripCache::get_or_request(key, size_dip, scale, cx, |_| {})
+    SpriteStripCache::get_or_request(key, size_dip, scale, cx, None)
 }
 
 /// Returns the shared playback strip ready for a compositor upload.

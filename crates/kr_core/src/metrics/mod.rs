@@ -2,6 +2,7 @@
 
 pub mod appearance_controls;
 pub mod boost;
+pub mod chat_panel;
 pub mod compact;
 pub mod dictation;
 pub mod downloads;
@@ -21,6 +22,7 @@ pub mod seamless_toolbar;
 pub mod search_box;
 pub mod settings;
 pub mod sidebar;
+pub mod start_page;
 pub mod tab_preview;
 pub mod tab_switcher;
 pub mod tabs;

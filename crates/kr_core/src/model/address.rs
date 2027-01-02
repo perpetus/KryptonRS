@@ -11,6 +11,8 @@ pub enum AddressFlag {
     ShowsKeywords = 1 << 3,
     /// It shows one at the moment.
     Keyword = 1 << 4,
+    /// The field is a chat, whose text stays in the interface.
+    Chat = 1 << 5,
 }
 
 impl Flag for AddressFlag {

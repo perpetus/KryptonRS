@@ -23,6 +23,7 @@
 
 mod caret;
 mod multiline;
+mod prose;
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -39,13 +40,18 @@ use gpui::{
     div, fill, point, px, relative, size,
 };
 
-use self::caret::{Caret, CaretLink, Stop};
-use crate::ActiveTheme as _;
+pub use self::prose::{prose_line_count, prose_line_height};
+use self::{
+    caret::{Caret, CaretLink, Stop},
+    multiline::Multiline,
+    prose::{LineMove, ProseCache},
+};
 use crate::clipboard;
 use crate::spell_check::{
     SPELL_SQUIGGLE_COLOR, SPELL_SUGGESTION_MAX_COUNT, SpellError, SpellErrorKind, spell_checker,
 };
 use crate::tokens::search::OVERLAY;
+use crate::{ActiveTheme as _, Theme};
 
 /// Maximum undo history entries retained per input field.
 const MAX_UNDO_DEPTH: usize = 64;
@@ -255,7 +261,8 @@ pub struct TextInput {
     last_code_caret: Cell<(usize, usize)>,
     /// What of the wheel hasn't made a whole line yet, in lines.
     code_scroll_rest: Cell<f32>,
-    multiline_height: Option<Pixels>,
+    multiline: Option<Multiline>,
+    prose: ProseCache,
     /// Cached horizontal scroll offset to keep the caret in view.
     scroll_x: Rc<RefCell<Pixels>>,
     caret_link: CaretLink,
@@ -307,7 +314,8 @@ impl TextInput {
             first_code_line: Cell::default(),
             last_code_caret: Cell::default(),
             code_scroll_rest: Cell::default(),
-            multiline_height: None,
+            multiline: None,
+            prose: ProseCache::default(),
             scroll_x: Rc::new(RefCell::new(px(0.0))),
             caret_link,
             caret_view,
@@ -389,7 +397,7 @@ impl TextInput {
 
     /// Enables newline-preserving editing in a finite, vertically scrollable field.
     pub fn set_multiline_height(&mut self, height: Pixels, cx: &mut Context<Self>) {
-        self.multiline_height = Some(height);
+        self.multiline = Some(Multiline::Code { height });
         cx.notify();
     }
 
@@ -1059,7 +1067,8 @@ impl TextInput {
 
         match key {
             "enter"
-                if self.multiline_height.is_some()
+                if (matches!(self.multiline, Some(Multiline::Code { .. }))
+                    || self.multiline == Some(Multiline::Prose) && mods.shift)
                     && self.marked_range.is_none()
                     && !self.read_only =>
             {
@@ -1105,27 +1114,40 @@ impl TextInput {
                 cx.stop_propagation();
             }
             "home" => {
-                let target = if self.multiline_height.is_some() {
-                    multiline::line_bounds(&self.value, self.caret()).start
-                } else {
-                    0
+                let target = match self.multiline {
+                    Some(Multiline::Code { .. }) => {
+                        multiline::line_bounds(&self.value, self.caret()).start
+                    }
+                    Some(Multiline::Prose) => self.line_target(LineMove::Start, window),
+                    None => 0,
                 };
                 self.move_caret(target, mods.shift, window);
                 cx.notify();
                 cx.stop_propagation();
             }
             "end" => {
-                let target = if self.multiline_height.is_some() {
-                    multiline::line_bounds(&self.value, self.caret()).end
-                } else {
-                    self.value.len()
+                let target = match self.multiline {
+                    Some(Multiline::Code { .. }) => {
+                        multiline::line_bounds(&self.value, self.caret()).end
+                    }
+                    Some(Multiline::Prose) => self.line_target(LineMove::End, window),
+                    None => self.value.len(),
                 };
                 self.move_caret(target, mods.shift, window);
                 cx.notify();
                 cx.stop_propagation();
             }
-            "up" | "down" if self.multiline_height.is_some() => {
-                let target = multiline::vertical_index(&self.value, self.caret(), key == "down");
+            "up" | "down" if self.multiline.is_some() => {
+                let target = if self.multiline == Some(Multiline::Prose) {
+                    let step = if key == "down" {
+                        LineMove::Down
+                    } else {
+                        LineMove::Up
+                    };
+                    self.line_target(step, window)
+                } else {
+                    multiline::vertical_index(&self.value, self.caret(), key == "down")
+                };
                 self.move_caret(target, mods.shift, window);
                 cx.notify();
                 cx.stop_propagation();
@@ -1163,7 +1185,7 @@ impl TextInput {
     }
 
     fn index_for_mouse(&self, point: Point<Pixels>) -> usize {
-        if self.multiline_height.is_some() {
+        if self.multiline.is_some() {
             return self
                 .code_layout
                 .borrow()
@@ -1500,7 +1522,7 @@ impl EntityInputHandler for TextInput {
         if self.read_only {
             return;
         }
-        let sanitized = if self.multiline_height.is_some() {
+        let sanitized = if self.multiline.is_some() {
             new_text.replace("\r\n", "\n").replace('\r', "\n")
         } else {
             sanitize_single_line(new_text)
@@ -1547,7 +1569,7 @@ impl EntityInputHandler for TextInput {
         if self.read_only {
             return;
         }
-        let sanitized = if self.multiline_height.is_some() {
+        let sanitized = if self.multiline.is_some() {
             new_text.replace("\r\n", "\n").replace('\r', "\n")
         } else {
             sanitize_single_line(new_text)
@@ -1597,7 +1619,7 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range_utf16);
-        if self.multiline_height.is_some() {
+        if self.multiline.is_some() {
             let code = self.code_layout.borrow();
             let layout = code
                 .as_ref()
@@ -1624,7 +1646,7 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
-        if self.multiline_height.is_some() {
+        if self.multiline.is_some() {
             let code = self.code_layout.borrow();
             return code
                 .as_ref()
@@ -1646,7 +1668,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        if self.multiline_height.is_some() {
+        if self.multiline.is_some() {
             let code = self.code_layout.borrow();
             let layout = code
                 .as_ref()
@@ -2043,13 +2065,6 @@ impl Render for TextInput {
                 let row_supplies_padding =
                     matches!(self.variant, TextInputVariant::CommandBar { .. });
                 // Exact metrics from `search_input_style.cpp:39-53`.
-                let scale = if attached {
-                    1.0
-                } else {
-                    // The other looks have one size for every field.
-                    theme.pick(|_| 1.0, OVERLAY.input_font_scale)
-                };
-                let base: f32 = theme.typography.size.into();
                 let pad_x = if row_supplies_padding {
                     px(0.0)
                 } else if attached {
@@ -2066,7 +2081,7 @@ impl Render for TextInput {
                     self.ink_override.unwrap_or(theme.search.input),
                     self.placeholder_override
                         .unwrap_or(theme.search.description),
-                    theme.scale_font(px(base * scale)),
+                    search_font_size(theme, attached),
                     FontWeight::MEDIUM,
                     pad_x,
                     pad_y,
@@ -2104,10 +2119,14 @@ impl Render for TextInput {
             caret: self.caret_view.clone().into_any_element(),
         };
 
-        let inner = if self.multiline_height.is_some() {
-            multiline::CodeInputElement(inner).into_any_element()
-        } else {
-            inner.into_any_element()
+        let inner = match self.multiline {
+            Some(Multiline::Code { .. }) => multiline::CodeInputElement(inner).into_any_element(),
+            Some(Multiline::Prose) => prose::ProseInputElement(inner).into_any_element(),
+            None => inner.into_any_element(),
+        };
+        let code_height = match self.multiline {
+            Some(Multiline::Code { height }) => Some(height),
+            Some(Multiline::Prose) | None => None,
         };
 
         let drag_capture = self.dragging.then(|| {
@@ -2146,8 +2165,8 @@ impl Render for TextInput {
             .w_full()
             .h_full()
             .min_h(min_h)
-            .when_some(self.multiline_height, Styled::h)
-            .when(self.multiline_height.is_some(), |input| {
+            .when_some(code_height, Styled::h)
+            .when(self.multiline.is_some(), |input| {
                 input.on_scroll(cx.listener(Self::scroll_code))
             })
             .flex()
@@ -2164,6 +2183,28 @@ impl Render for TextInput {
             )
             .children(drag_capture)
             .child(inner)
+    }
+}
+
+/// The text size of a search field, in a toolbar or on its own.
+#[must_use]
+pub fn search_font_size(theme: &Theme, attached: bool) -> Pixels {
+    let scale = if attached {
+        1.0
+    } else {
+        // The other looks have one size for every field.
+        theme.pick(|_| 1.0, OVERLAY.input_font_scale)
+    };
+    theme.scale_font(theme.typography.size * scale)
+}
+
+/// The font of a search field.
+#[must_use]
+pub fn search_font(theme: &Theme) -> Font {
+    Font {
+        family: theme.typography.family.clone(),
+        weight: FontWeight::MEDIUM,
+        ..Font::default()
     }
 }
 

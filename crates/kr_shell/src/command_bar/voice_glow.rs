@@ -16,11 +16,11 @@ use kr_ui::{
 };
 
 use super::{
-    raster_texture::RasterTexture,
     view::CommandBarView,
     voice_glow_raster::{VoiceFrame, VoicePixels},
     voice_glow_timeline::VoiceTimeline,
 };
+use crate::chrome::raster_texture::RasterTexture;
 
 const FALLBACK_INTERVAL: Duration = Duration::from_millis(33);
 

@@ -3,7 +3,7 @@
 use gpui::{Bounds, DevicePixels, DynamicTexture, Size, Window, point};
 
 #[derive(Default)]
-pub(super) struct RasterTexture {
+pub(crate) struct RasterTexture {
     texture: Option<(Size<DevicePixels>, DynamicTexture)>,
 }
 
@@ -17,7 +17,7 @@ impl Drop for RasterTexture {
 
 impl RasterTexture {
     /// Uploads one frame, keeping the texture while its size stays the same.
-    pub(super) fn upload(
+    pub(crate) fn upload(
         &mut self,
         size: Size<DevicePixels>,
         bytes: &[u8],

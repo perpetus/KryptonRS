@@ -287,7 +287,10 @@ impl InputState {
             kr_shell::ChromeSurface::Sidebar => {
                 self.undocking_sidebar.replace(retracting) != retracting
             }
-            kr_shell::ChromeSurface::Toolbar | kr_shell::ChromeSurface::Onboarding => false,
+            kr_shell::ChromeSurface::Toolbar
+            | kr_shell::ChromeSurface::Onboarding
+            | kr_shell::ChromeSurface::StartPage
+            | kr_shell::ChromeSurface::Chat(_) => false,
         };
         if changed {
             self.sync_focus_surfaces();
@@ -300,7 +303,10 @@ impl InputState {
             kr_shell::ChromeSurface::ToolbarReveal => self.retracting_toolbar.get(),
             kr_shell::ChromeSurface::Library => self.retracting_library.get(),
             kr_shell::ChromeSurface::Sidebar => self.undocking_sidebar.get(),
-            kr_shell::ChromeSurface::Toolbar | kr_shell::ChromeSurface::Onboarding => false,
+            kr_shell::ChromeSurface::Toolbar
+            | kr_shell::ChromeSurface::Onboarding
+            | kr_shell::ChromeSurface::StartPage
+            | kr_shell::ChromeSurface::Chat(_) => false,
         }
     }
 

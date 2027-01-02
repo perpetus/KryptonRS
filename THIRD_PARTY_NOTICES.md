@@ -91,6 +91,18 @@ owners and are not covered by KryptonRS's GPL-3.0 grant.
   `revisions.txt`, `simple-icons-metadata.json`).
   - Sources: <https://github.com/pheralb/svgl>,
     <https://github.com/simple-icons/simple-icons>
+- **Simple Icons** (CC0-1.0) outlines of AI providers in
+  `assets/icons/logo-openai.svg` (release 15.22.0), `logo-claude.svg`,
+  `logo-gemini.svg` and `logo-cursor.svg` (release 16.41.0).
+- **T3 Code** (MIT, Copyright (c) 2026 T3 Tools Inc.) outlines of AI providers
+  in `assets/icons/logo-opencode.svg`, `logo-opencode-inside.svg`,
+  `logo-copilot.svg`, `logo-fx.svg`, `logo-kiro.svg`, `logo-muse.svg`,
+  `logo-pi.svg` and `logo-acp.svg`. `logo-antigravity.svg` is traced from its
+  picture of the Antigravity mark.
+  - Source: <https://github.com/pingdotgg/t3code>, license text in
+    `licenses/T3-Code-MIT.txt`.
+  - These logos, and the ones above, say which provider the user chose. They
+    remain the trademarks of their owners.
 - **Dia icon** (`assets/icons/onboarding/dia.png`): official favicon from
   <https://www.diabrowser.com/favicon-96x96.png>.
 - **Browser Logos** subset in `assets/icons/browsers/` and search-provider

@@ -18,8 +18,8 @@ use kr_core::{
         flags::Flags,
         geometry::{Point, Rect},
         ids::{
-            DownloadId, FolderId, LibraryItemId, ProfileId, SearchEngineId, SpaceId, SplitGroupId,
-            TabId,
+            DownloadId, FolderId, LibraryItemId, PrivacyFeatureId, ProfileId, SearchEngineId,
+            SpaceId, SplitGroupId, TabId,
         },
         result::{Error, ErrorCode, Result as CoreResult},
     },
@@ -43,6 +43,7 @@ use kr_core::{
         menu::{MenuItem, MenuItemType, MenuKind, MenuTree},
         multi_page::split::{SplitLayout, make_split, reduce_split},
         navigation::{Disposition, NavCommand, NavState, SecurityLevel},
+        privacy_features::PrivacyFeatureFlag,
         routing::RoutingDraft,
         settings::LayoutEdit,
         space::{ProfileChoice, Space, SpaceProfile, SpaceProfileStatus},
@@ -60,7 +61,11 @@ use kr_shell::{Browser, MultiPageCapabilities, MultiPageCommand, ShellSession};
 use kr_ui::{ActiveTheme as _, Appearance};
 
 use crate::{
-    fake_folders, fake_library::FakeLibrary, fake_settings::FakeSettings, fake_sync::FakeSync,
+    fake_assistant::FakeAssistant,
+    fake_folders,
+    fake_library::FakeLibrary,
+    fake_settings::{ASSISTANT_SWITCH, FakeSettings},
+    fake_sync::FakeSync,
 };
 
 /// Workspace gradient presets available in the preview controls.
@@ -292,6 +297,7 @@ pub(crate) struct FakeBrowser {
     pub(crate) library: FakeLibrary,
     settings: FakeSettings,
     sync: FakeSync,
+    pub(crate) assistant: FakeAssistant,
 }
 
 impl Default for FakeBrowser {
@@ -349,6 +355,7 @@ impl Default for FakeBrowser {
             library: FakeLibrary::default(),
             settings: FakeSettings::default(),
             sync: FakeSync::default(),
+            assistant: FakeAssistant::default(),
         }
     }
 }
@@ -510,6 +517,50 @@ impl FakeBrowser {
         if let Some(id) = initial_active {
             self.activate_tab(id, cx);
         }
+        self.update_session(cx, |session, cx| {
+            session.update_store(cx, |store| (self.assistant.seed(store), ()));
+        });
+    }
+
+    pub(crate) fn open_new_tab(&self, cx: &mut App) {
+        Browser::new_tab(self, cx);
+    }
+
+    /// The tab that a chat fills: the shown one if it's a new tab, and with
+    /// `make` another one otherwise.
+    pub(crate) fn chat_tab(&self, make: bool, cx: &mut App) -> Option<TabId> {
+        let active = self.active.get().filter(|active| {
+            let tabs = self.tabs.borrow();
+            tabs.iter()
+                .any(|tab| tab.id == *active && tab.url.is_empty())
+        });
+        if active.is_some() || !make {
+            return active;
+        }
+        self.open_start_page(cx)
+    }
+
+    fn open_start_page(&self, cx: &mut App) -> Option<TabId> {
+        let space_raw = self.active_space.get().map_or(1, SpaceId::get);
+        let seed = SeedTab {
+            title: NEW_TAB_TITLE,
+            url: "",
+            display: "",
+            security: SecurityLevel::None,
+            page_color: Color(0xFF1B_1B1E),
+            space_raw,
+            essential: false,
+            pinned: false,
+            folder_raw: None,
+            sleeping: false,
+        };
+        let id = self.open_seed(&seed, cx)?;
+        self.activate_tab(id, cx);
+        Some(id)
+    }
+
+    pub(crate) fn session(&self) -> Option<WeakEntity<ShellSession>> {
+        self.session.borrow().clone()
     }
 
     #[must_use]
@@ -653,6 +704,7 @@ impl FakeBrowser {
         flags.set(TabFlag::Favorite, seed.essential);
         flags.set(TabFlag::Pinned, seed.pinned || seed.essential);
         flags.set(TabFlag::Sleeping, seed.sleeping);
+        flags.set(TabFlag::StartPage, seed.url.is_empty());
         let tab = Tab {
             id,
             space: SpaceId::from_raw(seed.space_raw),
@@ -766,21 +818,8 @@ impl Browser for FakeBrowser {
     }
 
     fn new_tab(&self, cx: &mut App) {
-        let space_raw = self.active_space.get().map_or(1, SpaceId::get);
-        let seed = SeedTab {
-            title: NEW_TAB_TITLE,
-            url: "",
-            display: "",
-            security: SecurityLevel::None,
-            page_color: Color(0xFF1B_1B1E),
-            space_raw,
-            essential: false,
-            pinned: false,
-            folder_raw: None,
-            sleeping: false,
-        };
-        if let Some(id) = self.open_seed(&seed, cx) {
-            self.activate_tab(id, cx);
+        if self.open_start_page(cx).is_some() {
+            self.update_session(cx, |session, cx| session.focus_address(false, cx));
         }
     }
 
@@ -888,6 +927,15 @@ impl Browser for FakeBrowser {
                     };
                 }
             }
+            self.update_session_fallible(cx, |session, cx| {
+                let Some(mut tab) = session.store().tabs().find(active).cloned() else {
+                    return Ok(Changes::EMPTY);
+                };
+                tab.flags.set(TabFlag::StartPage, false);
+                tab.title = Arc::from(text);
+                text.clone_into(&mut tab.url);
+                session.update_tab(tab, cx)
+            });
             self.sync_nav_for_active(cx);
         }
     }
@@ -1384,6 +1432,28 @@ impl Browser for FakeBrowser {
 
     fn can_edit_privacy_features(&self) -> bool {
         true
+    }
+
+    fn set_privacy_feature(&self, id: PrivacyFeatureId, enabled: bool, cx: &mut App) -> CoreResult {
+        if id.get() == ASSISTANT_SWITCH {
+            self.assistant.turn(enabled);
+        }
+        self.update_session_fallible(cx, |session, cx| {
+            session.update_store(cx, |store| {
+                let Some(mut feature) = store.privacy_features().find(id).cloned() else {
+                    return (Changes::EMPTY, Ok(Changes::EMPTY));
+                };
+                feature.flags.set(PrivacyFeatureFlag::Enabled, enabled);
+                match store.upsert_privacy_feature(feature) {
+                    Ok(changes) => {
+                        let changes = changes | self.assistant.records(store);
+                        (changes, Ok(changes))
+                    }
+                    Err(error) => (Changes::EMPTY, Err(error)),
+                }
+            })
+        });
+        Ok(())
     }
 
     fn can_edit_workspace_theme(&self) -> bool {

@@ -53,7 +53,9 @@ impl Store {
         enabled: bool,
     ) -> (bool, Changes) {
         let prev = self.privacy_features.revision;
-        let send = self.privacy_features.request(id, enabled);
+        // Without the assistant, the browser keeps none of its chats.
+        let loses_chats = self.agent.switch == Some(id) && !self.agent.chats().is_empty();
+        let send = self.privacy_features.request(id, enabled, loses_chats);
         let changes = if self.privacy_features.revision == prev {
             Changes::default()
         } else {
@@ -62,7 +64,7 @@ impl Store {
         (send, changes)
     }
 
-    /// Confirms enabling an optional privacy feature that required consent.
+    /// Confirms the change of an optional privacy feature that asked first.
     /// Returns `(should_send_to_host, changes)`.
     #[must_use]
     pub fn confirm_privacy_feature(&mut self, id: PrivacyFeatureId) -> (bool, Changes) {

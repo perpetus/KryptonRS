@@ -35,7 +35,7 @@ use kr_core::{
     },
     state::store::{Changes, Dirty, Store},
 };
-use kr_shell::{ChromeSurface, ShellSession};
+use kr_shell::{ChatPart, ChromeSurface, ShellSession};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ShellMetricsSnapshot {
@@ -74,7 +74,17 @@ impl ContentBoundsSnapshot {
     #[must_use]
     pub(super) const fn from_layout(layout: &ShellLayout) -> Self {
         Self {
-            rect: layout.card,
+            // The chat can stand in the page's place.
+            rect: if layout.chat_page {
+                Rect {
+                    x: layout.card.x,
+                    y: layout.card.y,
+                    width: 0.0,
+                    height: 0.0,
+                }
+            } else {
+                layout.card
+            },
             top_radius: if layout.seamless_toolbar {
                 0.0
             } else {
@@ -137,6 +147,13 @@ pub(super) struct ShellSnapshot {
     /// The panel's window, and the part of it the panel covers.
     pub(super) library: Rect,
     pub(super) library_panel: Rect,
+    /// Where the new tab page covers the browser's page, if it's shown.
+    pub(super) start_page: Rect,
+    /// The interface's two parts of the chat, if the window shows it.
+    pub(super) chat_top: Rect,
+    pub(super) chat_bottom: Rect,
+    /// The strip that changes the chat's width.
+    pub(super) chat_edge: Rect,
     pub(super) editor_open: bool,
     pub(super) boost_serial: Option<u32>,
     pub(super) inline_rename: Option<gpui::EntityId>,
@@ -268,6 +285,10 @@ impl ShellSnapshot {
         self.library_shown = session.library_shown();
         self.library = session.library_region();
         self.library_panel = session.library_bounds();
+        self.start_page = session.start_page_region();
+        self.chat_top = session.chat_region(ChatPart::Top);
+        self.chat_bottom = session.chat_region(ChatPart::Bottom);
+        self.chat_edge = session.chat_region(ChatPart::Edge);
         self.switcher_open = store.tab_switcher().open;
         self.editor_open = self.switcher_open
             || store.workspace_editor().sidebar_creation.is_some()

@@ -11,7 +11,7 @@ use gpui::{
     WindowHandle, point, px, size,
 };
 use kr_core::{core::geometry::Rect, model::layout::ToolbarLayout};
-use kr_shell::{ChromeRoot, ChromeRootEvent, ChromeSurface, ShellSession, mount_chrome};
+use kr_shell::{ChatPart, ChromeRoot, ChromeRootEvent, ChromeSurface, ShellSession, mount_chrome};
 use log::Level;
 
 use crate::{
@@ -72,6 +72,12 @@ pub(super) struct SurfacePlacement {
     library_panel: Rect,
     /// First-run setup covers the whole client while it is open.
     onboarding: bool,
+    /// Empty while the active tab isn't a new one.
+    start_page: Rect,
+    /// Empty while the window shows no chat.
+    chat_top: Rect,
+    chat_bottom: Rect,
+    chat_edge: Rect,
     #[cfg(windows)]
     fullscreen: bool,
     client: Rect,
@@ -108,6 +114,10 @@ impl SurfacePlacement {
             #[cfg(target_os = "linux")]
             library_panel: snapshot.library_panel,
             onboarding: snapshot.onboarding.is_some(),
+            start_page: snapshot.start_page,
+            chat_top: snapshot.chat_top,
+            chat_bottom: snapshot.chat_bottom,
+            chat_edge: snapshot.chat_edge,
             #[cfg(windows)]
             fullscreen: snapshot.fullscreen(),
             client: snapshot.window.client,
@@ -136,6 +146,25 @@ impl SurfacePlacement {
             }
             // The panel reports its own idling, and setup closes at its end.
             ChromeSurface::Library | ChromeSurface::Onboarding => false,
+            ChromeSurface::StartPage => self.start_page.is_empty(),
+            ChromeSurface::Chat(part) => self.chat(part).is_empty(),
+        }
+    }
+
+    const fn chat(&self, part: ChatPart) -> Rect {
+        match part {
+            ChatPart::Top => self.chat_top,
+            ChatPart::Bottom => self.chat_bottom,
+            ChatPart::Edge => self.chat_edge,
+        }
+    }
+
+    /// A surface that shows whenever it has a place.
+    fn wherever_placed(&self, region: Rect) -> SurfaceVisibility {
+        if self.presented && !region.is_empty() {
+            SurfaceVisibility::Show
+        } else {
+            SurfaceVisibility::Hide
         }
     }
 
@@ -528,6 +557,12 @@ pub(super) struct SteadySurfaces {
     #[cfg(target_os = "linux")]
     library_input: Cell<Option<(gpui::WindowId, Rect)>>,
     onboarding: SurfaceWindow,
+    start_page: SurfaceWindow,
+    /// The chat above and below the browser's answers.
+    chat_top: SurfaceWindow,
+    chat_bottom: SurfaceWindow,
+    /// Between the page and the chat, over both where they meet.
+    chat_edge: SurfaceWindow,
 }
 
 impl SteadySurfaces {
@@ -563,6 +598,10 @@ impl SteadySurfaces {
             #[cfg(target_os = "linux")]
             library_input: Cell::new(None),
             onboarding: SurfaceWindow::new(ChromeSurface::Onboarding, false),
+            start_page: SurfaceWindow::new(ChromeSurface::StartPage, false),
+            chat_top: SurfaceWindow::new(ChromeSurface::Chat(ChatPart::Top), false),
+            chat_bottom: SurfaceWindow::new(ChromeSurface::Chat(ChatPart::Bottom), false),
+            chat_edge: SurfaceWindow::new(ChromeSurface::Chat(ChatPart::Edge), false),
         });
         Ok(surfaces)
     }
@@ -666,6 +705,10 @@ impl SteadySurfaces {
             &self.toolbar,
             &self.sidebar_reveal,
             &self.toolbar_reveal,
+            &self.start_page,
+            &self.chat_top,
+            &self.chat_bottom,
+            &self.chat_edge,
         ] {
             if window.window.get().is_none() || !layout.unused(window.kind) {
                 window.idle.take();
@@ -729,7 +772,7 @@ impl SteadySurfaces {
     }
 
     /// Every surface in opening order.
-    fn targets(&self, layout: SurfacePlacement) -> [SurfaceTarget<'_>; 6] {
+    fn targets(&self, layout: SurfacePlacement) -> [SurfaceTarget<'_>; 10] {
         let steady_sidebar =
             if layout.presented && layout.sidebar_visible && !layout.sidebar_overlays {
                 (layout.sidebar, SurfaceVisibility::Show)
@@ -789,9 +832,14 @@ impl SteadySurfaces {
         } else {
             SurfaceVisibility::Hide
         };
+        let covering = |window, region| (window, region, layout.wherever_placed(region));
         [
             (&self.sidebar, steady_sidebar.0, steady_sidebar.1),
             (&self.toolbar, layout.toolbar, steady_toolbar),
+            covering(&self.start_page, layout.start_page),
+            covering(&self.chat_top, layout.chat_top),
+            covering(&self.chat_bottom, layout.chat_bottom),
+            covering(&self.chat_edge, layout.chat_edge),
             (&self.sidebar_reveal, reveal_sidebar.0, reveal_sidebar.1),
             (&self.toolbar_reveal, reveal_toolbar_region, reveal_toolbar),
             (&self.library, layout.library, library),
@@ -944,6 +992,10 @@ impl SteadySurfaces {
                 self.sidebar_reveal.hwnd.get(),
                 self.toolbar.hwnd.get(),
                 self.sidebar.hwnd.get(),
+                self.chat_edge.hwnd.get(),
+                self.chat_top.hwnd.get(),
+                self.chat_bottom.hwnd.get(),
+                self.start_page.hwnd.get(),
             ])
             .flatten()
     }
@@ -1006,6 +1058,10 @@ impl SteadySurfaces {
             ChromeSurface::ToolbarReveal => &self.toolbar_reveal,
             ChromeSurface::Library => &self.library,
             ChromeSurface::Onboarding => &self.onboarding,
+            ChromeSurface::StartPage => &self.start_page,
+            ChromeSurface::Chat(ChatPart::Top) => &self.chat_top,
+            ChromeSurface::Chat(ChatPart::Bottom) => &self.chat_bottom,
+            ChromeSurface::Chat(ChatPart::Edge) => &self.chat_edge,
         }
     }
 
@@ -1027,13 +1083,15 @@ impl SteadySurfaces {
         Some((surface.hwnd.get()?, surface.window.get()?))
     }
 
-    /// Takes the focus rectangle off the sidebar's and the toolbar's controls.
+    /// Takes the focus rectangle off the controls of the bars and the chat.
     pub(super) fn release_keyboard(&self, cx: &mut App) {
         for surface in [
             &self.sidebar,
             &self.toolbar,
             &self.sidebar_reveal,
             &self.toolbar_reveal,
+            &self.chat_top,
+            &self.chat_bottom,
         ] {
             let Some(window) = surface.window.get() else {
                 continue;
@@ -1086,6 +1144,10 @@ impl SteadySurfaces {
         self.input
             .set_reveal_retracting(ChromeSurface::Library, false);
         self.onboarding.close(cx);
+        self.start_page.close(cx);
+        self.chat_top.close(cx);
+        self.chat_bottom.close(cx);
+        self.chat_edge.close(cx);
         self.library.close(cx);
         self.toolbar_reveal.close(cx);
         self.sidebar_reveal.close(cx);
@@ -1137,7 +1199,11 @@ fn surface_revealed(snapshot: &ShellSnapshot, kind: ChromeSurface) -> bool {
                         && !layout.toolbar_island.is_empty()))
         }
         ChromeSurface::Library => snapshot.presented && snapshot.library_shown,
-        ChromeSurface::Sidebar | ChromeSurface::Toolbar | ChromeSurface::Onboarding => false,
+        ChromeSurface::Sidebar
+        | ChromeSurface::Toolbar
+        | ChromeSurface::Onboarding
+        | ChromeSurface::StartPage
+        | ChromeSurface::Chat(_) => false,
     }
 }
 

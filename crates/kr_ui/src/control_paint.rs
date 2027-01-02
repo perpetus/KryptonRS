@@ -5,9 +5,12 @@ use gpui::{BoxShadow, Pixels, Rgba, StatefulInteractiveElement, StyleRefinement,
 
 use crate::{
     Theme,
-    color::{rgb, wash},
+    color::{accent_ink, rgb, wash},
     look::{ControlFill, LookColors, MenuHighlight, RimLight},
 };
+
+/// From this opacity on a fill counts as the background of its text.
+const SOLID: f32 = 0.9;
 
 /// The glow under the bright line on a glass edge.
 const RIM_GLOW_DEPTH: Pixels = px(2.0);
@@ -122,13 +125,17 @@ impl Theme {
     }
 
     /// The fill and ink of a button in the accent colour: the accent itself in
-    /// a look of its own, or `fill` and `ink` in Krypton's.
+    /// a look of its own, or `fill` in Krypton's. The ink is light on a dark
+    /// fill and dark on a light one. `ink` is for the system's own contrast
+    /// colours, and for a fill that lets its background through.
     #[must_use]
     pub fn accent_fill(&self, fill: Rgba, ink: Rgba) -> (Rgba, Rgba) {
         if self.look_colors().is_some() {
             (self.accent, self.accent_ink())
-        } else {
+        } else if self.system.high_contrast || fill.a < SOLID {
             (fill, ink)
+        } else {
+            (fill, accent_ink(fill))
         }
     }
 

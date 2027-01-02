@@ -12,7 +12,51 @@ use super::{
 };
 use crate::settings::control_style::SettingsControlFrame as _;
 
+/// What the key is called: a recovery key for a folder, or else sync words.
+#[derive(Clone, Copy)]
+enum Text {
+    Title,
+    Save,
+    SaveHelp,
+    Saved,
+    Create,
+    CreateHelp,
+    New,
+    NewHelp,
+    NewAction,
+    Question,
+    QuestionHelp,
+}
+
 impl Page<'_> {
+    fn key_text(&self, text: Text) -> SharedString {
+        let words = self.state.uses_words();
+        match text {
+            Text::Title if words => t!("sync-words"),
+            Text::Title => t!("sync-recovery-key"),
+            Text::Save if words => t!("sync-words-save"),
+            Text::Save => t!("sync-key-save"),
+            Text::SaveHelp if words => t!("sync-words-save-help"),
+            Text::SaveHelp => t!("sync-key-save-help"),
+            Text::Saved if words => t!("sync-words-saved"),
+            Text::Saved => t!("sync-key-saved"),
+            Text::Create if words => t!("sync-words-create"),
+            Text::Create => t!("sync-key-create"),
+            Text::CreateHelp if words => t!("sync-words-create-help"),
+            Text::CreateHelp => t!("sync-key-create-help"),
+            Text::New if words => t!("sync-words-new"),
+            Text::New => t!("sync-key-new"),
+            Text::NewHelp if words => t!("sync-words-new-help"),
+            Text::NewHelp => t!("sync-key-new-help"),
+            Text::NewAction if words => t!("sync-words-new-action"),
+            Text::NewAction => t!("sync-key-new-action"),
+            Text::Question if words => t!("sync-words-new-question"),
+            Text::Question => t!("sync-key-new-question"),
+            Text::QuestionHelp if words => t!("sync-words-new-question-help"),
+            Text::QuestionHelp => t!("sync-key-new-question-help"),
+        }
+    }
+
     /// The new key, while the user still has to save it.
     ///
     /// The key itself has no accessible name, so a screen reader doesn't read it
@@ -26,7 +70,10 @@ impl Page<'_> {
             .text_size(self.cx.theme().settings_font(SETTINGS.body_size))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.style.foreground)
-            .child(SharedString::from(key.reveal().to_owned()));
+            .map(|shown| match key.as_words() {
+                Some(words) => shown.child(self.word_grid(&words)),
+                None => shown.child(SharedString::from(key.reveal().to_owned())),
+            });
         let copy = if self.panel.copied {
             t!("sync-key-copied")
         } else {
@@ -42,12 +89,12 @@ impl Page<'_> {
             SyncAction::SaveRecoveryKey,
         );
         let saved = self.request(
-            Button::new("sync-key-saved", t!("sync-key-saved"), true).accent(),
+            Button::new("sync-key-saved", self.key_text(Text::Saved), true).accent(),
             SyncAction::HideRecoveryKey,
         );
         let row = self
-            .row(t!("sync-key-save"))
-            .description(t!("sync-key-save-help"));
+            .row(self.key_text(Text::Save))
+            .description(self.key_text(Text::SaveHelp));
         let block = div()
             .w_full()
             .flex()
@@ -55,7 +102,7 @@ impl Page<'_> {
             .gap(SETTINGS.row_gap)
             .child(shown)
             .child(Self::buttons([copy, save, saved]));
-        Some(self.section(t!("sync-recovery-key"), [self.with_block(row, block)]))
+        Some(self.section(self.key_text(Text::Title), [self.with_block(row, block)]))
     }
 
     /// Making a key where none was saved, or a new one for a lost one.
@@ -64,34 +111,49 @@ impl Page<'_> {
         let row = if self.state.needs_recovery_key() {
             let create = self.request(
                 Button::new(NEW_KEY_ID, t!("sync-key-create-action"), enabled)
-                    .named(t!("sync-key-create"))
+                    .named(self.key_text(Text::Create))
                     .accent(),
                 SyncAction::NewRecoveryKey,
             );
-            self.row(t!("sync-key-create"))
-                .description(t!("sync-key-create-help"))
+            self.row(self.key_text(Text::Create))
+                .description(self.key_text(Text::CreateHelp))
                 .control(create)
                 .into_any_element()
         } else if self.panel.question == Some(Question::ReplaceKey) {
             self.question(
                 [
-                    t!("sync-key-new-question"),
-                    t!("sync-key-new-question-help"),
+                    self.key_text(Text::Question),
+                    self.key_text(Text::QuestionHelp),
                     t!("sync-key-new-confirm"),
                 ],
                 SyncAction::NewRecoveryKey,
             )
         } else {
             let replace = self.button(
-                Button::new(NEW_KEY_ID, t!("sync-key-new-action"), enabled)
-                    .named(t!("sync-key-new")),
+                Button::new(NEW_KEY_ID, self.key_text(Text::NewAction), enabled)
+                    .named(self.key_text(Text::New)),
                 |panel, window, cx| panel.ask(Question::ReplaceKey, window, cx),
             );
-            self.row(t!("sync-key-new"))
-                .description(t!("sync-key-new-help"))
+            self.row(self.key_text(Text::New))
+                .description(self.key_text(Text::NewHelp))
                 .control(replace)
                 .into_any_element()
         };
-        self.section(t!("sync-recovery-key"), [row])
+        let passkey = self.state.can_add_passkey().then(|| {
+            let add = self.request(
+                Button::new(
+                    "sync-passkey-add",
+                    t!("sync-add-passkey-action"),
+                    !self.state.busy(),
+                )
+                .named(t!("sync-add-passkey")),
+                SyncAction::AddPasskey,
+            );
+            self.row(t!("sync-add-passkey"))
+                .description(t!("sync-add-passkey-help"))
+                .control(add)
+                .into_any_element()
+        });
+        self.section(self.key_text(Text::Title), [row].into_iter().chain(passkey))
     }
 }

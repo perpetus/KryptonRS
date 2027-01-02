@@ -13,7 +13,7 @@ use crate::model::{
     settings::ShortcutCommand,
 };
 
-const SETTING_COUNT: usize = BrowserSetting::Bangs as usize + 1;
+const SETTING_COUNT: usize = BrowserSetting::NewTabStart as usize + 1;
 const CONTROL_MASK: u32 = (1 << (SettingsControl::Bangs as u32 + 1)) - 1;
 const ACTION_MASK: u32 = (1 << (SettingsAction::Restart as u32 + 1)) - 1;
 
@@ -203,5 +203,6 @@ fn setting_for(value: BrowserSettingValue) -> BrowserSetting {
         BrowserSettingValue::LegacyInterface(_) => BrowserSetting::LegacyInterface,
         BrowserSettingValue::KryptonServices(_) => BrowserSetting::KryptonServices,
         BrowserSettingValue::Bangs(_) => BrowserSetting::Bangs,
+        BrowserSettingValue::NewTabStart(_) => BrowserSetting::NewTabStart,
     }
 }

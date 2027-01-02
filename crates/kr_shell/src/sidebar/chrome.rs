@@ -1102,7 +1102,9 @@ impl SidebarChrome {
         }
     }
 
-    fn sync_library_sprite_colors(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Gives the Library icon the theme's ink. The toolbar that holds the button
+    /// calls it too: a hidden sidebar isn't drawn.
+    pub(crate) fn sync_library_sprite_colors(&mut self, window: &Window, cx: &mut Context<Self>) {
         let theme = cx.theme();
         let icon_rgba = theme.chrome_ink.icon;
         let icon_color = rgba_to_u8(icon_rgba);

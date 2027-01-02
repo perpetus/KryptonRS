@@ -122,8 +122,8 @@ impl DialogView {
         act(&self.session, self.dialog.id, action, cx);
     }
 
-    /// Moves the keyboard to where the browser wants it, or to the button that
-    /// Enter presses.
+    /// Moves the keyboard to where the browser wants it, or to a button: the one
+    /// that Enter presses, and otherwise the one that changes nothing.
     pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(field) = self.dialog.initial_focus {
             if let Some(input) = self.input(field).cloned() {
@@ -136,7 +136,7 @@ impl DialogView {
                 return;
             }
         }
-        if let Some(button) = self.dialog.default_button() {
+        if let Some(button) = self.dialog.first_button() {
             self.handle(Control::Button(button.role), cx)
                 .focus(window, cx);
         }

@@ -1,7 +1,7 @@
-//! The devices that sync through the folder.
+//! The devices that share the synced data.
 
 use gpui::{AnyElement, SharedString, prelude::*};
-use kr_core::model::sync::{SyncAction, SyncDevice};
+use kr_core::model::sync::{SyncAction, SyncDevice, account::SyncMethod};
 use kr_i18n::t;
 
 use super::{
@@ -22,7 +22,11 @@ impl Page<'_> {
     pub(super) fn devices_section(&self) -> AnyElement {
         let add = self
             .row(t!("sync-device-add"))
-            .description(t!("sync-device-add-help"))
+            .description(match self.state.method() {
+                None => t!("sync-device-add-help"),
+                Some(SyncMethod::Words) => t!("sync-device-add-words-help"),
+                Some(_) => t!("sync-device-add-online-help"),
+            })
             .into_any_element();
         let rows = self
             .state

@@ -23,6 +23,9 @@ impl ShellSession {
         if self.active_text_input == surface {
             return;
         }
+        if self.chat_typing() {
+            self.chat_text_left(cx);
+        }
         self.active_text_input = surface;
         let host = Rc::clone(&self.host);
         cx.defer(move |_| {
@@ -33,7 +36,9 @@ impl ShellSession {
     /// Takes the keyboard for `surface` even when it already counts as the
     /// text surface: the page or another app may have taken it since.
     pub(super) fn claim_text_input(&mut self, surface: TextInputSurface, cx: &mut Context<Self>) {
-        self.active_text_input = None;
+        if self.active_text_input == Some(surface) {
+            self.active_text_input = None;
+        }
         self.publish_text_input(Some(surface), cx);
     }
 

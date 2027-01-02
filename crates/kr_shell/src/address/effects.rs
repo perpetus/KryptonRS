@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::{App, Context, WeakEntity};
 use kr_core::{
-    model::containers::ContainerChoice,
+    model::{agent::AgentCommand, containers::ContainerChoice},
     state::store::{
         AddressEffects, AddressFocusEffects, AddressSelectionEffect, AddressSubmitAction,
         AutomaticAddressFocus, FocusAddressPlan, LauncherAction,
@@ -84,6 +84,18 @@ pub(crate) fn dispatch_address_effects(
                 browser.accept_suggestion_snapshot(request, generation, index, disposition, cx);
             }
             AddressSubmitAction::ActivateTab(tab) => browser.activate_tab(tab, cx),
+            AddressSubmitAction::Ask(request) => {
+                browser.assistant_command(AgentCommand::Ask(request), cx);
+            }
+            AddressSubmitAction::OpenChat(chat) => {
+                browser.assistant_command(AgentCommand::Open(chat), cx);
+            }
+            AddressSubmitAction::Connect(provider) => {
+                browser.assistant_command(AgentCommand::Connect(provider), cx);
+            }
+            AddressSubmitAction::CancelConnect(provider) => {
+                browser.assistant_command(AgentCommand::CancelConnect(provider), cx);
+            }
         }
         if let Some(request) = effects.cancel_suggestions {
             browser.cancel_suggestions(request, cx);

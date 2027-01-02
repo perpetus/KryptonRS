@@ -2,9 +2,14 @@
 
 mod address;
 mod address_engines;
+mod agent;
+mod agent_programs;
 mod appearance_editors;
 mod browser_dialogs;
 mod browser_tools;
+mod chat_bar;
+mod chat_pages;
+mod chat_panel;
 mod command_bar;
 mod containers;
 mod dictation;
@@ -23,6 +28,7 @@ mod navigation;
 mod onboarding;
 mod privacy;
 mod settings;
+mod start_page;
 mod sync;
 mod tab_search;
 mod tabs;
@@ -36,10 +42,12 @@ use crate::{
         tab_switcher::TabSwitcherState, workspace_editor::WorkspaceEditorState,
     },
     state::{
+        agent::AgentState,
         browser_dialogs::BrowserDialogsState,
         browser_services_state::BrowserServicesState,
         browser_settings_state::BrowserSettingsState,
         browser_tools::{PermissionsState, TasksState},
+        chat_panel::ChatPanel,
         command_bar::CommandBarState,
         containers::ContainerState,
         dictation::DictationState,
@@ -66,6 +74,8 @@ use std::collections::VecDeque;
 use crate::core::ids::TabId;
 
 pub use address::AutomaticAddressFocus;
+pub use agent::AgentUpdate;
+pub use chat_bar::ChatStep;
 pub use command_bar::{
     AddressEffects, AddressFocusEffects, AddressKeyAction, AddressQuery, AddressSelectionEffect,
     AddressStateSnapshot, AddressSubmitAction, FocusAddressPlan, LauncherAction, LauncherEffect,
@@ -108,7 +118,7 @@ pub enum Dirty {
     Onboarding = 1 << 19,
     MultiPage = 1 << 20,
     TabSwitcher = 1 << 21,
-    // Bit 22 belongs to an excluded feature.
+    Agent = 1 << 22,
     PageColor = 1 << 23,
     Containers = 1 << 24,
     Inbox = 1 << 25,
@@ -163,6 +173,8 @@ pub struct Store {
     dialogs: BrowserDialogsState,
     find_bar: FindBarState,
     command_bar: CommandBarState,
+    agent: AgentState,
+    chat_panel: ChatPanel,
     dictation: DictationState,
     address_tab_generation: u64,
     native_focus_serial: u64,

@@ -1,7 +1,7 @@
 //! Sync that is set up: how it is going, and turning it off.
 
 use gpui::{AnyElement, SharedString, prelude::*};
-use kr_core::model::sync::{SyncAction, SyncProblem, SyncStatus};
+use kr_core::model::sync::{SyncAction, SyncProblem, SyncStatus, account::SyncMethod};
 use kr_i18n::t;
 
 use super::{
@@ -25,10 +25,16 @@ impl Page<'_> {
             (self.state.recovery_key.is_none() && first.is_none()).then(|| self.key_section());
         let status = self.section(
             t!("sync-this-device"),
-            [self.status_row(), self.folder_row()],
+            [self.status_row(), self.place_row()],
         );
-        first
+        // Whoever waits for approval comes before everything else.
+        let request = self
+            .state
+            .request()
+            .map(|request| self.request_section(request));
+        request
             .into_iter()
+            .chain(first)
             .chain([status, self.items_section(), self.devices_section()])
             .chain(last)
             .collect()
@@ -41,7 +47,7 @@ impl Page<'_> {
             return t!("services-off");
         }
         if let Some(problem) = state.problem {
-            return problem_text(problem);
+            return problem_text(problem, state.uses_words());
         }
         state
             .synced_at_ms
@@ -63,7 +69,11 @@ impl Page<'_> {
             return self.question(
                 [
                     t!("sync-turn-off-question"),
-                    t!("sync-turn-off-help"),
+                    match self.state.method() {
+                        None => t!("sync-turn-off-help"),
+                        Some(SyncMethod::Words) => t!("sync-turn-off-words-help"),
+                        Some(_) => t!("sync-turn-off-online-help"),
+                    },
                     t!("sync-turn-off"),
                 ],
                 SyncAction::TurnOff,
@@ -106,7 +116,11 @@ impl Page<'_> {
             .into_any_element()
     }
 
-    fn folder_row(&self) -> AnyElement {
+    /// Where the synced data is.
+    fn place_row(&self) -> AnyElement {
+        if self.state.method().is_some() {
+            return self.account_row();
+        }
         let open = self.request(
             Button::new("sync-folder-open", t!("sync-folder-open"), true).named(t!("sync-folder")),
             SyncAction::OpenFolder,

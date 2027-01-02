@@ -2,7 +2,9 @@
 
 use crate::{
     core::ids::SearchEngineId,
-    presentation::address_engines::{AddressEngines, present_address_engines},
+    presentation::address_engines::{
+        AddressEngines, present_address_engines, present_default_engine,
+    },
     state::store::Store,
 };
 
@@ -17,6 +19,12 @@ impl Store {
     #[must_use]
     pub fn address_engines(&self) -> Option<AddressEngines<'_>> {
         present_address_engines(&self.command_bar, &self.browser_services)
+    }
+
+    /// The engine that a closed search bar shows.
+    #[must_use]
+    pub fn default_engine(&self) -> Option<AddressEngines<'_>> {
+        present_default_engine(&self.browser_services)
     }
 
     /// Whether `engine` can take over from the current one. The browser reports

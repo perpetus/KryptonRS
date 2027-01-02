@@ -6,6 +6,7 @@
 //! and `ShellSession::menu_signal()` updates.
 
 mod cascade;
+mod fit;
 mod geometry;
 mod live_options;
 mod panel;

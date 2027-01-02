@@ -1,10 +1,13 @@
 //! Feature-owned browser and UI state.
 
+pub mod agent;
 pub mod boost_state;
 pub mod browser_dialogs;
 pub mod browser_services_state;
 pub mod browser_settings_state;
 pub mod browser_tools;
+pub mod chat_pages;
+pub mod chat_panel;
 pub mod command_bar;
 pub mod container_follow_up;
 pub mod containers;

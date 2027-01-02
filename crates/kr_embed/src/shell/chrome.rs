@@ -289,6 +289,9 @@ pub(crate) fn trigger_hover_refresh(id: ShellId) {
                 if live.input.state().take_keyboard_left() {
                     live.surfaces.release_keyboard(cx);
                 }
+                if live.input.state().take_chat_left() {
+                    live.session.update(cx, ShellSession::leave_chat_text);
+                }
                 live.refresh_reveals(
                     false,
                     false,

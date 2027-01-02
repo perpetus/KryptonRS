@@ -31,6 +31,19 @@ pub enum SyncText {
     ProblemTooNew,
     ProblemFailed,
     ProblemFilesMissing,
+    ProblemWordsMistyped,
+    ProblemWordsWrong,
+    ProblemOffline,
+    ProblemSignInFailed,
+    ProblemEmailMistyped,
+    ProblemEmailExpired,
+    ProblemTooManyTries,
+    ProblemPasskeyUnusable,
+    ProblemNotApproved,
+    SignIn,
+    SignInHelp,
+    Words,
+    WordsHelp,
 }
 
 impl SyncText {
@@ -64,6 +77,19 @@ impl SyncText {
             Self::ProblemTooNew => "sync-problem-too-new",
             Self::ProblemFailed => "sync-problem-failed",
             Self::ProblemFilesMissing => "sync-problem-files-missing",
+            Self::ProblemWordsMistyped => "sync-problem-words-mistyped",
+            Self::ProblemWordsWrong => "sync-problem-words-wrong",
+            Self::ProblemOffline => "sync-problem-offline",
+            Self::ProblemSignInFailed => "sync-problem-sign-in-failed",
+            Self::ProblemEmailMistyped => "sync-problem-email-mistyped",
+            Self::ProblemEmailExpired => "sync-problem-email-expired",
+            Self::ProblemTooManyTries => "sync-problem-too-many-tries",
+            Self::ProblemPasskeyUnusable => "sync-problem-passkey-unusable",
+            Self::ProblemNotApproved => "sync-problem-not-approved",
+            Self::SignIn => "sync-sign-in",
+            Self::SignInHelp => "sync-sign-in-help",
+            Self::Words => "sync-words",
+            Self::WordsHelp => "sync-words-help",
         }
     }
 
@@ -77,10 +103,13 @@ impl SyncText {
         }
     }
 
-    /// What went wrong, and what the user can do about it.
+    /// What went wrong, and what the user can do about it. `words` says that the
+    /// key of the data is written as words.
     #[must_use]
-    pub const fn problem(problem: SyncProblem) -> Self {
+    pub const fn problem(problem: SyncProblem, words: bool) -> Self {
         match problem {
+            SyncProblem::KeyMistyped if words => Self::ProblemWordsMistyped,
+            SyncProblem::KeyWrong if words => Self::ProblemWordsWrong,
             SyncProblem::FolderMissing => Self::ProblemFolderMissing,
             SyncProblem::FolderDenied => Self::ProblemFolderDenied,
             SyncProblem::KeyMistyped => Self::ProblemKeyMistyped,
@@ -90,6 +119,13 @@ impl SyncText {
             SyncProblem::TooNew => Self::ProblemTooNew,
             SyncProblem::Failed => Self::ProblemFailed,
             SyncProblem::FilesMissing => Self::ProblemFilesMissing,
+            SyncProblem::Offline => Self::ProblemOffline,
+            SyncProblem::SignInFailed => Self::ProblemSignInFailed,
+            SyncProblem::EmailMistyped => Self::ProblemEmailMistyped,
+            SyncProblem::EmailExpired => Self::ProblemEmailExpired,
+            SyncProblem::TooManyTries => Self::ProblemTooManyTries,
+            SyncProblem::PasskeyUnusable => Self::ProblemPasskeyUnusable,
+            SyncProblem::NotApproved => Self::ProblemNotApproved,
         }
     }
 }

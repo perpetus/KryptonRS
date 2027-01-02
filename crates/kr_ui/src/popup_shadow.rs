@@ -11,7 +11,7 @@
 //! and 4 stretchable 1 px edges, leaving the interior completely untouched so
 //! the WinAppSDK backdrop is never tinted), and cached for the process lifetime.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -295,8 +295,11 @@ impl PopupShadowNineGrid {
 #[derive(Default)]
 pub struct PopupShadowCache {
     ready: HashMap<PopupShadowKey, Arc<PopupShadowNineGrid>>,
-    in_flight: HashSet<PopupShadowKey>,
+    /// Shadows on their way, with everyone who waits for one.
+    in_flight: HashMap<PopupShadowKey, Vec<OnReady>>,
 }
+
+type OnReady = Box<dyn FnOnce(&mut App)>;
 
 impl Global for PopupShadowCache {}
 
@@ -313,22 +316,30 @@ impl PopupShadowCache {
         Self::ensure_global(cx);
         let key = spec.key();
         let cache = cx.global_mut::<Self>();
-        if cache.ready.contains_key(&key) || !cache.in_flight.insert(key) {
+        if cache.ready.contains_key(&key) || cache.in_flight.contains_key(&key) {
             return;
         }
+        cache.in_flight.insert(key, Vec::new());
+        Self::rasterize(spec, key, cx);
+    }
 
+    fn rasterize(spec: PopupShadowSpec, key: PopupShadowKey, cx: &App) {
         let task = cx
             .background_executor()
             .spawn(async move { rasterize_nine_grid(spec) });
         cx.spawn(async move |cx| {
             let grid = task.await;
             cx.update(|cx| {
-                if cx.has_global::<Self>() {
-                    let cache = cx.global_mut::<Self>();
-                    cache.in_flight.remove(&key);
-                    if let Some(grid) = grid {
-                        cache.ready.insert(key, Arc::new(grid));
-                    }
+                if !cx.has_global::<Self>() {
+                    return;
+                }
+                let cache = cx.global_mut::<Self>();
+                let waiting = cache.in_flight.remove(&key).unwrap_or_default();
+                if let Some(grid) = grid {
+                    cache.ready.insert(key, Arc::new(grid));
+                }
+                for on_ready in waiting {
+                    on_ready(cx);
                 }
             });
         })
@@ -349,25 +360,11 @@ impl PopupShadowCache {
             return Some(hit.clone());
         }
 
-        let started_here = cx.global_mut::<Self>().in_flight.insert(key);
-        if started_here {
-            let task = cx
-                .background_executor()
-                .spawn(async move { rasterize_nine_grid(spec) });
-            cx.spawn(async move |cx| {
-                let grid = task.await;
-                cx.update(|cx| {
-                    if cx.has_global::<Self>() {
-                        let cache = cx.global_mut::<Self>();
-                        cache.in_flight.remove(&key);
-                        if let Some(grid) = grid {
-                            cache.ready.insert(key, Arc::new(grid));
-                        }
-                    }
-                    on_ready(cx);
-                });
-            })
-            .detach();
+        let in_flight = &mut cx.global_mut::<Self>().in_flight;
+        let started = in_flight.contains_key(&key);
+        in_flight.entry(key).or_default().push(Box::new(on_ready));
+        if !started {
+            Self::rasterize(spec, key, cx);
         }
         None
     }

@@ -27,6 +27,21 @@ pub enum ChromeSurface {
     Library,
     /// Full-window onboarding surface.
     Onboarding,
+    /// The new tab page in place of the browser's own.
+    StartPage,
+    /// A chat, whose answers the browser draws between its two parts.
+    Chat(ChatPart),
+}
+
+/// The interface's part of a chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChatPart {
+    /// Its title and buttons, and without answers what it offers.
+    Top,
+    /// The question, and what waits for the user.
+    Bottom,
+    /// The strip between the page and the chat, which changes its width.
+    Edge,
 }
 
 /// Which UI surface currently owns chrome text-input focus

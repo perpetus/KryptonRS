@@ -170,9 +170,7 @@ fn press_chrome(owner: &InputState, window: NativeWindow) {
         if let Some(rename) = owner.inline_rename_id() {
             input_actions::cancel_inline_rename_from_chrome(owner.id, rename);
         }
-        if owner.space_creation_active() {
-            input_actions::leave_space_creation_from_input(owner.id);
-        }
+        input_actions::leave_fields_from_input(owner);
     }
     owner.pending_popup_focus.set(None);
     // A press inside the focused field's own surface stays with the field.
@@ -191,11 +189,9 @@ fn press_page(owner: &InputState) {
     if owner.text_input_active.get() {
         input_actions::cancel_inline_rename_from_input(owner.id);
     }
-    // Also while one of the form's popups has the keyboard: closing it must not
-    // take the keyboard back from the page.
-    if owner.space_creation_active() {
-        input_actions::leave_space_creation_from_input(owner.id);
-    }
+    // Also while a popup of one has the keyboard: closing it must not take the
+    // keyboard back from the page.
+    input_actions::leave_fields_from_input(owner);
     dismiss_menu(owner);
     // The press ends any loan before the page sees it.
     owner.focus.borrow_mut().enter(FocusOwner::Page);

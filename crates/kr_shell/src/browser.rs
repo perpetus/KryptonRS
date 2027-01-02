@@ -41,6 +41,8 @@ use kr_core::{
     state::store::{LibraryHistoryQuery, MenuRequest, drag::SplitDropCommand},
 };
 
+use crate::assistant::AssistantBrowser;
+
 /// Multi-page host capability flags mirroring `KrMultiPageCapability` (`abi.h:1900-1909`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MultiPageCapabilities {
@@ -118,7 +120,7 @@ impl From<SplitDropCommand> for MultiPageCommand {
 ///
 /// Requests arrive outside any shell update (`cx.defer`), so an implementation
 /// may answer by updating the shell from inside the call.
-pub trait Browser: 'static {
+pub trait Browser: AssistantBrowser {
     fn activate_tab(&self, tab: TabId, cx: &mut App);
     fn close_tab(&self, tab: TabId, cx: &mut App);
     fn new_tab(&self, cx: &mut App);

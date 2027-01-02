@@ -1,11 +1,15 @@
-//! Sync of settings, Spaces and Essentials through a folder the user picked.
+//! Sync of settings, Spaces and Essentials, through a folder the user picked or
+//! over the internet.
 //!
 //! The browser syncs and stores. This is the state it reports, what the user can
 //! ask for, and which of that applies at a time.
 
+pub mod account;
+
 use std::fmt;
 
 use crate::core::flags::{Flag, Flags};
+use account::{AccountName, SyncAccount};
 
 /// Whether this profile syncs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,6 +61,16 @@ pub enum SyncProblem {
     Failed,
     /// Some files haven't arrived in the folder yet.
     FilesMissing,
+    Offline,
+    SignInFailed,
+    EmailMistyped,
+    /// The link is too old, or was used before.
+    EmailExpired,
+    TooManyTries,
+    /// There is no passkey, or it can't open data.
+    PasskeyUnusable,
+    /// The other device refused, or nobody answered.
+    NotApproved,
 }
 
 /// A kind of data that can sync.
@@ -92,11 +106,31 @@ impl RecoveryKey {
         (!text.is_empty()).then(|| Self(text.to_owned()))
     }
 
+    /// Takes typed sync words, however they are spaced.
+    #[must_use]
+    pub fn from_words(text: &str) -> Option<Self> {
+        Self::new(&words(text).collect::<Vec<_>>().join(" "))
+    }
+
+    /// The sync words in order, or `None` for a key that isn't made of words.
+    #[must_use]
+    pub fn as_words(&self) -> Option<Vec<&str>> {
+        let words: Vec<_> = words(&self.0).collect();
+        (words.len() > 1).then_some(words)
+    }
+
     /// The key itself. Never log, store or announce it.
     #[must_use]
     pub fn reveal(&self) -> &str {
         &self.0
     }
+}
+
+/// The words in what the user typed or pasted. Numbers in front of them, as in
+/// a copied list, aren't part of it.
+pub fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || c == ',' || c == '.')
+        .filter(|word| word.chars().any(char::is_alphabetic))
 }
 
 impl fmt::Debug for RecoveryKey {
@@ -139,6 +173,32 @@ pub enum SyncAction {
     /// The user has saved the key.
     HideRecoveryKey,
     OpenFolder,
+    /// Each way to sign in replaces the one before.
+    SignInWithPasskey,
+    SignInWithGoogle,
+    SignInWithEmail(AccountName),
+    /// Back to where the user chooses. Nothing was synced yet.
+    CancelSignIn,
+    /// Starts new synced data in the account, or without one.
+    CreateOnline(Flags<SyncItem>),
+    JoinWithWords {
+        items: Flags<SyncItem>,
+        words: RecoveryKey,
+    },
+    JoinWithPasskey(Flags<SyncItem>),
+    /// Asks the user's other devices to let this one in.
+    AskDevice(Flags<SyncItem>),
+    StopAsking,
+    /// Adds one that opens the data.
+    AddPasskey,
+    ApproveDevice {
+        request: String,
+        /// The one the user picked.
+        number: u32,
+    },
+    DenyDevice(String),
+    /// Deletes the account and the data on the server. All devices keep theirs.
+    DeleteOnline,
 }
 
 /// What still keeps sync from being turned on.
@@ -169,6 +229,8 @@ pub struct SyncState {
     pub recovery_key: Option<RecoveryKey>,
     /// This device first, then by name.
     pub devices: Vec<SyncDevice>,
+    /// `None` when this browser syncs through folders only.
+    pub account: Option<SyncAccount>,
 }
 
 impl SyncState {

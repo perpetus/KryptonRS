@@ -1,7 +1,9 @@
 //! Command bar popup view: search/URL editor, backdrop, shadow, and results
 //! (`command_bar.cpp:259-826`).
 
+mod chat;
 mod leading_icon;
+mod menus;
 
 use std::{cell::Cell, num::NonZeroU32, rc::Rc, time::Instant};
 
@@ -24,7 +26,7 @@ use kr_core::{
         address::{CommandBarPlacement, present_command_bar},
         theme::present_theme,
     },
-    state::store::AddressKeyAction,
+    state::{command_bar::BarMode, store::AddressKeyAction},
 };
 use kr_ui::{
     ActiveTheme as _, TextInput, TextInputPolicy, TextInputVariant,
@@ -44,8 +46,9 @@ use crate::{
 };
 
 use super::{
+    bar_menu::BarMenu,
+    chat_frame::input_margin,
     edge_shimmer::EdgeShimmer,
-    engine_menu::EngineMenu,
     geometry::{CommandBarGeometry, result_count},
     launcher_motion::{self, LauncherMotion},
     microphone::Microphone,
@@ -57,6 +60,7 @@ use super::{
     suggestion_motion::Before,
     voice_glow::{VoiceGlow, VoiceGlowRequest},
 };
+use chat::ChatBar;
 use leading_icon::LeadingIcon;
 
 /// Floating or address-attached command-bar popup view (`command_bar.cpp`).
@@ -78,7 +82,8 @@ pub(crate) struct CommandBarView {
     launcher_motion: LauncherMotion,
     edge_shimmer: EdgeShimmer,
     voice_glow: VoiceGlow,
-    engine_menu: Option<EngineMenu>,
+    menu: Option<BarMenu>,
+    chat: ChatBar,
     /// Where the button that opens the engine menu is in the window.
     engine_button: Rc<Cell<Bounds<Pixels>>>,
     synced_edit_revision: u64,
@@ -100,7 +105,7 @@ pub(crate) struct CommandBarView {
 
 impl Focusable for CommandBarView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.input.focus_handle(cx)
+        self.field().focus_handle(cx)
     }
 }
 
@@ -154,7 +159,7 @@ impl CommandBarView {
         subscriptions.push(
             cx.on_focus_out(&surface_focus, window, |this, _event, window, cx| {
                 let focused_within = this.surface_focus.contains_focused(window, cx)
-                    || this.input.focus_handle(cx).is_focused(window);
+                    || this.field().focus_handle(cx).is_focused(window);
                 if !focused_within {
                     this.set_address_focused(false, cx);
                 }
@@ -191,10 +196,10 @@ impl CommandBarView {
             if !this.hidden
                 && this.was_window_active
                 && !this.programmatic_close.get()
-                && this.engine_menu.is_none()
+                && this.menu.is_none()
                 && !kr_ui::text_menu::is_open_for(
                     window.window_handle().window_id(),
-                    this.input.entity_id(),
+                    this.field().entity_id(),
                     cx,
                 )
             {
@@ -226,7 +231,8 @@ impl CommandBarView {
             launcher_motion: LauncherMotion::default(),
             edge_shimmer: EdgeShimmer::default(),
             voice_glow: VoiceGlow::default(),
-            engine_menu: None,
+            menu: None,
+            chat: ChatBar::default(),
             engine_button: Rc::default(),
             synced_edit_revision: 0,
             synced_browser_edit: (0, false),
@@ -268,13 +274,7 @@ impl CommandBarView {
         };
         let guard = session_entity.read(cx);
         let store = guard.store();
-        let bar = present_command_bar(
-            store.command_bar(),
-            store.navigation(),
-            &guard.layout(),
-            store.settings().appearance(),
-            store.actions(),
-        );
+        let bar = present_command_bar(store, &guard.layout());
         if bar.address_only || !bar.menu_backdrop {
             return (None, None);
         }
@@ -329,7 +329,7 @@ impl CommandBarView {
         self.voice_glow.stop();
         crate::chrome::tooltip::tooltip_dismiss(cx);
         kr_ui::text_menu::close(window.window_handle().window_id(), cx);
-        self.close_engine_menu(cx);
+        self.close_menu(cx);
         self.clipboard_link = None;
         self.clipboard_selected = false;
         self.was_window_active = false;
@@ -360,7 +360,8 @@ impl CommandBarView {
         self.hidden = false;
         if was_hidden || serial_changed {
             self.was_window_active = false;
-            self.close_engine_menu(cx);
+            self.chat.reset();
+            self.close_menu(cx);
         }
         self.open_serial = open_serial;
         self.geometry = geometry;
@@ -383,7 +384,7 @@ impl CommandBarView {
             self.start_edge_shimmer(window, cx);
         }
         if was_hidden || serial_changed {
-            self.input.focus_handle(cx).focus(window, cx);
+            self.field().focus_handle(cx).focus(window, cx);
             self.set_address_focused(true, cx);
         }
     }
@@ -397,6 +398,10 @@ impl CommandBarView {
     fn start_entry(&mut self, window: &Window, cx: &App) {
         self.launcher_motion.stop(self.backdrop.as_deref());
         self.motion.stop(window);
+        if self.geometry.in_page {
+            // The page has shown the same bar in the same place.
+            return;
+        }
         if !self.geometry.floating()
             || !self.launcher_motion.start(
                 self.geometry.local_card_bounds(),
@@ -432,6 +437,7 @@ impl CommandBarView {
 
     pub(crate) fn sync_from_store(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_editor_from_store(window, cx);
+        self.sync_chat(window, cx);
         self.sync_backdrop_state(window, cx);
         if let Some(session_entity) = self.session.upgrade() {
             let guard = session_entity.read(cx);
@@ -521,13 +527,7 @@ impl CommandBarView {
         };
         let session = session_entity.read(cx);
         let store = session.store();
-        let bar = present_command_bar(
-            store.command_bar(),
-            store.navigation(),
-            &session.layout(),
-            store.settings().appearance(),
-            store.actions(),
-        );
+        let bar = present_command_bar(store, &session.layout());
         if self.hidden || !bar.show_glow {
             self.voice_glow.stop();
             return;
@@ -586,14 +586,7 @@ impl CommandBarView {
             && self.session.upgrade().is_some_and(|session| {
                 let session = session.read(cx);
                 let store = session.store();
-                present_command_bar(
-                    store.command_bar(),
-                    store.navigation(),
-                    &session.layout(),
-                    store.settings().appearance(),
-                    store.actions(),
-                )
-                .show_glow
+                present_command_bar(store, &session.layout()).show_glow
             })
     }
 
@@ -622,13 +615,7 @@ impl CommandBarView {
         let (want_backdrop, material) = {
             let guard = session_entity.read(cx);
             let store = guard.store();
-            let bar = present_command_bar(
-                store.command_bar(),
-                store.navigation(),
-                &guard.layout(),
-                store.settings().appearance(),
-                store.actions(),
-            );
+            let bar = present_command_bar(store, &guard.layout());
             let theme_pres = present_theme(
                 store.window(),
                 store.settings().appearance(),
@@ -710,20 +697,14 @@ impl CommandBarView {
         ) = {
             let guard = session_entity.read(cx);
             let store = guard.store();
-            let bar = present_command_bar(
-                store.command_bar(),
-                store.navigation(),
-                &guard.layout(),
-                store.settings().appearance(),
-                store.actions(),
-            );
+            let bar = present_command_bar(store, &guard.layout());
             let floating_placeholder =
                 !bar.address_only && bar.placement == CommandBarPlacement::Floating;
             let container = store.command_bar().container.as_ref().and_then(|choice| {
                 let key = &choice.container;
                 store.containers().find(key.profile, &key.id)
             });
-            let placeholder = if bar.tab_search {
+            let placeholder = if bar.mode == BarMode::TabSearch {
                 kr_i18n::t!("tabs-search-placeholder")
             } else if let Some(keyword) = bar.keyword {
                 kr_i18n::t!("address-search-site", site = keyword.name.as_str())
@@ -838,7 +819,7 @@ impl CommandBarView {
         cx: &mut Context<Self>,
     ) {
         if !self.hidden && window.is_window_active() {
-            self.input.update(cx, |input, cx| {
+            self.field().update(cx, |input, cx| {
                 input.show_edit_menu_at(position, window, cx);
             });
         }
@@ -1080,7 +1061,7 @@ impl CommandBarView {
     /// Whether Tab has moved the keyboard from the field to a button beside it.
     fn button_focused(&self, window: &Window, cx: &App) -> bool {
         window.focused(cx).is_some_and(|focused| {
-            focused != self.surface_focus && focused != self.input.focus_handle(cx)
+            focused != self.surface_focus && focused != self.field().focus_handle(cx)
         })
     }
 
@@ -1090,10 +1071,11 @@ impl CommandBarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let composing = self.input.update(cx, |field, cx| {
-            field.marked_text_range(window, cx).is_some()
-        });
-        if composing {
+        if self.composing(window, cx) {
+            return;
+        }
+        if self.chat.shown() {
+            self.on_chat_key_down(event, window, cx);
             return;
         }
         let mods = event.keystroke.modifiers;
@@ -1108,7 +1090,13 @@ impl CommandBarView {
         let on_button = self.button_focused(window, cx);
         if on_button && event.keystroke.key != "escape" {
             if event.keystroke.key == "tab" && !mods.control && !mods.alt {
-                self.input.focus_handle(cx).focus(window, cx);
+                if !self.offers_chat(cx) {
+                    self.input.focus_handle(cx).focus(window, cx);
+                } else if mods.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
                 cx.stop_propagation();
             }
             return;
@@ -1140,7 +1128,10 @@ impl CommandBarView {
                     self.was_window_active = true;
                 }
                 let repeated = self.escape_repeats(cx);
-                if repeated || !self.handle_address_key(AddressKey::Escape, address_mods, cx) {
+                let handled =
+                    !repeated && self.handle_address_key(AddressKey::Escape, address_mods, cx);
+                // The new tab page has nothing else for the keyboard.
+                if !handled && !self.geometry.in_page {
                     self.request_focus_page(cx);
                 }
                 cx.stop_propagation();
@@ -1192,6 +1183,15 @@ impl CommandBarView {
                 if route_address_key(AddressKey::Tab, address_mods) != AddressKeyRoute::Address {
                     return;
                 }
+                if self.offers_chat(cx) {
+                    if mods.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        self.open_chat(cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if self.handle_address_key(AddressKey::Tab, address_mods, cx) {
                     // The browser moved its selection or completed a shortcut.
                 } else if mods.shift {
@@ -1237,10 +1237,8 @@ impl CommandBarView {
         {
             return;
         }
-        let input_focused = self.input.focus_handle(cx).is_focused(window);
-        let composing = self.input.update(cx, |field, cx| {
-            field.marked_text_range(window, cx).is_some()
-        });
+        let input_focused = self.field().focus_handle(cx).is_focused(window);
+        let composing = self.composing(window, cx);
         let host = Rc::clone(session_entity.read(cx).host());
         forward_unhandled_root_key(&*host, event, input_focused, composing, cx);
     }
@@ -1408,16 +1406,10 @@ impl Render for CommandBarView {
             None
         };
 
-        let (menu_backdrop, address_only, suggestion_count, microphone, leading) = {
+        let (menu_backdrop, address_only, suggestion_count, microphone, leading, offers_chat) = {
             let guard = session_entity.read(cx);
             let store = guard.store();
-            let bar = present_command_bar(
-                store.command_bar(),
-                store.navigation(),
-                &guard.layout(),
-                store.settings().appearance(),
-                store.actions(),
-            );
+            let bar = present_command_bar(store, &guard.layout());
             let mic = if bar.address_only {
                 None
             } else {
@@ -1425,7 +1417,14 @@ impl Render for CommandBarView {
             };
             let count = result_count(&bar, self.clipboard_link.is_some() && bar.nothing_typed);
             let leading = LeadingIcon::new(bar.keyword, guard);
-            (bar.menu_backdrop, bar.address_only, count, mic, leading)
+            (
+                bar.menu_backdrop,
+                bar.address_only,
+                count,
+                mic,
+                leading,
+                bar.offers_chat,
+            )
         };
 
         let has_results = suggestion_count > 0 && self.geometry.results_height > px(0.0);
@@ -1460,16 +1459,10 @@ impl Render for CommandBarView {
             theme.search.border
         };
         let radius = px(self.geometry.corner_radius_dip);
-        let input_margin = if self.geometry.attached {
-            theme.spacing.field_padding
-        } else {
-            OVERLAY.input_margin + OVERLAY.input_padding
-        };
-
         let mut input_row = div()
             .w_full()
             .min_h(px(self.geometry.input_height_dip))
-            .px(input_margin)
+            .px(input_margin(self.geometry.attached, &theme))
             .flex()
             .flex_row()
             .items_center()
@@ -1482,6 +1475,9 @@ impl Render for CommandBarView {
                     .child(self.input.clone()),
             );
 
+        if offers_chat {
+            input_row = input_row.children(self.render_chat_hint(cx));
+        }
         if let Some(microphone) = microphone {
             let host = Rc::clone(session_entity.read(cx).host());
             input_row = input_row.child(microphone.render(
@@ -1494,6 +1490,10 @@ impl Render for CommandBarView {
             ));
         }
 
+        if let Some(frame) = self.geometry.chat.filter(|_| self.chat.shown()) {
+            input_row = self.render_chat(frame, session_entity.read(cx), cx);
+        }
+
         let mut inner = div()
             .id("command-bar-content")
             .w_full()
@@ -1503,7 +1503,7 @@ impl Render for CommandBarView {
             .when_some(self.voice_glow.fallback_layer(), |inner, layer| {
                 inner.child(layer)
             })
-            .child(input_row);
+            .child(self.chat.arriving(input_row, cx));
 
         if has_results {
             inner = inner
@@ -1548,7 +1548,7 @@ impl Render for CommandBarView {
             .on_scroll(cx.listener(|this, _, window, cx| {
                 crate::chrome::tooltip::tooltip_dismiss(cx);
                 kr_ui::text_menu::close(window.window_handle().window_id(), cx);
-                this.close_engine_menu(cx);
+                this.close_menu(cx);
             }))
             .capture_key_down(cx.listener(Self::on_preview_key_down))
             .on_key_down(cx.listener(Self::on_unhandled_key_down))

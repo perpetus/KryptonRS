@@ -88,11 +88,9 @@ impl Backdrop {
             .w(px(client.width))
             .h(px(client.height))
             .bg(self.base)
-            .children(
-                self.frame
-                    .clone()
-                    .map(|frame| render_gradient_frame(frame, 1.0, client, 0.0, 0.0)),
-            )
+            .children(self.frame.clone().map(|frame| {
+                render_gradient_frame(frame, 1.0, client, 0.0, 0.0, Corners::default())
+            }))
             .when(self.texture > 0.0, |layer| {
                 layer.child(
                     img(ImageSource::Resource(gpui::Resource::Embedded(

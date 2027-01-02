@@ -73,7 +73,15 @@ pub fn edit_appearance(
         Edit::SearchBarMenuBackdrop(on) => flags.set(Flag::SearchBarMenuBackdrop, on),
         Edit::ShowAddressGlow(show) => flags.set(Flag::HideAddressGlow, !show),
         Edit::NewTabBehavior(value) => {
-            flags.set(Flag::NewTabPage, value == NewTabBehavior::NewTabPage);
+            flags.set(Flag::NewTabPage, value != NewTabBehavior::SearchBar);
+            // A new tab page can still open in other ways, so the search bar
+            // leaves it as it was.
+            if value != NewTabBehavior::SearchBar {
+                flags.set(
+                    Flag::StandardNewTabPage,
+                    value == NewTabBehavior::StandardPage,
+                );
+            }
         }
         Edit::SwitcherAwakeOnly(on) => flags.set(Flag::SwitcherAwakeOnly, on),
         Edit::GraySleepingTabs(gray) => flags.set(Flag::FullColorSleepingTabs, !gray),

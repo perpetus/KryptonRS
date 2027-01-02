@@ -59,8 +59,9 @@ impl Button {
     }
 }
 
-pub(super) fn problem_text(problem: SyncProblem) -> SharedString {
-    kr_i18n::text(SyncText::problem(problem).fluent_id())
+/// `words` says that the key of the data is written as words.
+pub(super) fn problem_text(problem: SyncProblem, words: bool) -> SharedString {
+    kr_i18n::text(SyncText::problem(problem, words).fluent_id())
 }
 
 impl Page<'_> {

@@ -5,11 +5,8 @@ use std::num::NonZeroU32;
 use crate::core::{flags::Flags, geometry::Rect};
 use crate::layout::shell_layout::ShellLayout;
 use crate::model::{
-    actions::Action,
     address::{AddressKeyword, AddressSelection, display_url_authority},
-    appearance::{
-        AppearanceFlag, AppearancePrefs, SearchBarBehavior, selected_search_bar_behavior,
-    },
+    appearance::{AppearanceFlag, SearchBarBehavior, selected_search_bar_behavior},
     glass::wants_live_glass,
     layout::{LayoutFlag, TabLayout, tab_layout_of},
     loading_progress::is_progress_page,
@@ -21,7 +18,11 @@ use crate::presentation::{
     actions::{ActionItem, ActionRows, present_dictation_action},
     chrome_layout::address_chrome_visible,
 };
-use crate::state::{command_bar::CommandBarState, loading_state::NavigationState};
+use crate::state::{
+    command_bar::{BarMode, CommandBarState},
+    loading_state::NavigationState,
+    store::Store,
+};
 
 /// Text for the idle address field. Browser strings are borrowed verbatim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +96,8 @@ pub fn present_address<'a>(
 pub enum CommandBarPlacement {
     Attached,
     Floating,
+    /// In the middle of the new tab page.
+    Page,
 }
 
 /// The visible command bar uses the accepted browser suggestions without copying
@@ -109,7 +112,9 @@ pub struct CommandBar<'a> {
     pub menu_backdrop: bool,
     pub show_glow: bool,
     pub address_only: bool,
-    pub tab_search: bool,
+    pub mode: BarMode,
+    /// Tab turns the search into a chat.
+    pub offers_chat: bool,
     /// The site the text is searched on, shown in place of the search icon.
     pub keyword: Option<&'a AddressKeyword>,
     pub text: &'a str,
@@ -131,15 +136,14 @@ pub struct CommandBar<'a> {
     pub voice_level: f32,
 }
 
-/// A launcher always floats. Attached editors follow the layout and appearance rule.
+/// A launcher always floats, and the bar of the new tab page stays in the page.
+/// Attached editors follow the layout and appearance rule.
 #[must_use]
-pub fn present_command_bar<'a>(
-    bar: &'a CommandBarState,
-    navigation: &NavigationState,
-    layout: &ShellLayout,
-    prefs: &AppearancePrefs,
-    actions: &'a [Action],
-) -> CommandBar<'a> {
+pub fn present_command_bar<'a>(store: &'a Store, layout: &ShellLayout) -> CommandBar<'a> {
+    let bar = store.command_bar();
+    let navigation = store.navigation();
+    let prefs = store.settings().appearance();
+    let in_page = store.draws_start_page() && !bar.launcher && bar.anchor.is_none();
     let floating = bar.launcher
         || bar.open
             && (!(address_chrome_visible(layout) || bar.anchor.is_some())
@@ -148,17 +152,21 @@ pub fn present_command_bar<'a>(
                     SearchBarBehavior::FloatingOnType => bar.typed,
                     SearchBarBehavior::Normal => false,
                 });
-    let dictates =
-        bar.open && !bar.tab_search && navigation.address_focused() && !bar.selection.composing;
+    let dictates = bar.open
+        && !bar.mode.stays_local()
+        && navigation.address_focused()
+        && !bar.selection.composing;
     let microphone = if dictates {
-        present_dictation_action(actions)
+        present_dictation_action(store.actions())
     } else {
         None
     };
 
     CommandBar {
         open: bar.open,
-        placement: if floating {
+        placement: if in_page {
+            CommandBarPlacement::Page
+        } else if floating {
             CommandBarPlacement::Floating
         } else {
             CommandBarPlacement::Attached
@@ -169,7 +177,8 @@ pub fn present_command_bar<'a>(
             || wants_live_glass(prefs.glass_mode),
         show_glow: !prefs.flags.has(AppearanceFlag::HideAddressGlow),
         address_only: layout.address_only,
-        tab_search: bar.tab_search,
+        mode: bar.mode,
+        offers_chat: store.tab_opens_chat(),
         keyword: bar.keyword.as_ref(),
         text: &bar.text,
         select_all: bar.select_all,

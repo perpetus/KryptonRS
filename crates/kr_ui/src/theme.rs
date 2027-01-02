@@ -7,7 +7,7 @@ use std::time::Duration;
 use gpui::{App, Global, Pixels, Rgba, WindowAppearance, px};
 
 use crate::assets::IconPack;
-use crate::color::{accent_ink, mix};
+use crate::color::{accent_ink, icon_accent, mix};
 use crate::glass::Glass;
 use crate::icon::IconAccents;
 use crate::look::{Corners, Look, LookColors, LookSizes, LookStyle, TextSizes};
@@ -34,6 +34,10 @@ const SETTINGS_TEXT: TextSizes = TextSizes {
     body: SETTINGS.body_size,
     small: SETTINGS.description_size,
 };
+
+/// What the accent needs against a card. The colors of most themes are far
+/// above it and stay as they are.
+const MINIMUM_ACCENT_CONTRAST: f32 = 1.9;
 
 /// Light or dark: which palette family the theme uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,6 +333,14 @@ impl Theme {
             base_palette.with_high_contrast(system)
         } else {
             base_palette
+        };
+        // Buttons, switches and marks in the accent have to stand out. A nearly
+        // black one on a dark card, or a nearly white one on a light card,
+        // moves as far as that takes.
+        let accent = if system.high_contrast || style.is_some() {
+            accent
+        } else {
+            icon_accent(accent, &[palette.overlay], MINIMUM_ACCENT_CONTRAST).unwrap_or(accent)
         };
 
         let chrome_ink = if system.high_contrast {

@@ -2,7 +2,10 @@
 
 use crate::model::{
     settings::SettingsSection,
-    ui_text::{containers::ContainersText, settings::SettingsText, sync::SyncText},
+    ui_text::{
+        assistant::AssistantText, containers::ContainersText, settings::SettingsText,
+        sync::SyncText,
+    },
 };
 use crate::presentation::settings::text::SettingsLabel;
 
@@ -18,6 +21,7 @@ pub enum SettingsSectionIcon {
     Image,
     Privacy,
     Search,
+    Assistant,
     Download,
     LocalLanguage,
     Keyboard,
@@ -29,7 +33,7 @@ pub enum SettingsSectionIcon {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SettingsSectionItem {
     pub section: SettingsSection,
-    pub label: SettingsText,
+    pub label: SettingsLabel,
     pub icon: SettingsSectionIcon,
 }
 
@@ -40,13 +44,13 @@ const fn section(
 ) -> SettingsSectionItem {
     SettingsSectionItem {
         section,
-        label,
+        label: SettingsLabel::Settings(label),
         icon,
     }
 }
 
 /// Navigation order from the shared Settings presenter.
-pub const SETTINGS_SECTIONS: [SettingsSectionItem; 14] = {
+pub const SETTINGS_SECTIONS: [SettingsSectionItem; 15] = {
     use SettingsSection as Section;
     use SettingsSectionIcon as Icon;
     use SettingsText as Text;
@@ -60,6 +64,11 @@ pub const SETTINGS_SECTIONS: [SettingsSectionItem; 14] = {
         section(Section::BrowserIcon, Text::SettingsBrowserIcon, Icon::Image),
         section(Section::Privacy, Text::SettingsPrivacy, Icon::Privacy),
         section(Section::Search, Text::SettingsSearch, Icon::Search),
+        SettingsSectionItem {
+            section: Section::Assistant,
+            label: SettingsLabel::Assistant(AssistantText::Page),
+            icon: Icon::Assistant,
+        },
         section(Section::Downloads, Text::SettingsDownloads, Icon::Download),
         section(
             Section::Languages,
@@ -93,6 +102,9 @@ pub const fn settings_description(section: SettingsSection) -> SettingsLabel {
             return SettingsLabel::Containers(ContainersText::ContainerSettingsDescription);
         }
         SettingsSection::Sync => return SettingsLabel::Sync(SyncText::Help),
+        SettingsSection::Assistant => {
+            return SettingsLabel::Assistant(AssistantText::PageHelp);
+        }
         SettingsSection::Privacy => Text::SettingsPrivacyHelp,
         SettingsSection::Search => Text::SettingsSearchHelp,
         SettingsSection::Downloads => Text::SettingsDownloadsHelp,

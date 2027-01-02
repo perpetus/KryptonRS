@@ -59,6 +59,8 @@ impl Store {
                 && !self.onboarding.open
                 && !split
                 && !glance,
+            chat: self.chat_place(),
+            chat_width: self.chat_panel.width(),
         }
     }
 

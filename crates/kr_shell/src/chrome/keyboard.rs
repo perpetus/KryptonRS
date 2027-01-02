@@ -125,6 +125,9 @@ impl SurfaceEdges {
 /// Hands the keyboard to the page (`Shell::OnFocusPageRequested`).
 fn leave_to_page(session: &Entity<ShellSession>, window: &mut Window, cx: &mut App) {
     focus_stop::release_focus(window, cx);
+    if session.read(cx).chat_typing() {
+        session.update(cx, ShellSession::leave_chat_text);
+    }
     let browser = Rc::clone(session.read(cx).browser());
     cx.defer(move |cx| browser.focus_page(cx));
 }

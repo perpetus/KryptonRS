@@ -1,4 +1,5 @@
 //! Allocation-free window geometry and reusable surface placement buffers.
+pub mod chat_panel;
 pub mod drag_regions;
 pub mod drawn_captions;
 pub mod frame_hit_test;

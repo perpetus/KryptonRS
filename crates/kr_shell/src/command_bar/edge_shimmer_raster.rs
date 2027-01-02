@@ -5,7 +5,7 @@ use gpui::{
 };
 use kr_ui::{compositor_edge_shimmer::command_bar_edge_shimmer_style, tokens::motion::CubicBezier};
 
-use super::raster_texture::RasterTexture;
+use crate::chrome::raster_texture::RasterTexture;
 
 #[derive(Default)]
 pub(super) struct EdgeRaster {

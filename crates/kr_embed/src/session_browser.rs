@@ -146,6 +146,18 @@ impl EmbedBrowser {
     }
 }
 
+impl kr_shell::AssistantBrowser for EmbedBrowser {
+    fn assistant_command(&self, command: kr_core::model::agent::AgentCommand, cx: &mut App) {
+        if let Err(error) = self.host.assistant_command(&command, cx) {
+            log::warn!("embed: {error}");
+        }
+    }
+
+    fn place_chat(&self, placement: kr_shell::ChatPlacement, cx: &mut App) {
+        self.host.place_chat(placement, cx);
+    }
+}
+
 impl Browser for EmbedBrowser {
     fn can_edit_workspace_theme(&self) -> bool {
         self.host.can_edit_workspace_theme()

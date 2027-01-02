@@ -1,6 +1,7 @@
-## Sync of settings, Spaces and Essentials through a folder the user picks.
+## Sync of settings, Spaces and Essentials, through a folder the user picks or
+## over the internet. The texts for that are in sync-account.ftl.
 
-sync-help = Keep your settings, Spaces and Essentials the same on all your devices. Krypton encrypts them on this device before they go into the folder.
+sync-help = Keep your settings, Spaces and Essentials the same on all your devices. Krypton encrypts them before they leave this device.
 sync-unavailable = Sync isn't available in this window.
 sync-set-up = Set up sync
 sync-turn-on = Turn on sync

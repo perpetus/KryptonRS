@@ -18,6 +18,10 @@ pub enum SettingsEntryKind {
     WorkspaceSwipe,
     Containers,
     Sync,
+    /// The switch of the assistant.
+    AssistantSwitch,
+    /// What only a turned on assistant has.
+    Assistant,
 }
 
 /// Static text keys and behavior for a Settings row.
@@ -44,15 +48,15 @@ const fn row(
 }
 
 /// The shared Settings catalog. Filtering a page preserves its row order.
-pub const SETTINGS_ENTRIES: [SettingsEntry; 88] = {
+pub const SETTINGS_ENTRIES: [SettingsEntry; 101] = {
     use crate::model::ui_text::{
-        containers::ContainersText, glass::GlassText, layout::LayoutText, services::ServicesText,
-        settings::SettingsText, sync::SyncText, tabs::TabsText,
+        assistant::AssistantText, containers::ContainersText, glass::GlassText, layout::LayoutText,
+        services::ServicesText, settings::SettingsText, sync::SyncText, tabs::TabsText,
     };
     use SettingsAction as Action;
     use SettingsControl as Control;
     use SettingsEntryKind as Kind;
-    use SettingsLabel::{Containers, Glass, Layout, Services, Settings, Sync, Tabs};
+    use SettingsLabel::{Assistant, Containers, Glass, Layout, Services, Settings, Sync, Tabs};
     use SettingsSection as Section;
     [
         row(
@@ -66,6 +70,12 @@ pub const SETTINGS_ENTRIES: [SettingsEntry; 88] = {
             Settings(SettingsText::SettingsStartup),
             Settings(SettingsText::SettingsStartupHelp),
             Kind::Control(Control::Startup),
+        ),
+        row(
+            Section::General,
+            Assistant(AssistantText::NewTabStart),
+            Assistant(AssistantText::NewTabStartHelp),
+            Kind::Control(Control::NewTabStart),
         ),
         row(
             Section::Workspaces,
@@ -111,6 +121,18 @@ pub const SETTINGS_ENTRIES: [SettingsEntry; 88] = {
         ),
         row(
             Section::Sync,
+            Sync(SyncText::SignIn),
+            Sync(SyncText::SignInHelp),
+            Kind::Sync,
+        ),
+        row(
+            Section::Sync,
+            Sync(SyncText::Words),
+            Sync(SyncText::WordsHelp),
+            Kind::Sync,
+        ),
+        row(
+            Section::Sync,
             Sync(SyncText::Folder),
             Sync(SyncText::FolderHelp),
             Kind::Sync,
@@ -138,6 +160,66 @@ pub const SETTINGS_ENTRIES: [SettingsEntry; 88] = {
             Services(ServicesText::Bangs),
             Services(ServicesText::BangsHelp),
             Kind::Control(Control::Bangs),
+        ),
+        row(
+            Section::Assistant,
+            Assistant(AssistantText::Use),
+            Assistant(AssistantText::UseHelp),
+            Kind::AssistantSwitch,
+        ),
+        row(
+            Section::Assistant,
+            Assistant(AssistantText::Providers),
+            Assistant(AssistantText::ProvidersHelp),
+            Kind::Assistant,
+        ),
+        row(
+            Section::Assistant,
+            Assistant(AssistantText::Permissions),
+            Assistant(AssistantText::PermissionsHelp),
+            Kind::Assistant,
+        ),
+        row(
+            Section::Assistant,
+            Assistant(AssistantText::VisualAnswers),
+            Assistant(AssistantText::VisualAnswersHelp),
+            Kind::Assistant,
+        ),
+        row(
+            Section::Assistant,
+            Assistant(AssistantText::SuggestPrompts),
+            Assistant(AssistantText::SuggestPromptsHelp),
+            Kind::Assistant,
+        ),
+        row(
+            Section::Assistant,
+            Assistant(AssistantText::ProgramAccess),
+            Assistant(AssistantText::ProgramAccessHelp),
+            Kind::Assistant,
+        ),
+        row(
+            Section::Assistant,
+            Assistant(AssistantText::SuggestHandOver),
+            Assistant(AssistantText::SuggestHandOverHelp),
+            Kind::Assistant,
+        ),
+        row(
+            Section::Assistant,
+            Assistant(AssistantText::KeepChats),
+            Assistant(AssistantText::KeepChatsHelp),
+            Kind::Assistant,
+        ),
+        row(
+            Section::Assistant,
+            Assistant(AssistantText::DeleteAfter),
+            Assistant(AssistantText::DeleteAfterHelp),
+            Kind::Assistant,
+        ),
+        row(
+            Section::Assistant,
+            Assistant(AssistantText::DeleteChats),
+            Assistant(AssistantText::DeleteChatsHelp),
+            Kind::Assistant,
         ),
         row(
             Section::Downloads,

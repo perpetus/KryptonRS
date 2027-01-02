@@ -62,7 +62,7 @@ impl Store {
     #[must_use]
     pub fn defers_address_focus(&self) -> bool {
         !self.is_quick_address_only()
-            && selected_new_tab_behavior(self.settings.appearance()) == NewTabBehavior::NewTabPage
+            && selected_new_tab_behavior(self.settings.appearance()) != NewTabBehavior::SearchBar
     }
 
     fn automatic_address_available(&self) -> bool {
@@ -112,14 +112,17 @@ impl Store {
             return AddressEffects::default();
         }
         let changes = self.dismiss_preview();
+        if self.on_chat_tab() {
+            return self.focus_chat_instead(changes);
+        }
         self.command_bar.set_launcher(false);
         self.command_bar
             .open(String::new(), false, eligible_input_generation);
-        AddressEffects {
+        self.start_with_chat(AddressEffects {
             changes: changes | Dirty::CommandBar.into(),
             notify_address_state: true,
             ..AddressEffects::default()
-        }
+        })
     }
 
     /// Handles browser-initiated `focus_address` (`shell.cpp:360-394`).
@@ -135,7 +138,25 @@ impl Store {
         if !select_all && self.defers_address_focus() {
             return FocusAddressPlan::Defer;
         }
-        FocusAddressPlan::Immediate(self.open_focused_address(select_all, supports_snapshots))
+        if !select_all && self.on_chat_tab() {
+            return FocusAddressPlan::Immediate(self.focus_chat_instead(Changes::EMPTY));
+        }
+        let effects = self.open_focused_address(select_all, supports_snapshots);
+        // The user asked for the address when its text is selected.
+        FocusAddressPlan::Immediate(if select_all {
+            effects
+        } else {
+            self.start_with_chat(effects)
+        })
+    }
+
+    /// The browser gives the keyboard to the address of each new tab. In one
+    /// that a chat fills, the chat's own field takes it.
+    fn focus_chat_instead(&mut self, changes: Changes) -> AddressEffects {
+        AddressEffects {
+            changes: changes | self.focus_chat(),
+            ..AddressEffects::default()
+        }
     }
 
     fn open_focused_address(
@@ -212,6 +233,7 @@ impl Store {
         let mut address =
             self.open_command_bar_with_query(String::new(), false, supports_snapshots);
         address.changes |= editor_changes;
+        let address = self.start_with_chat(address);
         LauncherEffect {
             address,
             action: LauncherAction::None,

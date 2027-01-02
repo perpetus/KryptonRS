@@ -4,10 +4,13 @@ use crate::{
     core::ids::TabId,
     model::address::AddressSelection,
     presentation::tab_search::matching_tabs,
-    state::store::{
-        Changes, Dirty, Store,
-        appearance_editors::AppearanceDismissalSource,
-        command_bar::{AddressEffects, AddressSubmitAction},
+    state::{
+        command_bar::BarMode,
+        store::{
+            Changes, Dirty, Store,
+            appearance_editors::AppearanceDismissalSource,
+            command_bar::{AddressEffects, AddressSubmitAction},
+        },
     },
 };
 
@@ -24,7 +27,7 @@ impl Store {
         let cancel_suggestions = self.command_bar.browser_request_id();
         self.command_bar.set_launcher(true);
         self.command_bar.open(String::new(), false, None);
-        self.command_bar.tab_search = true;
+        self.command_bar.mode = BarMode::TabSearch;
         self.publish_tab_matches(false);
         AddressEffects {
             changes: changes | Dirty::CommandBar.into(),
@@ -37,7 +40,7 @@ impl Store {
     /// Lists the matches again after a listed tab has closed.
     #[must_use]
     pub fn refresh_tab_search(&mut self) -> Changes {
-        let stale = self.command_bar.tab_search
+        let stale = self.command_bar.mode == BarMode::TabSearch
             && self
                 .command_bar
                 .suggestions()

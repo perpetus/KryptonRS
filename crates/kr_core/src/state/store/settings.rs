@@ -12,8 +12,8 @@ use crate::{
         appearance::{AppearanceEdit, AppearanceFlag, AppearancePrefs},
         browser_services::{DefaultBrowserFlag, SearchEngine},
         browser_settings::{
-            BrowserSetting, BrowserSettingValue, BrowserSettingsSnapshot, SettingsAction,
-            SettingsControl,
+            BrowserSetting, BrowserSettingValue, BrowserSettingsSnapshot, NewTabStart,
+            SettingsAction, SettingsControl,
         },
         layout::LayoutPrefs,
         onboarding::{ImportProgress, ImportSource},
@@ -241,6 +241,9 @@ impl Store {
         if section == SettingsSection::Sync && !self.settings.capabilities.sync_available {
             return Err(Error::new(ErrorCode::Unsupported, "Sync is unavailable"));
         }
+        if section == SettingsSection::Assistant && !self.agent.offered() {
+            return Err(Error::new(ErrorCode::Unsupported, "AI is unavailable"));
+        }
         if section == SettingsSection::KeyboardShortcuts && !shortcuts_available {
             return Err(Error::new(
                 ErrorCode::Unsupported,
@@ -313,6 +316,7 @@ impl Store {
                     .flags
                     .has(AppearanceFlag::BrowserIconAvailable))
             || (section == SettingsSection::Sync && !self.settings.capabilities.sync_available)
+            || (section == SettingsSection::Assistant && !self.agent.offered())
             || (section == SettingsSection::KeyboardShortcuts && !shortcuts_available)
         {
             return (Changes::EMPTY, None);
@@ -496,6 +500,11 @@ impl Store {
                 SettingsSection::Search,
                 1u32,
                 BrowserSettingValue::Bangs(raw_value != 0),
+            ),
+            BrowserSetting::NewTabStart => (
+                SettingsSection::General,
+                2u32,
+                BrowserSettingValue::NewTabStart(NewTabStart::from_raw(raw_value)?),
             ),
         };
         if !self.settings.open || self.settings.section != required_section || raw_value > max_value

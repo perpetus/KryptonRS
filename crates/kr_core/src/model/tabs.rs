@@ -21,6 +21,8 @@ pub enum TabFlag {
     Attention = 1 << 8,
     Sleeping = 1 << 9,
     AwayFromPin = 1 << 11,
+    /// Krypton's own new tab page, which the interface draws.
+    StartPage = 1 << 12,
 }
 
 impl Flag for TabFlag {

@@ -8,10 +8,13 @@
 
 mod address;
 mod appearance_sync;
+mod assistant;
 mod browser;
 mod browser_dialog;
 mod browser_tools;
+mod byte_size;
 mod calendar;
+mod chat_panel;
 mod chrome;
 mod chrome_root;
 mod command_bar;
@@ -27,6 +30,7 @@ mod multi_page;
 mod notification;
 mod onboarding;
 mod permission_prompt;
+mod program_bar;
 mod quick_window;
 mod session;
 mod settings;
@@ -38,6 +42,7 @@ mod toolbar;
 mod workspace;
 
 pub use appearance_sync::theme_look;
+pub use assistant::{AssistantBrowser, ChatLook, ChatPlacement};
 pub use browser::{Browser, MultiPageCapabilities, MultiPageCommand};
 pub use calendar::{init_library_calendar, library_calendar};
 pub use chrome::popup_backdrop::{
@@ -50,8 +55,8 @@ pub use chrome::reveal_material::{
 pub use chrome::window_corners::browser_window_radius;
 pub use chrome_root::{ChromeRoot, ChromeRootEvent, mount_chrome};
 pub use host::{
-    ChromeSurface, EdgeHoverState, FlyoutLightDismiss, NoopShellHost, PopupAnchorCallback,
-    ShellHost, TextInputSurface, ToolWindowKind,
+    ChatPart, ChromeSurface, EdgeHoverState, FlyoutLightDismiss, NoopShellHost,
+    PopupAnchorCallback, ShellHost, TextInputSurface, ToolWindowKind,
 };
 pub use session::{
     DirtySignal, ShellSession, WindowButtonPointer, create_session, create_session_with_theme,

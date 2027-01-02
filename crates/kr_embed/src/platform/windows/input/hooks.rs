@@ -324,17 +324,11 @@ pub(crate) fn dispatch_removed(message: &mut MSG) {
                 .chrome_text_hwnd
                 .get()
                 .is_some_and(|hwnd| hwnd != message.hwnd)
-                && let Some(rename) = owner.inline_rename_id()
             {
-                crate::shell::input_actions::cancel_inline_rename_from_chrome(owner.id, rename);
-            }
-            if owner.space_creation_active()
-                && owner
-                    .chrome_text_hwnd
-                    .get()
-                    .is_some_and(|hwnd| hwnd != message.hwnd)
-            {
-                crate::shell::input_actions::leave_space_creation_from_input(owner.id);
+                if let Some(rename) = owner.inline_rename_id() {
+                    crate::shell::input_actions::cancel_inline_rename_from_chrome(owner.id, rename);
+                }
+                crate::shell::input_actions::leave_fields_from_input(&owner);
             }
             owner.pending_popup_focus.set(None);
             // SAFETY: Read-only focus query on this UI thread (`shell_view.cpp:2676-2679`).
@@ -362,11 +356,9 @@ pub(crate) fn dispatch_removed(message: &mut MSG) {
             if owner.text_input_active.get() {
                 crate::shell::input_actions::cancel_inline_rename_from_input(owner.id);
             }
-            // Also while one of the form's popups has the keyboard: closing it
-            // must not take the keyboard back from the page.
-            if owner.space_creation_active() {
-                crate::shell::input_actions::leave_space_creation_from_input(owner.id);
-            }
+            // Also while a popup of one has the keyboard: closing it must not
+            // take the keyboard back from the page.
+            crate::shell::input_actions::leave_fields_from_input(&owner);
             // Only chrome presses hold reveals and focus returns open
             // (`shell_view.cpp:2183`). A page press's release can land on a
             // window this hook never routes, such as a page's own popup, and

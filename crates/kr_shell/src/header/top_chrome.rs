@@ -38,8 +38,10 @@ use crate::{
         host_anchors::host_anchor_probe,
     },
     header::{
-        ToolbarColors, build_address_pill, compact_tab_strip_width, drawn_captions,
-        render_app_menu_button, render_navigation_buttons, render_sidebar_toggle,
+        ToolbarColors, build_address_pill,
+        chat_button::chat_button,
+        compact_tab_strip_width, drawn_captions, render_app_menu_button, render_navigation_buttons,
+        render_sidebar_toggle,
         tab_strip::HorizontalTabStrip,
         toolbar_address_width,
         window_buttons::{joined_buttons, joined_width},
@@ -100,7 +102,9 @@ pub(crate) fn render_top_chrome(
 
     let theme = cx.theme();
     let strip_inline = compact_tabs.then(|| {
-        let avail_w = compact_tab_strip_width(layout, theme);
+        let session = horizontal_strip.read(cx).session().upgrade();
+        let chat = session.is_some_and(|session| session.read(cx).chat_toggle().is_some());
+        let avail_w = compact_tab_strip_width(layout, chat, theme);
         horizontal_strip
             .clone()
             .cached(StyleRefinement::default().w(px(avail_w)).h(nav_height))
@@ -353,6 +357,10 @@ fn render_toolbar_row(
         FocusStop::new(button, radius)
     });
 
+    let chat = session.and_then(|session| {
+        let probe = toolbar_control_probe(Rc::clone(collector));
+        chat_button(session, session_weak, colors, theme, Some(probe))
+    });
     let app_menu = render_app_menu_button(session_weak, collector, false, colors, theme);
     let trailing_toggle = show_right_toggle.then(|| {
         render_sidebar_toggle(
@@ -382,6 +390,7 @@ fn render_toolbar_row(
         } else {
             0.0
         }
+        + if chat.is_some() { btn_extent } else { 0.0 }
         + if show_right_toggle { btn_extent } else { 0.0 }
         + joined_width(layout);
     let (toolbar_actions, action_width) = session.map_or_else(
@@ -473,6 +482,7 @@ fn render_toolbar_row(
                 .children(toolbar_actions)
                 .children(media_button)
                 .children(library_in_toolbar)
+                .children(chat)
                 .child(app_menu)
                 .children(trailing_toggle)
                 .when(layout.joined_captions, |el| {

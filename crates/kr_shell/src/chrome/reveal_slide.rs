@@ -27,6 +27,9 @@ pub(crate) trait SlidingReveal: Sized + 'static {
 pub(crate) struct RevealSlide {
     /// The window holds this reveal and nothing else, so it may move as one.
     pub(crate) owns_window: bool,
+    /// The window also draws what is under the bar, which has to stay where it
+    /// is. Each frame draws the slide then.
+    pub(crate) in_place: bool,
     /// The bar's native material, which the slide takes along.
     pub(crate) material: RevealMaterial,
     /// Wakes the view once the slide ends. Set only while the compositor has it.
@@ -77,10 +80,10 @@ impl RevealSlide {
         if sample.animating && covered <= 0.0 {
             // Chrome that the last frame drew off its place stays with frames:
             // the compositor could move it before that frame is replaced.
-            if started && (self.running() || self.drawn.abs() < f32::EPSILON) {
+            if started && !self.in_place && (self.running() || self.drawn.abs() < f32::EPSILON) {
                 self.play(reveal, hidden, window, cx);
             }
-            if self.running() {
+            if self.running() && !self.in_place {
                 self.drawn = 0.0;
                 return 0.0;
             }

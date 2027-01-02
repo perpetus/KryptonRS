@@ -9,17 +9,11 @@ use std::{ffi::c_void, mem::size_of};
 
 use gpui::App;
 use kr_abi_types::{
-    KrBrowser, KrResult, KrResult_KR_ERR_UNSUPPORTED, KrSyncAction,
-    KrSyncCommand_KR_SYNC_CHOOSE_FOLDER, KrSyncCommand_KR_SYNC_COPY_RECOVERY_KEY,
-    KrSyncCommand_KR_SYNC_CREATE, KrSyncCommand_KR_SYNC_HIDE_RECOVERY_KEY,
-    KrSyncCommand_KR_SYNC_JOIN, KrSyncCommand_KR_SYNC_NEW_RECOVERY_KEY, KrSyncCommand_KR_SYNC_NOW,
-    KrSyncCommand_KR_SYNC_OPEN_FOLDER, KrSyncCommand_KR_SYNC_REMOVE_DEVICE,
-    KrSyncCommand_KR_SYNC_SAVE_RECOVERY_KEY, KrSyncCommand_KR_SYNC_SET_ITEMS,
-    KrSyncCommand_KR_SYNC_TURN_OFF,
+    self as abi, KrBrowser, KrResult, KrResult_KR_ERR_UNSUPPORTED, KrSyncAction, KrSyncCommand,
 };
 use kr_core::{
     core::{flags::Flags, result::Result as CoreResult},
-    model::sync::SyncAction,
+    model::sync::{SyncAction, SyncItem},
 };
 
 use crate::{
@@ -46,6 +40,100 @@ impl SyncCalls {
     }
 }
 
+/// A command and what goes with it.
+struct Request<'a> {
+    command: KrSyncCommand,
+    items: Flags<SyncItem>,
+    text: &'a str,
+    number: u32,
+}
+
+impl<'a> Request<'a> {
+    const fn plain(command: KrSyncCommand) -> Self {
+        Self {
+            command,
+            items: Flags::EMPTY,
+            text: "",
+            number: 0,
+        }
+    }
+
+    const fn items(command: KrSyncCommand, items: Flags<SyncItem>) -> Self {
+        Self {
+            items,
+            ..Self::plain(command)
+        }
+    }
+
+    const fn text(command: KrSyncCommand, text: &'a str) -> Self {
+        Self {
+            text,
+            ..Self::plain(command)
+        }
+    }
+
+    fn of(action: &'a SyncAction) -> Self {
+        match action {
+            SyncAction::ChooseFolder => Self::plain(abi::KrSyncCommand_KR_SYNC_CHOOSE_FOLDER),
+            SyncAction::Create(items) => Self::items(abi::KrSyncCommand_KR_SYNC_CREATE, *items),
+            SyncAction::Join { items, key } => Self {
+                items: *items,
+                ..Self::text(abi::KrSyncCommand_KR_SYNC_JOIN, key.reveal())
+            },
+            SyncAction::SyncNow => Self::plain(abi::KrSyncCommand_KR_SYNC_NOW),
+            SyncAction::TurnOff => Self::plain(abi::KrSyncCommand_KR_SYNC_TURN_OFF),
+            SyncAction::SetItems(items) => {
+                Self::items(abi::KrSyncCommand_KR_SYNC_SET_ITEMS, *items)
+            }
+            SyncAction::RemoveDevice(id) => {
+                Self::text(abi::KrSyncCommand_KR_SYNC_REMOVE_DEVICE, id)
+            }
+            SyncAction::NewRecoveryKey => Self::plain(abi::KrSyncCommand_KR_SYNC_NEW_RECOVERY_KEY),
+            SyncAction::CopyRecoveryKey => {
+                Self::plain(abi::KrSyncCommand_KR_SYNC_COPY_RECOVERY_KEY)
+            }
+            SyncAction::SaveRecoveryKey => {
+                Self::plain(abi::KrSyncCommand_KR_SYNC_SAVE_RECOVERY_KEY)
+            }
+            SyncAction::HideRecoveryKey => {
+                Self::plain(abi::KrSyncCommand_KR_SYNC_HIDE_RECOVERY_KEY)
+            }
+            SyncAction::OpenFolder => Self::plain(abi::KrSyncCommand_KR_SYNC_OPEN_FOLDER),
+            SyncAction::SignInWithPasskey => {
+                Self::plain(abi::KrSyncCommand_KR_SYNC_SIGN_IN_PASSKEY)
+            }
+            SyncAction::SignInWithGoogle => Self::plain(abi::KrSyncCommand_KR_SYNC_SIGN_IN_GOOGLE),
+            SyncAction::SignInWithEmail(address) => {
+                Self::text(abi::KrSyncCommand_KR_SYNC_SIGN_IN_EMAIL, address.reveal())
+            }
+            SyncAction::CancelSignIn => Self::plain(abi::KrSyncCommand_KR_SYNC_CANCEL_SIGN_IN),
+            SyncAction::CreateOnline(items) => {
+                Self::items(abi::KrSyncCommand_KR_SYNC_CREATE_ONLINE, *items)
+            }
+            SyncAction::JoinWithWords { items, words } => Self {
+                items: *items,
+                ..Self::text(abi::KrSyncCommand_KR_SYNC_JOIN_WITH_WORDS, words.reveal())
+            },
+            SyncAction::JoinWithPasskey(items) => {
+                Self::items(abi::KrSyncCommand_KR_SYNC_JOIN_WITH_PASSKEY, *items)
+            }
+            SyncAction::AskDevice(items) => {
+                Self::items(abi::KrSyncCommand_KR_SYNC_ASK_DEVICE, *items)
+            }
+            SyncAction::StopAsking => Self::plain(abi::KrSyncCommand_KR_SYNC_STOP_ASKING),
+            SyncAction::AddPasskey => Self::plain(abi::KrSyncCommand_KR_SYNC_ADD_PASSKEY),
+            SyncAction::ApproveDevice { request, number } => Self {
+                number: *number,
+                ..Self::text(abi::KrSyncCommand_KR_SYNC_APPROVE_DEVICE, request)
+            },
+            SyncAction::DenyDevice(request) => {
+                Self::text(abi::KrSyncCommand_KR_SYNC_DENY_DEVICE, request)
+            }
+            SyncAction::DeleteOnline => Self::plain(abi::KrSyncCommand_KR_SYNC_DELETE_ONLINE),
+        }
+    }
+}
+
 impl BrowserCallbacks {
     pub(crate) const fn can_sync(&self) -> bool {
         self.sync.0.is_some()
@@ -62,32 +150,12 @@ impl BrowserCallbacks {
 
     pub(crate) fn sync_action(&self, action: &SyncAction, cx: &mut App) -> CoreResult {
         const UNAVAILABLE: &str = "Sync unavailable";
-        let (command, items, text) = match action {
-            SyncAction::ChooseFolder => (KrSyncCommand_KR_SYNC_CHOOSE_FOLDER, Flags::EMPTY, ""),
-            SyncAction::Create(items) => (KrSyncCommand_KR_SYNC_CREATE, *items, ""),
-            SyncAction::Join { items, key } => (KrSyncCommand_KR_SYNC_JOIN, *items, key.reveal()),
-            SyncAction::SyncNow => (KrSyncCommand_KR_SYNC_NOW, Flags::EMPTY, ""),
-            SyncAction::TurnOff => (KrSyncCommand_KR_SYNC_TURN_OFF, Flags::EMPTY, ""),
-            SyncAction::SetItems(items) => (KrSyncCommand_KR_SYNC_SET_ITEMS, *items, ""),
-            SyncAction::RemoveDevice(id) => (
-                KrSyncCommand_KR_SYNC_REMOVE_DEVICE,
-                Flags::EMPTY,
-                id.as_str(),
-            ),
-            SyncAction::NewRecoveryKey => {
-                (KrSyncCommand_KR_SYNC_NEW_RECOVERY_KEY, Flags::EMPTY, "")
-            }
-            SyncAction::CopyRecoveryKey => {
-                (KrSyncCommand_KR_SYNC_COPY_RECOVERY_KEY, Flags::EMPTY, "")
-            }
-            SyncAction::SaveRecoveryKey => {
-                (KrSyncCommand_KR_SYNC_SAVE_RECOVERY_KEY, Flags::EMPTY, "")
-            }
-            SyncAction::HideRecoveryKey => {
-                (KrSyncCommand_KR_SYNC_HIDE_RECOVERY_KEY, Flags::EMPTY, "")
-            }
-            SyncAction::OpenFolder => (KrSyncCommand_KR_SYNC_OPEN_FOLDER, Flags::EMPTY, ""),
-        };
+        let Request {
+            command,
+            items,
+            text,
+            number,
+        } = Request::of(action);
         let Some((_, act)) = self.sync.0 else {
             return map_kr_result(KrResult_KR_ERR_UNSUPPORTED, UNAVAILABLE, UNAVAILABLE);
         };
@@ -96,6 +164,8 @@ impl BrowserCallbacks {
             command: command.cast_unsigned(),
             items: items.bits(),
             text: borrow_str(text),
+            number,
+            reserved: 0,
         };
         let result = host_call(cx, || {
             // SAFETY: This size-checked slot belongs to the live browser context on its UI

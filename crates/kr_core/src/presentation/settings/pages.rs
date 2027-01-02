@@ -18,9 +18,10 @@ use crate::presentation::settings::{
     text::SettingsLabel,
 };
 use crate::state::{
-    browser_services_state::BrowserServicesState, browser_settings_state::BrowserSettingsState,
-    containers::ContainerState, privacy_features::PrivacyFeaturesState,
-    settings_state::SettingsState, workspaces::WorkspacesState,
+    agent::AgentState, browser_services_state::BrowserServicesState,
+    browser_settings_state::BrowserSettingsState, containers::ContainerState,
+    privacy_features::PrivacyFeaturesState, settings_state::SettingsState,
+    workspaces::WorkspacesState,
 };
 
 /// Browser capabilities and shell preferences that determine available rows.
@@ -33,6 +34,7 @@ pub struct SettingsSources<'a> {
     pub workspaces: &'a WorkspacesState,
     pub privacy: &'a PrivacyFeaturesState,
     pub containers: Option<&'a ContainerState>,
+    pub agent: &'a AgentState,
 }
 
 /// The catalog subset available to the current browser and window.
@@ -121,7 +123,8 @@ fn entry_visible(
                     | SettingsControl::InboxPreviews
                     | SettingsControl::LegacyInterface
                     | SettingsControl::KryptonServices
-                    | SettingsControl::Bangs => true,
+                    | SettingsControl::Bangs
+                    | SettingsControl::NewTabStart => true,
                 }
         }
         SettingsEntryKind::Action(action) => source.browser.supports_action(action),
@@ -165,6 +168,8 @@ fn entry_visible(
         SettingsEntryKind::Permissions => source.settings.capabilities.permissions_available,
         SettingsEntryKind::Containers => containers_available,
         SettingsEntryKind::Sync => source.settings.capabilities.sync_available,
+        SettingsEntryKind::AssistantSwitch => source.agent.offered(),
+        SettingsEntryKind::Assistant => source.agent.enabled(),
     }
 }
 

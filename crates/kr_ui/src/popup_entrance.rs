@@ -9,6 +9,7 @@ use std::{sync::Once, time::Instant};
 use crate::{
     ActiveTheme as _,
     composition_layer::system_composition_enabled,
+    last_frame,
     tokens::motion::{
         ANCHORED_POPUP_OFFSET, ANCHORED_POPUP_SCALE, ARROW_PANEL_ENTER_MS, ARROW_PANEL_EXIT_SCALE,
         ARROW_PANEL_EXIT_TRAVEL, DROPDOWN_ENTER_MS, PopupEntranceCurve, PopupEntranceMotion,
@@ -29,6 +30,8 @@ pub struct AnchoredEntrance {
     motion: Option<PopupEntranceMotion>,
     /// Whether the compositor runs `motion`, once its first frame decided.
     native: Option<bool>,
+    /// A last frame is certain for `motion`, which is drawn here.
+    ends: bool,
 }
 
 /// Where the entrance has the popup in one frame.
@@ -184,6 +187,7 @@ impl AnchoredEntrance {
     pub const fn stop(&mut self) {
         self.motion = None;
         self.native = None;
+        self.ends = false;
     }
 
     /// Puts the popup in place if animations were turned off meanwhile, and
@@ -225,6 +229,9 @@ impl AnchoredEntrance {
         if elapsed >= duration || !cx.theme().animations_enabled(cx) {
             self.stop();
             return None;
+        }
+        if !std::mem::replace(&mut self.ends, true) {
+            last_frame::ensure(duration.saturating_sub(elapsed), window, cx);
         }
         let pivot = motion.pivot;
         let phase = elapsed.as_secs_f32() / duration.as_secs_f32();

@@ -12,7 +12,7 @@ use gpui::{
     div, point, px, size,
 };
 use kr_core::{core::geometry::Rect, layout::window_buttons::WindowButtonTargets};
-use kr_shell::{PopupAnchorCallback, ShellHost, TextInputSurface, ToolWindowKind};
+use kr_shell::{ChromeSurface, PopupAnchorCallback, ShellHost, TextInputSurface, ToolWindowKind};
 use log::Level;
 
 use crate::{
@@ -377,6 +377,10 @@ impl ShellHost for EmbedHost {
         if !self.alive.get() {
             return;
         }
+        self.input.set_chat_typing(matches!(
+            surface,
+            Some(TextInputSurface::Chrome(ChromeSurface::Chat(_)))
+        ));
         match surface {
             Some(TextInputSurface::Chrome(surface)) => {
                 let hwnd = self

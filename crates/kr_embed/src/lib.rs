@@ -15,11 +15,14 @@
 
 mod abi_input;
 mod address_abi;
+mod agent_abi;
+mod agent_programs_abi;
 mod allocator;
 mod boost_abi;
 mod browser_abi;
 mod browser_tools_abi;
 mod catalog_abi;
+mod chat_panel_abi;
 mod containers_abi;
 mod dialogs_abi;
 mod dictation_abi;
@@ -56,6 +59,7 @@ mod snapshot;
 mod stats;
 mod surfaces;
 mod sync_abi;
+mod sync_account_abi;
 mod tab_abi;
 mod url_drop_target;
 mod window_abi;

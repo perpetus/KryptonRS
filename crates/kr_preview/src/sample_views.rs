@@ -3,6 +3,8 @@
 //! `--open <view>` shows one as the preview starts, so it can be checked
 //! without the page or site that would bring it up.
 
+use std::rc::Rc;
+
 use gpui::{Context, Window};
 use kr_core::{
     core::{
@@ -23,6 +25,8 @@ use kr_core::{
 };
 use kr_shell::ShellSession;
 
+use crate::{fake_assistant::AssistantSample, fake_browser::FakeBrowser};
+
 /// One view `--open` can show.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SampleView {
@@ -36,6 +40,7 @@ pub(crate) enum SampleView {
     TabIcon,
     QuickWindow,
     Setup(OnboardingStep),
+    Assistant(AssistantSample),
 }
 
 impl SampleView {
@@ -58,24 +63,23 @@ impl SampleView {
             "setup-privacy" => Self::Setup(OnboardingStep::Privacy),
             "setup-default" => Self::Setup(OnboardingStep::DefaultBrowser),
             "setup-ready" => Self::Setup(OnboardingStep::Ready),
-            _ => return None,
+            _ => return AssistantSample::named(name).map(Self::Assistant),
         })
     }
 
     /// Opens this view once the window has a layout to place it in.
-    pub(crate) fn open_when_laid_out(
-        self,
-        session: gpui::WeakEntity<ShellSession>,
-        window: &Window,
-    ) {
+    pub(crate) fn open_when_laid_out(self, browser: Rc<FakeBrowser>, window: &Window) {
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |_, cx| {
-                let opened = session.update(cx, |session, cx| self.open(session, cx));
-                match opened {
-                    Ok(Err(error)) => log::warn!("preview: {self:?} didn't open: {error}"),
-                    Err(error) => log::warn!("preview: {self:?} didn't open: {error}"),
-                    Ok(Ok(())) => {}
+                if let Self::Assistant(sample) = self {
+                    sample.open(&browser, cx);
+                    return;
                 }
+                browser.update_session(cx, |session, cx| {
+                    if let Err(error) = self.open(session, cx) {
+                        log::warn!("preview: {self:?} didn't open: {error}");
+                    }
+                });
             });
         });
     }
@@ -108,6 +112,8 @@ impl SampleView {
                 Ok(())
             }
             Self::Setup(step) => session.show_onboarding(true, step, cx),
+            // These begin with the browser, which opens a tab.
+            Self::Assistant(_) => Ok(()),
         }
     }
 }

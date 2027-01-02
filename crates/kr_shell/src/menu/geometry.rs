@@ -32,10 +32,11 @@ use kr_ui::{
 
 use crate::chrome::popup_backdrop::PopupBackdropRectPx;
 
-const FLYOUT_THEME_MAX_HEIGHT_DIP: f32 = 758.0;
+/// The tallest menu while nobody knows how large the screen is.
+const UNKNOWN_SCREEN_HEIGHT_DIP: f32 = 758.0;
 const MENU_MIN_WIDTH_DIP: f32 = 96.0;
-// WinUI's FlyoutThemeMaxWidth. Page commands have their own explicit cap.
-const MENU_MAX_WIDTH_DIP: f32 = 456.0;
+// Rows get the width of their text, and only a very long one is cut off.
+const MENU_MAX_WIDTH_DIP: f32 = 640.0;
 const MENU_MIN_HEIGHT_DIP: f32 = 40.0;
 const MENU_SHADOW_DEPTH: PopupShadowDepth = PopupShadowDepth::Medium { tier: 0 };
 
@@ -89,6 +90,9 @@ pub(crate) struct MenuGeometry {
     pub(crate) card_width_dip: f32,
     pub(crate) card_height_dip: f32,
     pub(crate) natural_height_dip: f32,
+    /// What the screen has room for.
+    max_height_dip: f32,
+    scale: f32,
     pub(crate) scrolling: bool,
     pub(crate) corner_radius_dip: f32,
     pub(crate) border_thickness_dip: f32,
@@ -189,6 +193,8 @@ impl MenuGeometry {
             card_width_dip,
             card_height_dip,
             natural_height_dip: natural_h,
+            max_height_dip: max_card_h,
+            scale,
             scrolling,
             corner_radius_dip: resolved_radius,
             border_thickness_dip,
@@ -200,6 +206,35 @@ impl MenuGeometry {
             window_height_dip,
             backdrop_rect_px,
         }
+    }
+
+    /// The same menu with rows that are `missing` taller than they were
+    /// measured. None when the card has to stay as it is.
+    #[must_use]
+    pub(crate) fn grown_by(&self, missing: f32) -> Option<Self> {
+        let natural = self.card_height_dip + missing;
+        let natural_px = (natural * self.scale).ceil();
+        let max_px = (self.max_height_dip * self.scale).floor().max(1.0);
+        let height = natural_px.min(max_px) / self.scale;
+        let scrolling = natural_px > max_px;
+        if height <= self.card_height_dip && scrolling == self.scrolling {
+            return None;
+        }
+        let mut grown = Self {
+            card_height_dip: height,
+            natural_height_dip: natural,
+            scrolling,
+            window_height_dip: height + f32::from(self.shadow_insets.vertical_dip()),
+            ..*self
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a menu is at most as tall as the screen"
+        )]
+        {
+            grown.backdrop_rect_px.height_px = ((height * self.scale).round() as i32).max(1);
+        }
+        Some(grown)
     }
 
     /// Builds GPUI `PopupOptions` matching KryptonUI's flyout / panel anchor
@@ -369,10 +404,9 @@ impl MenuGeometry {
     }
 }
 
-/// Flyouts keep WinUI's `FlyoutThemeMaxHeight`. Panels have no such cap: they
-/// fill the monitor work area inside the window margin
-/// (`AppMenuPresenter::Reposition`, `PopupViewport(DisplayWorkArea(..))`) and
-/// scroll only beyond it.
+/// A menu grows with its rows up to the height of the screen without the
+/// taskbar, and scrolls beyond it. Panels stay a margin away from its edges
+/// (`AppMenuPresenter::Reposition`, `PopupViewport(DisplayWorkArea(..))`).
 fn available_menu_max_height_dip(
     insets: PopupShadowInsets,
     panel: bool,
@@ -380,7 +414,7 @@ fn available_menu_max_height_dip(
     cx: &App,
 ) -> f32 {
     let Some(display) = window.display(cx) else {
-        return FLYOUT_THEME_MAX_HEIGHT_DIP;
+        return UNKNOWN_SCREEN_HEIGHT_DIP;
     };
     let work_h = f32::from(display.visible_bounds().size.height);
     let monitor_cap = (work_h - f32::from(insets.vertical_dip())).max(MENU_MIN_HEIGHT_DIP);
@@ -390,7 +424,7 @@ fn available_menu_max_height_dip(
             .min(work_h - 2.0 * margin)
             .max(MENU_MIN_HEIGHT_DIP);
     }
-    FLYOUT_THEME_MAX_HEIGHT_DIP.min(monitor_cap)
+    monitor_cap
 }
 
 fn measure_text_width(text: &str, font: &Font, font_size: Pixels, window: &Window) -> f32 {
@@ -605,13 +639,8 @@ fn measure_browser_menu(
         max_row_w = max_row_w.max(row_inline_pad + icon_w + more_w);
     }
 
-    let max_limit = if has_page_header {
-        f32::from(CONTEXT_MENU.command_max_width) + 2.0 * pad
-    } else {
-        MENU_MAX_WIDTH_DIP
-    };
-    let card_w =
-        (max_row_w + 2.0 * pad + 2.0 * border_thickness_dip).clamp(MENU_MIN_WIDTH_DIP, max_limit);
+    let card_w = (max_row_w + 2.0 * pad + 2.0 * border_thickness_dip)
+        .clamp(MENU_MIN_WIDTH_DIP, MENU_MAX_WIDTH_DIP);
     let card_h = body_h + 2.0 * pad + 2.0 * border_thickness_dip;
     (
         card_w,

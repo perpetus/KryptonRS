@@ -15,6 +15,30 @@ pub enum BrowserSetting {
     KryptonServices = 6,
     /// `!bang` shortcuts in the address field. Off while services are off.
     Bangs = 7,
+    /// What the search bar of a new tab starts with.
+    NewTabStart = 8,
+}
+
+/// What the search bar of a new tab starts with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum NewTabStart {
+    #[default]
+    Search = 0,
+    Chat = 1,
+    LastUsed = 2,
+}
+
+impl NewTabStart {
+    #[must_use]
+    pub const fn from_raw(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Search),
+            1 => Some(Self::Chat),
+            2 => Some(Self::LastUsed),
+            _ => None,
+        }
+    }
 }
 
 /// Intent advertised by the browser settings host.
@@ -72,6 +96,7 @@ pub enum SettingsControl {
     LegacyInterface = 10,
     KryptonServices = 11,
     Bangs = 12,
+    NewTabStart = 13,
 }
 
 impl Flag for SettingsControl {
@@ -93,6 +118,7 @@ impl BrowserSetting {
             Self::LegacyInterface => SettingsControl::LegacyInterface,
             Self::KryptonServices => SettingsControl::KryptonServices,
             Self::Bangs => SettingsControl::Bangs,
+            Self::NewTabStart => SettingsControl::NewTabStart,
         }
     }
 }
@@ -132,6 +158,7 @@ pub struct BrowserSettingsSnapshot {
     pub legacy_interface: bool,
     pub krypton_services: bool,
     pub bangs: bool,
+    pub new_tab_start: NewTabStart,
 }
 
 impl Default for BrowserSettingsSnapshot {
@@ -159,6 +186,7 @@ impl Default for BrowserSettingsSnapshot {
             legacy_interface: false,
             krypton_services: false,
             bangs: false,
+            new_tab_start: NewTabStart::Search,
         }
     }
 }
@@ -174,6 +202,7 @@ pub enum BrowserSettingValue {
     LegacyInterface(bool),
     KryptonServices(bool),
     Bangs(bool),
+    NewTabStart(NewTabStart),
 }
 
 impl BrowserSettingsSnapshot {
@@ -201,6 +230,7 @@ impl BrowserSettingsSnapshot {
                 BrowserSettingValue::KryptonServices(self.krypton_services)
             }
             BrowserSetting::Bangs => BrowserSettingValue::Bangs(self.bangs),
+            BrowserSetting::NewTabStart => BrowserSettingValue::NewTabStart(self.new_tab_start),
         }
     }
 }

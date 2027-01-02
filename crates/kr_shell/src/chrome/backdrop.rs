@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Entity, ImageSource, IntoElement, ObjectFit, RenderOnce, Rgba, WeakEntity, Window,
-    canvas, div, img, point, px, size,
+    App, Bounds, Corners, Entity, ImageSource, IntoElement, ObjectFit, Pixels, RenderOnce, Rgba,
+    WeakEntity, Window, canvas, div, img, point, px, size,
 };
 use kr_core::{
     core::{
@@ -143,10 +143,11 @@ pub(crate) struct ThemeBackdropView {
     retained: bool,
     swipe: Option<SwipeLayer>,
     session: Option<WeakEntity<ShellSession>>,
+    corners: Corners<Pixels>,
 }
 
 impl ThemeBackdropView {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         surface: Entity<GradientSurface>,
         base: Rgba,
         client: Rect,
@@ -163,7 +164,14 @@ impl ThemeBackdropView {
             retained,
             swipe: None,
             session: None,
+            corners: Corners::default(),
         }
+    }
+
+    /// Rounds the corners, for a page that stands on the chrome.
+    pub(crate) fn rounded(mut self, corners: Corners<Pixels>) -> Self {
+        self.corners = corners;
+        self
     }
 
     /// Adds the neighbouring workspace frame a swipe is fading in.
@@ -285,10 +293,15 @@ impl RenderOnce for ThemeBackdropView {
             (layer.frame, fraction)
         });
 
+        let corners = self.corners;
         div()
             .absolute()
             .inset_0()
             .overflow_hidden()
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
+            .rounded_bl(corners.bottom_left)
+            .rounded_br(corners.bottom_right)
             .when(!native, |el| el.bg(bg))
             .children(
                 frames
@@ -303,6 +316,7 @@ impl RenderOnce for ThemeBackdropView {
                             req_client,
                             req_origin_x,
                             req_origin_y,
+                            corners,
                         )
                     }),
             )
@@ -314,6 +328,10 @@ impl RenderOnce for ThemeBackdropView {
                     .absolute()
                     .inset_0()
                     .size_full()
+                    .rounded_tl(corners.top_left)
+                    .rounded_tr(corners.top_right)
+                    .rounded_bl(corners.bottom_left)
+                    .rounded_br(corners.bottom_right)
                     .object_fit(ObjectFit::Fill)
                     .opacity(texture),
                 )
@@ -327,6 +345,7 @@ pub(crate) fn render_gradient_frame(
     client: Rect,
     req_origin_x: f32,
     req_origin_y: f32,
+    corners: Corners<Pixels>,
 ) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -339,14 +358,7 @@ pub(crate) fn render_gradient_frame(
                 req_origin_y,
             );
             window.with_element_opacity(Some(opacity), |window| {
-                drop(window.paint_image(
-                    bounds,
-                    image_bounds,
-                    gpui::Corners::default(),
-                    rendered.image,
-                    0,
-                    false,
-                ));
+                drop(window.paint_image(bounds, image_bounds, corners, rendered.image, 0, false));
             });
         },
     )
@@ -356,11 +368,11 @@ pub(crate) fn render_gradient_frame(
 
 fn image_bounds(
     cov: GradientCoverage,
-    bounds: Bounds<gpui::Pixels>,
+    bounds: Bounds<Pixels>,
     client: Rect,
     req_origin_x: f32,
     req_origin_y: f32,
-) -> Bounds<gpui::Pixels> {
+) -> Bounds<Pixels> {
     let dx = (cov.origin.x - req_origin_x) / cov.scale;
     let dy = (cov.origin.y - req_origin_y) / cov.scale;
     let img_w = cov.width as f32 / cov.scale;

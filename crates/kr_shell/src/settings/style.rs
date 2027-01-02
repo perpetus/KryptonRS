@@ -2,8 +2,7 @@
 //! (ported from `settings_style.hpp:13-96`).
 
 use gpui::{App, Pixels, Rgba};
-use kr_core::{core::color::Color, presentation::settings::pages::settings_accent_uses_dark_text};
-use kr_ui::{ActiveTheme as _, Look, Theme, tokens::settings::SETTINGS};
+use kr_ui::{ActiveTheme as _, Look, Theme, color::accent_ink};
 
 /// Buttons and fields of the Settings pages in the theme's look.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,7 +86,7 @@ impl SettingsStyle {
                 foreground,
                 secondary,
                 accent,
-                accent_ink: settings_ink(accent),
+                accent_ink: accent_ink(accent),
                 high_contrast: true,
                 dark,
                 card_radius,
@@ -136,27 +135,5 @@ pub(crate) fn uncovered_fill(theme: &Theme, high_contrast: bool, solid: Rgba) ->
 /// The ink on fills of the theme's accent.
 #[must_use]
 pub(crate) fn accent_ink_of(theme: &Theme) -> Rgba {
-    if theme.look == Look::Windows {
-        settings_ink(theme.accent)
-    } else {
-        theme.accent_ink()
-    }
-}
-
-/// Chooses light or dark foreground ink for filled accent controls
-/// (`settings_accent_uses_dark_text`).
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "channel is clamped to 0.0..=1.0 before scaling to u8"
-)]
-#[must_use]
-fn settings_ink(accent: Rgba) -> Rgba {
-    let to_u8 = |channel: f32| (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let color = Color::from_argb(255, to_u8(accent.r), to_u8(accent.g), to_u8(accent.b));
-    if settings_accent_uses_dark_text(color) {
-        SETTINGS.accent_dark_text
-    } else {
-        SETTINGS.accent_light_text
-    }
+    theme.accent_ink()
 }

@@ -24,10 +24,11 @@ use kr_ui::{
 
 use crate::{
     ShellHost,
+    assistant::provider_tile::ProviderTile,
     chrome::tooltip::{tooltip_hover, tooltip_leave},
 };
 
-use super::{geometry::row_height, suggestion_motion::SuggestionMotion};
+use super::{chat_rows::row_icon, geometry::row_height, suggestion_motion::SuggestionMotion};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PressedRemove {
@@ -162,8 +163,11 @@ pub(crate) const fn click_disposition(modifiers: Modifiers) -> Disposition {
 /// Maps a suggestion kind to its fallback pack icon role
 /// (`suggestion_list.cpp:38-54`).
 #[must_use]
-const fn suggestion_icon_role(kind: SuggestionKind) -> IconRole {
-    match kind {
+const fn suggestion_icon_role(row: &Suggestion) -> IconRole {
+    if let Some(chat) = row.chat {
+        return row_icon(chat);
+    }
+    match row.kind {
         SuggestionKind::History => IconRole::History,
         SuggestionKind::Bookmark => IconRole::Bookmark,
         SuggestionKind::OpenTab => IconRole::Tab,
@@ -464,11 +468,13 @@ pub(super) fn suggestion_content(
             .h(icon_size)
             .object_fit(ObjectFit::Contain)
             .into_any_element()
+    } else if let Some(provider) = &row.provider {
+        ProviderTile::of_mark(provider).render(theme.spacing.icon_size, cx)
     } else {
         IconView::new(Icon::Role(if clipboard {
             IconRole::ClipboardPaste
         } else {
-            suggestion_icon_role(row.kind)
+            suggestion_icon_role(row)
         }))
         .size(theme.spacing.icon_size)
         .color(foreground)

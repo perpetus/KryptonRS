@@ -49,6 +49,10 @@ define_ids! {
     DownloadId,
     MediaId,
     LibraryItemId,
+    /// One provider of the assistant.
+    AgentProviderId,
+    /// A saved chat, or a question the assistant waits on.
+    AgentRecordId,
     /// Never reused within a window.
     DialogId,
 }

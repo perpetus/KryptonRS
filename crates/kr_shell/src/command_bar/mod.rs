@@ -3,6 +3,10 @@
 //! Coordinates [`CommandBarView`] popup lifetime via [`ShellHost::with_popup_anchor`],
 //! `WindowKind::AnchoredPopup`, [`CommandBarGeometry`], and `Store` signal updates.
 
+mod ask_hint;
+pub(crate) mod bar_menu;
+pub(crate) mod chat_frame;
+pub(crate) mod chat_rows;
 mod edge_shimmer;
 mod edge_shimmer_raster;
 mod engine_icon;
@@ -10,7 +14,7 @@ mod engine_menu;
 mod geometry;
 mod launcher_motion;
 mod microphone;
-mod raster_texture;
+pub(crate) mod resting_bar;
 mod suggestion_list;
 mod suggestion_motion;
 mod view;
@@ -26,7 +30,10 @@ use gpui::{
     popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
     px, size,
 };
-use kr_core::presentation::address::{CommandBarPlacement, present_command_bar};
+use kr_core::{
+    presentation::address::{CommandBar, CommandBarPlacement, present_command_bar},
+    state::command_bar::BarMode,
+};
 
 use crate::chrome::hidden_popups;
 use crate::{
@@ -34,7 +41,11 @@ use crate::{
     address::effects::dispatch_address_effects,
 };
 
-use self::{geometry::CommandBarGeometry, view::CommandBarView};
+use self::{
+    chat_frame::Draft,
+    geometry::{CommandBarGeometry, Surroundings},
+    view::CommandBarView,
+};
 
 pub(crate) struct AddressEditRequest {
     pub(crate) position: kr_core::core::geometry::Rect,
@@ -191,6 +202,33 @@ impl CommandBarHost {
         self.sync(cx);
     }
 
+    /// Where the bar's card goes, and how high it is.
+    fn measure(
+        &self,
+        session: &ShellSession,
+        bar: &CommandBar<'_>,
+        cx: &App,
+    ) -> Option<CommandBarGeometry> {
+        let window = session.window_state();
+        let around = Surroundings {
+            client: window.client,
+            anchor: bar.anchor.or_else(|| session.address_anchor()),
+            page: session.layout().card,
+            scale_factor: window.scale_factor,
+        };
+        let draft = (bar.mode == BarMode::Chat).then(|| Draft {
+            text: &session.store().agent().draft.text,
+            text_system: cx.text_system(),
+        });
+        CommandBarGeometry::compute(
+            bar,
+            around,
+            draft.as_ref(),
+            session.resolved_theme(cx),
+            self.clipboard_link.is_some(),
+        )
+    }
+
     pub(crate) fn sync(&mut self, cx: &mut Context<Self>) {
         let Some(session_entity) = self.session.upgrade() else {
             self.destroy(cx);
@@ -202,27 +240,19 @@ impl CommandBarHost {
             let guard = session_entity.read(cx);
             if guard.presented() {
                 let store = guard.store();
-                let bar = present_command_bar(
-                    store.command_bar(),
-                    store.navigation(),
-                    &guard.layout(),
-                    store.settings().appearance(),
-                    store.actions(),
-                );
-                let client = guard.window_state().client;
+                let bar = present_command_bar(store, &guard.layout());
                 let stale_auto = bar
                     .automatic_focus
                     .is_some_and(|expected| expected != guard.input_generation());
                 let waiting_for_anchor = !bar.address_only
                     && bar.placement == CommandBarPlacement::Attached
                     && bar.anchor.or_else(|| guard.address_anchor()).is_none();
-                let scale = guard.window_state().scale_factor;
-                if !bar.open || bar.tab_search || !bar.nothing_typed {
+                if !bar.open || bar.mode.stays_local() || !bar.nothing_typed {
                     self.clipboard_link = None;
                 }
                 if bar.open && self.clipboard_serial != Some(bar.open_serial) {
                     self.clipboard_serial = Some(bar.open_serial);
-                    if !bar.address_only && !bar.tab_search && bar.nothing_typed {
+                    if !bar.address_only && !bar.mode.stays_local() && bar.nothing_typed {
                         self.clipboard_link = self.host.new_clipboard_link().map(Rc::from);
                         link_search = self
                             .host
@@ -230,14 +260,7 @@ impl CommandBarHost {
                             .map(|link| (bar.open_serial, link));
                     }
                 }
-                let geometry = CommandBarGeometry::compute(
-                    &bar,
-                    client,
-                    bar.anchor.or_else(|| guard.address_anchor()),
-                    scale,
-                    guard.resolved_theme(cx),
-                    self.clipboard_link.is_some(),
-                );
+                let geometry = self.measure(guard, &bar, cx);
                 Some((
                     bar.open,
                     bar.open_serial,
@@ -399,13 +422,7 @@ impl CommandBarHost {
                 return None;
             }
             let store = guard.store();
-            let bar = present_command_bar(
-                store.command_bar(),
-                store.navigation(),
-                &guard.layout(),
-                store.settings().appearance(),
-                store.actions(),
-            );
+            let bar = present_command_bar(store, &guard.layout());
             if !bar.open || bar.open_serial != expected_open_serial {
                 return None;
             }
@@ -424,15 +441,7 @@ impl CommandBarHost {
             }
 
             let client = guard.window_state().client;
-            let scale = guard.window_state().scale_factor;
-            let geometry = CommandBarGeometry::compute(
-                &bar,
-                client,
-                bar.anchor.or_else(|| guard.address_anchor()),
-                scale,
-                guard.resolved_theme(cx),
-                self.clipboard_link.is_some(),
-            );
+            let geometry = self.measure(guard, &bar, cx);
             let parent_offset =
                 guard.parent_offset_in_frame(parent.window_id(), &guard.layout(), client);
             geometry.map(|g| (g, parent_offset))

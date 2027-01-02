@@ -91,7 +91,10 @@ pub enum SearchBarBehavior {
 #[repr(u32)]
 pub enum NewTabBehavior {
     SearchBar = 0,
-    NewTabPage = 1,
+    /// Krypton's own page: its mark and the search bar.
+    KryptonPage = 1,
+    /// The browser's page, with shortcuts.
+    StandardPage = 2,
 }
 
 /// Appearance choices. Bits 9 and 10 are reserved for the excluded panel.
@@ -115,6 +118,7 @@ pub enum AppearanceFlag {
     MinimalMenus = 1 << 16,
     NormalMenus = 1 << 17,
     HideDefaultContainerMarkers = 1 << 18,
+    StandardNewTabPage = 1 << 19,
 }
 
 impl Flag for AppearanceFlag {
@@ -151,10 +155,12 @@ pub fn menu_density_of(flags: Flags<AppearanceFlag>) -> MenuDensity {
 /// Resolves the new-tab action from the available preferences.
 #[must_use]
 pub fn selected_new_tab_behavior(prefs: &AppearancePrefs) -> NewTabBehavior {
-    if prefs.flags.has(AppearanceFlag::NewTabPage) {
-        NewTabBehavior::NewTabPage
-    } else {
+    if !prefs.flags.has(AppearanceFlag::NewTabPage) {
         NewTabBehavior::SearchBar
+    } else if prefs.flags.has(AppearanceFlag::StandardNewTabPage) {
+        NewTabBehavior::StandardPage
+    } else {
+        NewTabBehavior::KryptonPage
     }
 }
 

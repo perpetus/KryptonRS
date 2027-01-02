@@ -1,4 +1,4 @@
-//! Visible-line layout for the shared input's code field.
+//! Fields with several lines, and the layout of the code field.
 
 use super::{
     App, Bounds, Context, Element, ElementId, ElementInputHandler, GlobalElementId,
@@ -7,20 +7,31 @@ use super::{
     size,
 };
 
+/// How a field shows more than one line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Multiline {
+    /// Code in a fixed-width font. Long lines go on past the edge.
+    Code { height: Pixels },
+    /// Text that wraps at words, in the height its owner gives it.
+    Prose,
+}
+
 #[derive(Clone)]
-struct CodeLine {
-    start: usize,
-    top: Pixels,
-    shape: ShapedLine,
+pub(super) struct CodeLine {
+    pub(super) start: usize,
+    pub(super) top: Pixels,
+    /// The next line goes on with the same paragraph.
+    pub(super) wrapped: bool,
+    pub(super) shape: ShapedLine,
 }
 
 #[derive(Clone)]
 pub(super) struct CodeLayout {
     pub(super) text: SharedString,
     pub(super) bounds: Bounds<Pixels>,
-    line_height: Pixels,
-    scroll_x: Pixels,
-    lines: std::rc::Rc<[CodeLine]>,
+    pub(super) line_height: Pixels,
+    pub(super) scroll_x: Pixels,
+    pub(super) lines: std::rc::Rc<[CodeLine]>,
 }
 
 impl CodeLayout {
@@ -45,6 +56,10 @@ impl CodeLayout {
         self.lines.iter().filter_map(move |line| {
             let end = line.start + line.shape.text.len();
             if range.start > end || range.end < line.start {
+                return None;
+            }
+            // The place between two wrapped lines belongs to the lower one.
+            if line.wrapped && range.start == end {
                 return None;
             }
             let left = line
@@ -110,9 +125,6 @@ impl TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.multiline_height.is_none() {
-            return;
-        }
         let layout = self.code_layout.borrow();
         let Some(layout) = layout.as_ref() else {
             return;
@@ -238,6 +250,7 @@ impl Element for CodeInputElement {
                 let line = CodeLine {
                     start: line_start,
                     top,
+                    wrapped: false,
                     shape,
                 };
                 top += line_height;

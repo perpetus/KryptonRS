@@ -856,9 +856,13 @@ impl Render for HorizontalTabStrip {
             return div().into_any_element();
         };
 
-        let (layout, seamless_page_color) = {
+        let (layout, seamless_page_color, chat) = {
             let s = session_entity.read(cx);
-            (s.layout(), s.seamless_page_color())
+            (
+                s.layout(),
+                s.seamless_page_color(),
+                s.chat_toggle().is_some(),
+            )
         };
         if layout.tabs == TabLayout::Vertical {
             return div().into_any_element();
@@ -867,7 +871,7 @@ impl Render for HorizontalTabStrip {
         let theme = cx.theme().clone();
         let (strip_width, row_height) = if layout.tabs == TabLayout::Compact {
             (
-                compact_tab_strip_width(&layout, &theme),
+                compact_tab_strip_width(&layout, chat, &theme),
                 layout.navigation.height,
             )
         } else {

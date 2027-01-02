@@ -19,6 +19,15 @@ pub enum SettingsSection {
     BrowserIcon = 12,
     Containers = 13,
     Sync = 14,
+    Assistant = 15,
+}
+
+impl SettingsSection {
+    /// Whether the page has switches of the browser's optional features.
+    #[must_use]
+    pub const fn lists_optional_features(self) -> bool {
+        matches!(self, Self::Privacy | Self::Assistant)
+    }
 }
 
 /// Layout presets shared by appearance and onboarding.

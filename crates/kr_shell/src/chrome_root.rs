@@ -37,6 +37,11 @@ use kr_ui::{
 
 use crate::{
     ChromeSurface, ShellSession,
+    assistant::{
+        StartPageView,
+        page_under::{floats_over_cover, page_under},
+    },
+    chat_panel::ChatView,
     chrome::{
         backdrop::{ThemeBackdropView, core_color_to_rgba},
         floating::{FloatingChrome, bar_in_island, bar_radius},
@@ -111,6 +116,8 @@ impl ChromeSurfaceContent {
                 ChromeSurface::Toolbar | ChromeSurface::ToolbarReveal => guard.toolbar_signal(),
                 ChromeSurface::Library => guard.library_signal(),
                 ChromeSurface::Onboarding => guard.onboarding_signal(),
+                ChromeSurface::StartPage => guard.start_page_signal(),
+                ChromeSurface::Chat(_) => guard.chat_signal(),
             };
             (guard.backdrop_entity(surface), signal)
         };
@@ -384,13 +391,22 @@ impl Render for ChromeSurfaceContent {
                         el.child(if layout.quick {
                             self.render_quick_bar(&layout, cx)
                         } else {
+                            if layout.tabs != TabLayout::Vertical {
+                                let sidebar = self.session.read(cx).sidebar_entity();
+                                sidebar.update(cx, |sidebar, cx| {
+                                    sidebar.sync_library_sprite_colors(window, cx);
+                                });
+                            }
                             self.render_toolbar_contents(&layout, window, cx)
                         })
                     })
                     .into_any_element()
             }
             ChromeSurface::Library => self.render_library(cx),
-            ChromeSurface::Onboarding => div().size_full().into_any_element(),
+            // Their roots draw a view of their own.
+            ChromeSurface::Onboarding | ChromeSurface::StartPage | ChromeSurface::Chat(_) => {
+                div().into_any_element()
+            }
         }
     }
 }
@@ -437,8 +453,13 @@ pub struct ChromeRoot {
     library_idle: Option<Task<()>>,
     /// First-run setup, on its own surface only.
     onboarding: Option<Entity<OnboardingView>>,
+    /// The new tab page, on its own surface only.
+    start_page: Option<Entity<StartPageView>>,
+    /// A part of the chat, on its own surface only.
+    chat: Option<ChatView>,
     _library_motion: Option<Subscription>,
     _session_subscription: Subscription,
+    _cover: Option<Subscription>,
 }
 
 impl EventEmitter<ChromeRootEvent> for ChromeRoot {}
@@ -457,7 +478,9 @@ impl ChromeRoot {
             ChromeSurface::Toolbar
             | ChromeSurface::SidebarReveal
             | ChromeSurface::Library
-            | ChromeSurface::Onboarding => RevealMotion::SidebarSlide,
+            | ChromeSurface::Onboarding
+            | ChromeSurface::StartPage
+            | ChromeSurface::Chat(_) => RevealMotion::SidebarSlide,
         };
         let content = cx.new(|cx| ChromeSurfaceContent::new(session.clone(), surface, cx));
         let session_subscription = cx.observe(&session, |this, _, cx| {
@@ -479,6 +502,23 @@ impl ChromeRoot {
 
         let onboarding = (surface == ChromeSurface::Onboarding)
             .then(|| cx.new(|cx| OnboardingView::new(session.clone(), cx)));
+        let start_page = (surface == ChromeSurface::StartPage)
+            .then(|| cx.new(|cx| StartPageView::new(session.clone(), cx)));
+        let chat = if let ChromeSurface::Chat(part) = surface {
+            Some(ChatView::new(part, &session, cx))
+        } else {
+            None
+        };
+
+        // A floating bar draws the page that lies under it.
+        let cover = matches!(
+            surface,
+            ChromeSurface::SidebarReveal | ChromeSurface::ToolbarReveal
+        )
+        .then(|| {
+            let ground = session.read(cx).backdrop_entity(ChromeSurface::StartPage);
+            cx.observe(&ground, |_, _, cx| cx.notify())
+        });
 
         let mut root = Self {
             session,
@@ -495,8 +535,11 @@ impl ChromeRoot {
             library_wants_focus: false,
             library_idle: None,
             onboarding,
+            start_page,
+            chat,
             _library_motion: library_motion,
             _session_subscription: session_subscription,
+            _cover: cover,
         };
         root.sync_reveal(cx);
         root.sync_library(cx);
@@ -572,7 +615,11 @@ impl ChromeRoot {
                 };
                 (revealed, motion)
             }
-            ChromeSurface::Toolbar | ChromeSurface::Library | ChromeSurface::Onboarding => return,
+            ChromeSurface::Toolbar
+            | ChromeSurface::Library
+            | ChromeSurface::Onboarding
+            | ChromeSurface::StartPage
+            | ChromeSurface::Chat(_) => return,
         };
         // The docked sidebar only slides after a click, and one that the
         // layout doesn't keep for a slide out is gone at once.
@@ -586,7 +633,9 @@ impl ChromeRoot {
             | ChromeSurface::Toolbar
             | ChromeSurface::ToolbarReveal
             | ChromeSurface::Library
-            | ChromeSurface::Onboarding => true,
+            | ChromeSurface::Onboarding
+            | ChromeSurface::StartPage
+            | ChromeSurface::Chat(_) => true,
         };
         let covered = if self.surface == ChromeSurface::SidebarReveal {
             session.library_motion().read(cx).sidebar_fade()
@@ -816,6 +865,7 @@ impl ChromeRoot {
                 | ChromeSurface::Toolbar
                 | ChromeSurface::SidebarReveal
                 | ChromeSurface::ToolbarReveal
+                | ChromeSurface::Chat(_)
         )
     }
 
@@ -896,7 +946,9 @@ impl ChromeRoot {
             ChromeSurface::Sidebar
             | ChromeSurface::Toolbar
             | ChromeSurface::Library
-            | ChromeSurface::Onboarding => session.region_for(self.surface),
+            | ChromeSurface::Onboarding
+            | ChromeSurface::StartPage
+            | ChromeSurface::Chat(_) => session.region_for(self.surface),
         };
         let radius = browser_window_radius(session.resolved_theme(cx));
         let Some(corners) = surface_corners(&session.window_state(), region, radius) else {
@@ -988,6 +1040,8 @@ impl ChromeRoot {
                 } else {
                     -layout.sidebar_island.width
                 };
+                let over_cover = floats_over_cover(self.session.read(cx), layout.sidebar_island);
+                self.slide.in_place = over_cover;
                 // An open Library pushes the sidebar back out. One that is
                 // leaving already started from there.
                 let covered = if self.reveal.is_revealed() {
@@ -1012,6 +1066,9 @@ impl ChromeRoot {
                     opacity: sample.opacity,
                 };
                 let fill = self.place_material(bar, hidden, window, cx);
+                let under = over_cover.then(|| {
+                    page_under(self.session.read(cx), layout.sidebar_island, bar, fill, cx)
+                });
                 let session = self.session.clone();
                 let cached = self.cached_content(layout.sidebar.width, layout.sidebar.height);
 
@@ -1026,6 +1083,7 @@ impl ChromeRoot {
                             s.set_surface_hover(ChromeSurface::SidebarReveal, *hovered, cx);
                         });
                     })
+                    .children(under)
                     .child(self.edges.start())
                     .child(
                         div()
@@ -1074,6 +1132,8 @@ impl ChromeRoot {
                     self.last_toolbar_flush = flush;
                 }
                 let top_slide = layout.horizontal_compact();
+                let over_cover = !flush && floats_over_cover(self.session.read(cx), island);
+                self.slide.in_place = over_cover;
                 let hidden_dy = -island.height;
                 let hidden = point(px(0.0), px(hidden_dy));
                 let offset_y = if top_slide {
@@ -1102,6 +1162,8 @@ impl ChromeRoot {
                     opacity: sample.opacity,
                 };
                 let fill = self.place_material(place, hidden, window, cx);
+                let under =
+                    over_cover.then(|| page_under(self.session.read(cx), island, place, fill, cx));
                 let session = self.session.clone();
                 let cached = self.cached_content(bar.width, bar.height);
                 // The content covers the whole bar. The panel's border would
@@ -1121,6 +1183,7 @@ impl ChromeRoot {
                             s.set_surface_hover(ChromeSurface::ToolbarReveal, *hovered, cx);
                         });
                     })
+                    .children(under)
                     .child(self.edges.start())
                     .child(
                         div()
@@ -1146,6 +1209,22 @@ impl ChromeRoot {
                 .size_full()
                 .on_key_down(cx.listener(Self::on_unhandled_key_down))
                 .children(self.onboarding.clone())
+                .into_any_element(),
+            ChromeSurface::StartPage => div()
+                .size_full()
+                .on_key_down(cx.listener(Self::on_unhandled_key_down))
+                .children(
+                    self.start_page
+                        .clone()
+                        .map(|page| page.cached(StyleRefinement::default().size_full())),
+                )
+                .into_any_element(),
+            ChromeSurface::Chat(_) => div()
+                .size_full()
+                .on_key_down(cx.listener(Self::on_unhandled_key_down))
+                .child(self.edges.start())
+                .children(self.chat.as_ref().map(ChatView::render))
+                .child(self.edges.end())
                 .into_any_element(),
         }
     }

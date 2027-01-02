@@ -2,7 +2,10 @@
 
 use crate::{
     model::browser_services::{SearchEngine, SearchEngineFlag},
-    state::{browser_services_state::BrowserServicesState, command_bar::CommandBarState},
+    state::{
+        browser_services_state::BrowserServicesState,
+        command_bar::{BarMode, CommandBarState},
+    },
 };
 
 /// What the field's leading icon shows and opens.
@@ -26,16 +29,22 @@ fn offered(engine: &SearchEngine) -> bool {
     engine.in_address_menu || engine.flags.has(SearchEngineFlag::Default)
 }
 
-/// Nothing while the field searches the open tabs or a site that a bang named,
+/// Nothing while the field searches the open tabs or a site that a bang named, in a chat,
 /// or before the browser has listed its engines.
 #[must_use]
 pub fn present_address_engines<'a>(
     bar: &CommandBarState,
     services: &'a BrowserServicesState,
 ) -> Option<AddressEngines<'a>> {
-    if !bar.open || bar.tab_search || bar.keyword.is_some() {
+    if !bar.open || bar.mode != BarMode::Address || bar.keyword.is_some() {
         return None;
     }
+    present_default_engine(services)
+}
+
+/// The engine that answers in a field that isn't open.
+#[must_use]
+pub fn present_default_engine(services: &BrowserServicesState) -> Option<AddressEngines<'_>> {
     let current = services.find_search_engine(services.default_engine()?)?;
     let engines = services.engines();
     Some(AddressEngines {

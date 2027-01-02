@@ -9,7 +9,7 @@ use std::{
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Context, Entity, FontWeight, IntoElement, Render, Role,
+    AnyElement, AnyWindowHandle, App, Context, Div, Entity, FontWeight, IntoElement, Render, Role,
     SharedString, Subscription, Task, Window, div, px,
 };
 use kr_core::{
@@ -29,7 +29,7 @@ use kr_core::{
 };
 use kr_i18n::t;
 use kr_shell::{
-    Browser, ChromeRoot, ChromeSurface, EdgeHoverState, PopupAnchorCallback, ShellHost,
+    Browser, ChatPart, ChromeRoot, ChromeSurface, EdgeHoverState, PopupAnchorCallback, ShellHost,
     ShellSession, ToolWindowKind, create_session, mount_chrome,
 };
 use kr_ui::{
@@ -40,6 +40,7 @@ use kr_ui::{
 type ChipAction = Box<dyn Fn(&mut PreviewShell, &mut Window, &mut Context<PreviewShell>)>;
 
 use crate::{
+    fake_assistant::FakeTranscript,
     fake_browser::{FakeBrowser, WorkspacePreset},
     options::PreviewOptions,
     sample_views::SampleView,
@@ -85,6 +86,10 @@ pub(crate) struct PreviewShell {
     toolbar_reveal: Entity<ChromeRoot>,
     library: Entity<ChromeRoot>,
     onboarding: Entity<ChromeRoot>,
+    start_page: Entity<ChromeRoot>,
+    chat_top: Entity<ChromeRoot>,
+    chat_bottom: Entity<ChromeRoot>,
+    transcript: Entity<FakeTranscript>,
     caption_hover_serial: Cell<u64>,
     caption_reveal_task: RefCell<Option<Task<()>>>,
     _subscriptions: Vec<Subscription>,
@@ -145,8 +150,13 @@ impl PreviewShell {
         let toolbar_reveal = mount_chrome(&session, ChromeSurface::ToolbarReveal, window, cx);
         let library = mount_chrome(&session, ChromeSurface::Library, window, cx);
         let onboarding = mount_chrome(&session, ChromeSurface::Onboarding, window, cx);
+        let start_page = mount_chrome(&session, ChromeSurface::StartPage, window, cx);
+        let chat_top = mount_chrome(&session, ChromeSurface::Chat(ChatPart::Top), window, cx);
+        let chat_bottom = mount_chrome(&session, ChromeSurface::Chat(ChatPart::Bottom), window, cx);
+        let transcript = cx.new(|_| FakeTranscript::default());
+        browser.assistant.show_answers_in(transcript.clone());
         if let Some(view) = options.open {
-            view.open_when_laid_out(session.downgrade(), window);
+            view.open_when_laid_out(Rc::clone(&browser), window);
         }
         session.update(cx, |s, cx| {
             s.observe_reveal(&sidebar_reveal, cx);
@@ -157,6 +167,10 @@ impl PreviewShell {
         subscriptions.push(cx.observe(&session, |_, _, cx| cx.notify()));
         let toolbar_signal = session.read(cx).toolbar_signal();
         subscriptions.push(cx.observe(&toolbar_signal, |_, _, cx| cx.notify()));
+        let start_page_signal = session.read(cx).start_page_signal();
+        subscriptions.push(cx.observe(&start_page_signal, |_, _, cx| cx.notify()));
+        let chat_signal = session.read(cx).chat_signal();
+        subscriptions.push(cx.observe(&chat_signal, |_, _, cx| cx.notify()));
 
         let session_bounds = session.clone();
         subscriptions.push(cx.observe_window_bounds(window, move |_, window, cx| {
@@ -191,6 +205,10 @@ impl PreviewShell {
             toolbar_reveal,
             library,
             onboarding,
+            start_page,
+            chat_top,
+            chat_bottom,
+            transcript,
             caption_hover_serial: Cell::new(0),
             caption_reveal_task: RefCell::new(None),
             _subscriptions: subscriptions,
@@ -954,26 +972,60 @@ impl PreviewShell {
     }
 }
 
+fn at(rect: Rect) -> Div {
+    div()
+        .absolute()
+        .left(px(rect.x))
+        .top(px(rect.y))
+        .w(px(rect.width.max(0.0)))
+        .h(px(rect.height.max(0.0)))
+}
+
+impl PreviewShell {
+    /// The chat's two parts, and the answers between them, which the browser
+    /// draws.
+    fn render_chat(&self, cx: &App) -> Vec<AnyElement> {
+        let session = self.session.read(cx);
+        let layout = session.layout();
+        let answers = session.chat_transcript();
+        let bottom = session.chat_region(ChatPart::Bottom);
+        let radius = px(layout.card_radius);
+        let parts = [
+            (session.chat_region(ChatPart::Top), self.chat_top.clone()),
+            (bottom, self.chat_bottom.clone()),
+        ];
+        let mut chat: Vec<_> = parts
+            .into_iter()
+            .filter(|(region, _)| !region.is_empty())
+            .map(|(region, part)| at(region).occlude().child(part).into_any_element())
+            .collect();
+        if !answers.is_empty() {
+            chat.push(
+                at(answers)
+                    .occlude()
+                    .when(bottom.is_empty(), |el| el.rounded_b(radius))
+                    .overflow_hidden()
+                    .child(self.transcript.clone())
+                    .into_any_element(),
+            );
+        }
+        chat
+    }
+}
+
 impl Render for PreviewShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let layout = self.session.read(cx).layout();
 
-        let place = |rect: Rect, child: Entity<ChromeRoot>| {
-            div()
-                .absolute()
-                .left(px(rect.x))
-                .top(px(rect.y))
-                .w(px(rect.width.max(0.0)))
-                .h(px(rect.height.max(0.0)))
-                .child(child)
-        };
+        let place = |rect: Rect, child: Entity<ChromeRoot>| at(rect).child(child);
 
         let show_steady_sidebar =
             layout.sidebar_visible && !layout.sidebar_overlays && !layout.sidebar.is_empty();
         let show_steady_toolbar =
             layout.toolbar_visible && !layout.toolbar_overlays && !layout.toolbar.is_empty();
         let library_region = self.session.read(cx).library_region();
+        let start_page = self.session.read(cx).start_page_region();
         let show_sidebar_reveal = layout.sidebar_overlays && !layout.sidebar_island.is_empty();
         let caption_bar_rect = (layout.toolbar_layout == ToolbarLayout::Single
             && !layout.caption_strip.is_empty()
@@ -1000,6 +1052,10 @@ impl Render for PreviewShell {
                 el.child(place(layout.toolbar, self.toolbar.clone()))
             })
             .child(self.render_page_card(cx))
+            .when(!start_page.is_empty(), |el| {
+                el.child(place(start_page, self.start_page.clone()).occlude())
+            })
+            .children(self.render_chat(cx))
             .children(self.render_edge_triggers(cx))
             .when(show_sidebar_reveal, |el| {
                 el.child(place(layout.sidebar_island, self.sidebar_reveal.clone()))

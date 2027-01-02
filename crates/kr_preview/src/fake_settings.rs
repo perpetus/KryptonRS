@@ -12,7 +12,8 @@ use kr_core::{
     model::{
         browser_services::{DefaultBrowserFlag, SearchEngine, SearchEngineFlag},
         browser_settings::{
-            BrowserSetting, BrowserSettingsSnapshot, SettingsAction, SettingsControl, Startup,
+            BrowserSetting, BrowserSettingsSnapshot, NewTabStart, SettingsAction, SettingsControl,
+            Startup,
         },
         privacy_features::{PrivacyFeature, PrivacyFeatureFlag, PrivacyFeatureGroup, PrivacyRisk},
         settings::ShortcutCommand,
@@ -33,7 +34,11 @@ const CONTROLS: &[SettingsControl] = &[
     SettingsControl::InboxPreviews,
     SettingsControl::KryptonServices,
     SettingsControl::Bangs,
+    SettingsControl::NewTabStart,
 ];
+
+/// The optional feature that turns the assistant on.
+pub(crate) const ASSISTANT_SWITCH: u64 = 14;
 
 const ACTIONS: &[SettingsAction] = &[
     SettingsAction::MakeDefault,
@@ -109,7 +114,7 @@ impl FakeSettings {
         let mut changes = store.set_browser_settings(self.snapshot.borrow().clone())?;
         changes |= store.set_default_browser(DefaultBrowserFlag::CanSet.into())?;
         changes |= self.publish_engines(store)?;
-        for feature in privacy_features() {
+        for feature in privacy_features().chain(assistant_feature()) {
             changes |= store.upsert_privacy_feature(feature)?;
         }
         changes |= store.set_shortcuts(shortcuts());
@@ -141,6 +146,9 @@ impl FakeSettings {
             BrowserSetting::LegacyInterface => snapshot.legacy_interface = value != 0,
             BrowserSetting::KryptonServices => snapshot.krypton_services = value != 0,
             BrowserSetting::Bangs => snapshot.bangs = value != 0,
+            BrowserSetting::NewTabStart => {
+                snapshot.new_tab_start = NewTabStart::from_raw(value).unwrap_or_default();
+            }
         }
         let changes = store.set_browser_settings(snapshot.clone())?;
         Ok(changes | store.complete_settings_operation(request, true).changes)
@@ -230,6 +238,23 @@ fn privacy_features() -> impl Iterator<Item = PrivacyFeature> {
             when_off: "What stops working.".to_owned(),
             manage_url: String::new(),
         })
+    })
+}
+
+/// The switch of the assistant, which has a page of its own.
+fn assistant_feature() -> Option<PrivacyFeature> {
+    Some(PrivacyFeature {
+        id: PrivacyFeatureId::from_raw(ASSISTANT_SWITCH)?,
+        group: PrivacyFeatureGroup::Remote,
+        risk: PrivacyRisk::Moderate,
+        flags: PrivacyFeatureFlag::Enabled.into(),
+        order: 0,
+        title: "Use AI".to_owned(),
+        summary: "Ask questions in the search bar and on the new tab page.".to_owned(),
+        data_shared: "Your questions, and the pages you attach to them.".to_owned(),
+        risk_detail: "The provider you connect can keep what you send it.".to_owned(),
+        when_off: "Krypton contacts no provider, and no chat can start.".to_owned(),
+        manage_url: String::new(),
     })
 }
 

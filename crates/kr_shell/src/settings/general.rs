@@ -26,7 +26,10 @@ use kr_ui::{
 };
 
 use super::control_style::SettingsControlFrame as _;
-use super::{appearance_options::toggle_row, browser_rows, style::SettingsStyle};
+use super::{
+    appearance_options::toggle_row, browser_rows, new_tab_start::new_tab_start_row,
+    style::SettingsStyle,
+};
 
 pub(crate) type DropdownToggleHandler = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App)>;
 pub(crate) type BrowserSettingHandler = Rc<dyn Fn(BrowserSetting, u32, &mut Window, &mut App)>;
@@ -196,11 +199,13 @@ pub(crate) fn render_general(
     if panel.state.appearance_editable {
         let current = match selected_new_tab_behavior(panel.appearance) {
             NewTabBehavior::SearchBar => 0,
-            NewTabBehavior::NewTabPage => 1,
+            NewTabBehavior::KryptonPage => 1,
+            NewTabBehavior::StandardPage => 2,
         };
         let items = vec![
             ComboBoxItem::option(kr_i18n::t!("tabs-new-tab-opens-search-bar")),
             ComboBoxItem::option(kr_i18n::t!("tabs-new-tab-opens-page")),
+            ComboBoxItem::option(kr_i18n::t!("tabs-new-tab-opens-standard-page")),
         ];
         let dropdown_id = SharedString::new_static("settings-new-tab-behavior");
         let open = cb.open_dropdown.as_ref() == Some(&dropdown_id);
@@ -218,10 +223,10 @@ pub(crate) fn render_general(
                 on_toggle(next.then(|| dd_id.clone()), window, cx);
             })
             .on_select(move |idx, window, cx| {
-                let value = if idx == 1 {
-                    NewTabBehavior::NewTabPage
-                } else {
-                    NewTabBehavior::SearchBar
+                let value = match idx {
+                    1 => NewTabBehavior::KryptonPage,
+                    2 => NewTabBehavior::StandardPage,
+                    _ => NewTabBehavior::SearchBar,
                 };
                 on_edit(AppearanceEdit::NewTabBehavior(value), window, cx);
             });
@@ -235,6 +240,8 @@ pub(crate) fn render_general(
             .into_any_element(),
         );
     }
+
+    tab_rows.extend(new_tab_start_row(panel, style, cb));
 
     if panel.state.layout_editable
         && layout_option_available(panel.layout, LayoutOption::NewTabsAtTop)

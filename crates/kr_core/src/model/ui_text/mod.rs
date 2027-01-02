@@ -1,6 +1,7 @@
 //! Typed translation requests. Views resolve the Fluent IDs for the active locale.
 
 pub mod address;
+pub mod assistant;
 pub mod boost;
 pub mod browser_tools;
 pub mod containers;

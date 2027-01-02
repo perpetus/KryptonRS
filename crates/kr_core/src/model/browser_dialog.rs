@@ -143,6 +143,16 @@ impl BrowserDialog {
             .find(|button| button.default && button.enabled)
     }
 
+    /// Where the keyboard starts without a field: on the button that Enter
+    /// presses, or else on the one that leaves things as they are.
+    #[must_use]
+    pub fn first_button(&self) -> Option<&DialogButton> {
+        let enabled = || self.buttons.iter().filter(|button| button.enabled);
+        self.default_button()
+            .or_else(|| enabled().find(|button| button.role == DialogButtonRole::Cancel))
+            .or_else(|| enabled().next())
+    }
+
     #[must_use]
     pub fn field(&self, id: u64) -> Option<&DialogField> {
         self.fields.iter().find(|field| field.id == id)

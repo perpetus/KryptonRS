@@ -11,22 +11,42 @@ use kr_core::{
             compute_search_results_max_height,
         },
     },
-    presentation::address::{CommandBar, CommandBarPlacement},
+    metrics::search_box,
+    presentation::{
+        address::{CommandBar, CommandBarPlacement},
+        start_page::start_page_layout,
+    },
 };
 use kr_ui::{
     PopupShadowDepth, PopupShadowInsets, Theme,
     tokens::{motion::launcher, search::OVERLAY, settings::QUICK_WINDOW},
 };
 
+use super::chat_frame::{ChatFrame, Draft};
 use crate::chrome::popup_backdrop::PopupBackdropRectPx;
+
+/// What the bar's card is placed by, in the DIPs of the window's client area.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Surroundings {
+    pub(crate) client: Rect,
+    /// The address field that the bar attaches to.
+    pub(crate) anchor: Option<Rect>,
+    /// Where the page is, for the bar of a new tab page.
+    pub(crate) page: Rect,
+    pub(crate) scale_factor: f32,
+}
 
 /// Computed command-bar card and expanded popup-window bounds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CommandBarGeometry {
     pub(crate) attached: bool,
     pub(crate) address_only: bool,
+    /// The bar stands on the new tab page, where a drawing of it was.
+    pub(crate) in_page: bool,
     pub(crate) corner_radius_dip: f32,
     pub(crate) input_height_dip: f32,
+    /// The parts of a chat, which stand in place of the search field.
+    pub(crate) chat: Option<ChatFrame>,
     pub(crate) results_height: Pixels,
     pub(crate) card_bounds: Rect,
     pub(crate) shadow_insets: PopupShadowInsets,
@@ -48,7 +68,7 @@ impl CommandBarGeometry {
     }
 
     pub(super) const fn floating(&self) -> bool {
-        !self.attached && !self.address_only
+        !self.attached && !self.address_only && !self.in_page
     }
 
     pub(super) fn top_inset(&self) -> Pixels {
@@ -60,12 +80,17 @@ impl CommandBarGeometry {
     #[must_use]
     pub(crate) fn compute(
         bar: &CommandBar<'_>,
-        client: Rect,
-        address_anchor: Option<Rect>,
-        scale_factor: f32,
+        around: Surroundings,
+        draft: Option<&Draft<'_>>,
         theme: &Theme,
         clipboard_row: bool,
     ) -> Option<Self> {
+        let Surroundings {
+            client,
+            anchor: address_anchor,
+            page,
+            scale_factor,
+        } = around;
         if !bar.open || client.is_empty() {
             return None;
         }
@@ -78,6 +103,10 @@ impl CommandBarGeometry {
         let anchor_valid = address_anchor.filter(|rect| !rect.is_empty());
         let attached = address_only
             || (bar.placement == CommandBarPlacement::Attached && anchor_valid.is_some());
+
+        let page_bar = start_page_layout(page).bar;
+        let in_page =
+            !address_only && bar.placement == CommandBarPlacement::Page && !page_bar.is_empty();
 
         let field_margin = f32::from(QUICK_WINDOW.field_margin);
         let launcher_height = client
@@ -109,11 +138,31 @@ impl CommandBarGeometry {
             f32::from(OVERLAY.input_height)
         };
 
+        let root_font_size = f32::from(theme.scale_font(theme.typography.size));
+        // Where the card is before its rows are known.
+        let place = if address_only {
+            anchor
+        } else if attached {
+            compute_attached_search_box_bounds(client, anchor, input_height_dip)
+        } else if in_page {
+            page_bar
+        } else {
+            compute_search_box_bounds(client, search_box::CENTER_MINIMUM_HEIGHT, root_font_size)
+        };
+        let chat = draft.map(|draft| {
+            ChatFrame::measure(draft, place.width, input_height_dip, attached, scale, theme)
+        });
+        let field_height = chat.map_or(input_height_dip, ChatFrame::height);
+        let bottom = popup_viewport(client).bottom();
+
         let divider = f32::from(theme.spacing.separator_thickness + OVERLAY.separator_gap);
         let has_results = result_count(bar, clipboard_row) != 0;
-        let measured_input = input_height_dip + if has_results { divider } else { 0.0 };
+        let measured_input = field_height + if has_results { divider } else { 0.0 };
         let available = if attached {
-            (popup_viewport(client).bottom() - anchor.y).max(0.0)
+            (bottom - anchor.y).max(0.0)
+        } else if in_page || chat.is_some() {
+            // The card stays where it is while the question grows.
+            (bottom - place.y).max(0.0)
         } else {
             popup_viewport(client).height
         };
@@ -130,17 +179,21 @@ impl CommandBarGeometry {
             measure_results(bar, clipboard_row, px(viewport), theme)
         };
         let total_height = 2.0 * border_w
-            + input_height_dip
+            + field_height
             + if results_height > px(0.0) {
                 divider + f32::from(results_height + OVERLAY.results_bottom_margin)
             } else {
                 0.0
             };
-        let root_font_size = f32::from(theme.scale_font(theme.typography.size));
         let card_bounds = if address_only {
             anchor
         } else if attached {
             compute_attached_search_box_bounds(client, anchor, total_height)
+        } else if in_page || chat.is_some() {
+            Rect {
+                height: total_height,
+                ..place
+            }
         } else {
             compute_search_box_bounds(client, total_height, root_font_size)
         };
@@ -160,7 +213,7 @@ impl CommandBarGeometry {
 
         let left_dip = f32::from(shadow_insets.left_dip());
         // The native popup needs client space above the card even with shadows disabled.
-        let launcher_headroom = if attached {
+        let launcher_headroom = if attached || in_page {
             px(0.0)
         } else {
             (launcher::DROP - shadow_insets.top_dip()).max(px(0.0))
@@ -188,8 +241,10 @@ impl CommandBarGeometry {
         Some(Self {
             attached,
             address_only,
+            in_page,
             corner_radius_dip,
             input_height_dip,
+            chat,
             results_height,
             card_bounds,
             shadow_insets,

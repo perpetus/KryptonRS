@@ -40,6 +40,7 @@ use crate::{
 
 use super::{
     cascade::{MenuCascade, SubmenuTarget},
+    fit,
     geometry::{FolderMenuLevel, MenuGeometry, MenuModel, can_add_child_folder},
     panel::{PanelFocusTarget, PanelRenderParams, render_panel_items},
     rows::{
@@ -311,6 +312,14 @@ impl MenuPopupView {
 
     pub(crate) const fn geometry(&self) -> MenuGeometry {
         self.geometry
+    }
+
+    pub(super) const fn set_geometry(&mut self, geometry: MenuGeometry) {
+        self.geometry = geometry;
+    }
+
+    pub(super) const fn is_hidden(&self) -> bool {
+        self.hidden
     }
 
     fn is_panel(&self) -> bool {
@@ -1393,13 +1402,14 @@ impl Render for MenuPopupView {
             .w_full()
             .flex()
             .flex_col()
-            .when(self.geometry.scrolling, |el| {
-                el.flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
-            })
-            .children(rows);
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll_handle)
+            // The rows keep their height where the card is too small for them.
+            .child(div().flex_none().w_full().flex().flex_col().children(rows));
+        let (rows_scroll, geometry, menu) =
+            (self.scroll_handle.clone(), self.geometry, cx.weak_entity());
 
         let content = self.content_fade.wrap(
             div()
@@ -1408,6 +1418,9 @@ impl Render for MenuPopupView {
                 .w_full()
                 .flex()
                 .flex_col()
+                .on_children_prepainted(move |_, window, cx| {
+                    fit::check(&rows_scroll, &geometry, &menu, window, cx);
+                })
                 .children(header)
                 .child(body),
             self.content_serial,

@@ -75,7 +75,6 @@ pub(super) fn dispatch_effects(
     cx: &mut App,
 ) {
     match &effects.submit {
-        AddressSubmitAction::None => {}
         AddressSubmitAction::AcceptSuggestionSnapshot {
             request,
             generation,
@@ -95,6 +94,12 @@ pub(super) fn dispatch_effects(
             shell.host.navigate(cx, text, *disposition);
         }
         AddressSubmitAction::ActivateTab(tab) => shell.host.activate_tab(cx, *tab),
+        // Only the bar itself asks the assistant.
+        AddressSubmitAction::None
+        | AddressSubmitAction::Ask(_)
+        | AddressSubmitAction::OpenChat(_)
+        | AddressSubmitAction::Connect(_)
+        | AddressSubmitAction::CancelConnect(_) => {}
     }
     if let Some(request) = effects.cancel_suggestions {
         shell.host.cancel_suggestions(cx, request);
@@ -420,7 +425,10 @@ unsafe fn read_suggestion(row: &Record<'_, KrSuggestion>) -> Option<Suggestion> 
         rich_image: flags & 8 != 0,
         tab_switch: flags & 16 != 0,
         completes: flags & 32 != 0,
+        tab_searches_site: flags & 64 != 0,
         tab: None,
+        chat: None,
+        provider: None,
         contents_class,
         description_class,
     })

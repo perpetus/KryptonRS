@@ -29,7 +29,7 @@ use kr_core::{
             MAXIMUM_INTERFACE_FONT, MINIMUM_CHROME_OPACITY, MINIMUM_INTERFACE_FONT, ReduceMotion,
             RowHeight, clamp_appearance_value,
         },
-        browser_settings::{BrowserSettingsSnapshot, SettingsControl, Startup},
+        browser_settings::{BrowserSettingsSnapshot, NewTabStart, SettingsControl, Startup},
         glass::GlassMode,
         local_models::{
             LocalModelFlag, LocalModelKind, LocalModelRow, LocalModelsState, VoiceModelSize,
@@ -259,6 +259,7 @@ fn section_from_abi(raw: u32) -> Option<SectionRequest> {
         12 => Some(SectionRequest::Section(SettingsSection::BrowserIcon)),
         13 => Some(SectionRequest::Section(SettingsSection::Containers)),
         14 => Some(SectionRequest::Section(SettingsSection::Sync)),
+        15 => Some(SectionRequest::Section(SettingsSection::Assistant)),
         _ => None,
     }
 }
@@ -438,6 +439,16 @@ unsafe extern "C" fn set_settings_snapshot(
                 SettingsControl::Bangs,
                 offset_of!(KrSettingsSnapshot, bangs),
             ),
+            // SAFETY: Optional tail field guarded by `reported_len`.
+            new_tab_start: unsafe {
+                read_u32_field::<u32>(
+                    base,
+                    reported_len,
+                    offset_of!(KrSettingsSnapshot, new_tab_start),
+                )
+            }
+            .and_then(NewTabStart::from_raw)
+            .unwrap_or_default(),
         };
         {
             if let Some(result) = shell.try_mutate_session(|store, _| {

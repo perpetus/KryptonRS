@@ -105,6 +105,7 @@ fn settings_page(name: &str) -> Option<SettingsSection> {
         "links" => SettingsSection::Links,
         "containers" => SettingsSection::Containers,
         "sync" => SettingsSection::Sync,
+        "ai" => SettingsSection::Assistant,
         other => {
             log::warn!("preview: no Settings page named {other}");
             return None;

@@ -1,7 +1,7 @@
 //! Native input and tool-window events delivered to the current shell session.
 
 use super::{SHELLS, Shell, read_live, with_live};
-use crate::{platform::NativeWindow, reentrancy, registry::ShellId};
+use crate::{input::InputState, platform::NativeWindow, reentrancy, registry::ShellId};
 use gpui::App;
 use kr_core::state::store::Store;
 use kr_shell::ShellSession;
@@ -211,9 +211,30 @@ pub(crate) fn cancel_inline_rename_from_input(id: ShellId) {
     });
 }
 
-/// A press outside the sidebar's Space form takes the keyboard from it. The
-/// form stays open.
-pub(crate) fn leave_space_creation_from_input(id: ShellId) {
+/// A press outside the fields that stay open takes the keyboard from them. What
+/// was typed stays.
+pub(crate) fn leave_fields_from_input(input: &InputState) {
+    if input.space_creation_active() {
+        leave_space_creation_from_input(input.id);
+    }
+    if input.chat_typing() {
+        leave_chat_from_input(input.id);
+    }
+}
+
+fn leave_chat_from_input(id: ShellId) {
+    let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
+        return;
+    };
+    reentrancy::defer_or_run(&shell.app, Some(id), move |cx| {
+        with_live(id, |live| {
+            live.update_session_direct(cx, |session, cx, _| session.leave_chat_text(cx));
+        });
+    });
+}
+
+/// The sidebar's Space form stays open.
+fn leave_space_creation_from_input(id: ShellId) {
     let Some(shell) = SHELLS.with_borrow(|shells| shells.get(id)) else {
         return;
     };

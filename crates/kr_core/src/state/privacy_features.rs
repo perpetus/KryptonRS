@@ -11,6 +11,7 @@ use crate::model::privacy_features::{PrivacyFeature, PrivacyFeatureFlag, Privacy
 pub struct PrivacyFeaturesState {
     features: Vec<PrivacyFeature>,
     pending: HashMap<PrivacyFeatureId, bool>,
+    /// The feature whose switch waits for an answer from the user.
     pub confirmation: Option<PrivacyFeatureId>,
     pub visible: bool,
     pub can_edit: bool,
@@ -48,13 +49,15 @@ impl PrivacyFeaturesState {
         }
         let id = value.id;
         let enabled = value.flags.has(PrivacyFeatureFlag::Enabled);
+        let mut switched = false;
         if let Some(item) = self.features.iter_mut().find(|feature| feature.id == id) {
+            switched = item.flags.has(PrivacyFeatureFlag::Enabled) != enabled;
             *item = value;
         } else {
             self.features.push(value);
         }
         self.pending.remove(&id);
-        if self.confirmation == Some(id) && (enabled || !self.editable(id)) {
+        if self.confirmation == Some(id) && (switched || !self.editable(id)) {
             self.confirmation = None;
         }
         self.failed = false;
@@ -93,8 +96,9 @@ impl PrivacyFeaturesState {
     }
 
     /// Returns true when the caller should send the intent to the browser.
+    /// `loses_data` makes the user confirm that the feature goes off.
     #[must_use]
-    pub fn request(&mut self, id: PrivacyFeatureId, enabled: bool) -> bool {
+    pub fn request(&mut self, id: PrivacyFeatureId, enabled: bool, loses_data: bool) -> bool {
         if !self.visible
             || !self.can_edit
             || self.confirmation.is_some()
@@ -110,8 +114,11 @@ impl PrivacyFeaturesState {
         {
             return false;
         }
-        let needs_confirmation =
-            enabled && matches!(item.risk, PrivacyRisk::Moderate | PrivacyRisk::High);
+        let needs_confirmation = if enabled {
+            matches!(item.risk, PrivacyRisk::Moderate | PrivacyRisk::High)
+        } else {
+            loses_data
+        };
         self.failed = false;
         self.revision = self.revision.wrapping_add(1);
         if needs_confirmation {
@@ -122,14 +129,18 @@ impl PrivacyFeaturesState {
         true
     }
 
-    /// Queues the enable intent after the user confirms.
+    /// Queues the other state of the switch after the user confirms.
     #[must_use]
     pub fn confirm(&mut self, id: PrivacyFeatureId) -> bool {
         if self.confirmation != Some(id) || !self.editable(id) {
             return false;
         }
+        let Some(item) = self.find(id) else {
+            return false;
+        };
+        let enabled = !item.flags.has(PrivacyFeatureFlag::Enabled);
         self.confirmation = None;
-        self.pending.insert(id, true);
+        self.pending.insert(id, enabled);
         self.revision = self.revision.wrapping_add(1);
         true
     }

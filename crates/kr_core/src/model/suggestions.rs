@@ -1,8 +1,11 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use crate::core::{
-    flags::{Flag, Flags},
-    ids::{ImageId, TabId},
+use crate::{
+    core::{
+        flags::{Flag, Flags},
+        ids::{ImageId, TabId},
+    },
+    model::agent::{ChatRow, ProviderMark},
 };
 
 /// Origin of an autocomplete suggestion.
@@ -35,6 +38,7 @@ impl SuggestionKey {
             &row.description,
             row.tab_switch,
             row.tab,
+            row.chat,
         )
             .hash(&mut hash);
         Self(hash.finish())
@@ -84,8 +88,14 @@ pub struct Suggestion {
     pub tab_switch: bool,
     /// Accepting it finishes the typed text and leaves the field open.
     pub completes: bool,
+    /// While the row is selected, Tab starts a search on its site.
+    pub tab_searches_site: bool,
     /// The open tab a local tab-search row selects.
     pub tab: Option<TabId>,
+    /// What a local row under the chat field does.
+    pub chat: Option<ChatRow>,
+    /// The provider that a row connects.
+    pub provider: Option<Box<ProviderMark>>,
     pub contents_class: Vec<SuggestionClassification>,
     pub description_class: Vec<SuggestionClassification>,
 }

@@ -11,7 +11,7 @@ use kr_core::{
     core::ids::PrivacyFeatureId,
     model::{
         browser_settings::SettingsAction,
-        privacy_features::{PrivacyFeature, PrivacyFeatureGroup, PrivacyRisk},
+        privacy_features::{PrivacyFeature, PrivacyFeatureFlag, PrivacyFeatureGroup, PrivacyRisk},
         ui_text::settings::SettingsText,
     },
     presentation::{
@@ -84,12 +84,8 @@ pub(crate) fn render_feature_card(
     cx: &App,
 ) -> AnyElement {
     let id = feature.id;
-    let enabled = feature
-        .flags
-        .has(kr_core::model::privacy_features::PrivacyFeatureFlag::Enabled);
-    let managed = feature
-        .flags
-        .has(kr_core::model::privacy_features::PrivacyFeatureFlag::Managed);
+    let enabled = feature.flags.has(PrivacyFeatureFlag::Enabled);
+    let managed = feature.flags.has(PrivacyFeatureFlag::Managed);
     let title = SharedString::from(feature.title.clone());
     let summary = SharedString::from(feature.summary.clone());
     let risk = kr_i18n::text(risk_label_key(feature.risk));
@@ -213,7 +209,12 @@ pub(crate) fn render_feature_card(
     card.into_any_element()
 }
 
-/// Renders the Privacy Settings page using `PrivacyFeatureRows` ordering.
+/// Renders the Privacy Settings page using `PrivacyFeatureRows` ordering. The
+/// feature `elsewhere` has its switch on a page of its own.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the browser's records, this window's state, style and handlers"
+)]
 pub(crate) fn render_privacy(
     panel: &SettingsPanel<'_>,
     privacy: &PrivacyFeaturesState,
@@ -221,6 +222,7 @@ pub(crate) fn render_privacy(
     expanded: &HashSet<PrivacyFeatureId>,
     style: SettingsStyle,
     cb: &PrivacyCallbacks,
+    elsewhere: Option<PrivacyFeatureId>,
     cx: &App,
 ) -> Vec<AnyElement> {
     let mut sections: Vec<AnyElement> = Vec::new();
@@ -312,7 +314,10 @@ pub(crate) fn render_privacy(
             PrivacyFeatureGroup::LocalNetwork,
             PrivacyFeatureGroup::OnDevice,
         ] {
-            let group_rows: Vec<_> = vm.rows().filter(|row| row.value.group == group).collect();
+            let group_rows: Vec<_> = vm
+                .rows()
+                .filter(|row| row.value.group == group && Some(row.value.id) != elsewhere)
+                .collect();
             if group_rows.is_empty() {
                 continue;
             }
@@ -413,8 +418,9 @@ pub(crate) fn render_privacy(
     sections
 }
 
-/// Renders the modal consent dialog when a moderate/high-risk privacy feature
-/// awaits confirmation (`settings_privacy.cpp:261-298`).
+/// Renders the modal dialog of a feature whose switch waits for an answer: one
+/// that shares data goes on, or one that keeps data goes off
+/// (`settings_privacy.cpp:261-298`).
 pub(crate) fn render_confirmation_dialog(
     feature: &PrivacyFeature,
     style: SettingsStyle,
@@ -427,6 +433,23 @@ pub(crate) fn render_confirmation_dialog(
     let on_accept = Rc::clone(&on_confirm);
     let on_cancel = on_confirm;
     let scrim = kr_ui::color::argb(0x8800_0000);
+    let turns_off = feature.flags.has(PrivacyFeatureFlag::Enabled);
+    let (question, answer) = if turns_off {
+        (
+            kr_i18n::t!("privacy-confirm-off"),
+            kr_i18n::t!("privacy-disable"),
+        )
+    } else {
+        (
+            kr_i18n::t!("privacy-confirm"),
+            kr_i18n::t!("privacy-enable"),
+        )
+    };
+    let details: &[&str] = if turns_off {
+        &[&feature.when_off]
+    } else {
+        &[&feature.data_shared, &feature.risk_detail]
+    };
 
     div()
         .id("privacy-confirm-overlay")
@@ -456,7 +479,7 @@ pub(crate) fn render_confirmation_dialog(
                         .text_size(theme.settings_font(theme.sizes.settings.heading_size))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(style.foreground)
-                        .child(kr_i18n::t!("privacy-confirm")),
+                        .child(question),
                 )
                 .child(
                     div()
@@ -465,18 +488,12 @@ pub(crate) fn render_confirmation_dialog(
                         .text_color(style.foreground)
                         .child(SharedString::from(feature.title.clone())),
                 )
-                .child(
+                .children(details.iter().map(|text| {
                     div()
                         .text_size(theme.settings_font(SETTINGS.description_size))
                         .text_color(style.secondary)
-                        .child(SharedString::from(feature.data_shared.clone())),
-                )
-                .child(
-                    div()
-                        .text_size(theme.settings_font(SETTINGS.description_size))
-                        .text_color(style.secondary)
-                        .child(SharedString::from(feature.risk_detail.clone())),
-                )
+                        .child(SharedString::from((*text).to_owned()))
+                }))
                 .child(
                     div()
                         .pt(px(8.0))
@@ -510,7 +527,7 @@ pub(crate) fn render_confirmation_dialog(
                             div()
                                 .id("privacy-confirm-enable")
                                 .role(Role::Button)
-                                .aria_label(kr_i18n::t!("privacy-enable"))
+                                .aria_label(answer.clone())
                                 .border(SETTINGS.border_width)
                                 .border_color(style.accent)
                                 .when_some(focus, |button, focus| {
@@ -531,7 +548,7 @@ pub(crate) fn render_confirmation_dialog(
                                 .on_click(move |_: &ClickEvent, window, cx| {
                                     on_accept(id, true, window, cx);
                                 })
-                                .child(kr_i18n::t!("privacy-enable")),
+                                .child(answer),
                         ),
                 ),
         )

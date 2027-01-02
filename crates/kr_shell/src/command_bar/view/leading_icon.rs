@@ -1,12 +1,12 @@
 //! What stands before the address field's text: the site that a shortcut such
 //! as `!w` named, or a button with the search engine's icon.
 
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, EntityInputHandler as _, Focusable as _, ObjectFit,
-    RenderImage, Rgba, Role, SharedString, Stateful, Window, WindowHandle, canvas, div, img, px,
+    AnyElement, App, Context, Div, ElementId, ObjectFit, RenderImage, Rgba, Role, SharedString,
+    Stateful, Window, canvas, div, img, px,
 };
 use kr_core::model::address::AddressKeyword;
 use kr_ui::{
@@ -17,10 +17,11 @@ use kr_ui::{
 use super::CommandBarView;
 use crate::{
     ShellHost, ShellSession,
-    chrome::tooltip::{tooltip_dismiss, tooltip_hover, tooltip_leave},
+    chrome::tooltip::{tooltip_hover, tooltip_leave},
     command_bar::{
+        bar_menu::{BarMenuKind, MenuContent},
         engine_icon::EngineIcon,
-        engine_menu::{Closed, EngineMenu, EngineMenuView},
+        engine_menu::EngineMenu,
     },
 };
 
@@ -131,7 +132,7 @@ impl CommandBarView {
         let size = theme.spacing.icon_size;
         let pressed = theme.palette.button_pressed;
         let radius = theme.resolve_radius(theme.radii.button);
-        let open = self.engine_menu.is_some();
+        let open = self.menu_open(BarMenuKind::SearchEngines);
         let label = kr_i18n::t!("address-search-engine-current", engine = name);
         let height =
             (size + ENGINE_MENU.button_inset * 2.0).min(px(self.geometry.input_height_dip));
@@ -193,66 +194,17 @@ impl CommandBarView {
 
     /// Opens the menu of search engines, or closes the open one.
     pub(super) fn open_engine_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.engine_menu.is_some() {
-            self.close_engine_menu(cx);
-            return;
-        }
-        let composing = self.input.update(cx, |field, cx| {
-            field.marked_text_range(window, cx).is_some()
-        });
-        if self.hidden || composing || !window.is_window_active() {
-            return;
-        }
-        let Some(session) = self.session.upgrade() else {
-            return;
-        };
-        tooltip_dismiss(cx);
-        kr_ui::text_menu::close(window.window_handle().window_id(), cx);
-        self.engine_menu = EngineMenu::open(&session, self.engine_button.get(), window, cx);
-        cx.notify();
-    }
-
-    pub(super) fn close_engine_menu(&mut self, cx: &mut Context<Self>) {
-        if let Some(menu) = self.engine_menu.take() {
-            menu.close(cx);
-            cx.notify();
-        }
-    }
-
-    /// Takes over the window of the menu that `open` belongs to, unless that
-    /// menu closed before its window was there.
-    pub(in crate::command_bar) fn keep_engine_menu(
-        &mut self,
-        open: &Rc<Cell<bool>>,
-        popup: WindowHandle<EngineMenuView>,
-    ) -> bool {
-        let menu = self.engine_menu.as_mut().filter(|menu| menu.is(open));
-        menu.map(|menu| menu.set_popup(popup)).is_some()
-    }
-
-    /// The menu closed by itself, or never opened.
-    pub(in crate::command_bar) fn engine_menu_closed(
-        &mut self,
-        open: &Rc<Cell<bool>>,
-        closed: Closed,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.engine_menu.take_if(|menu| menu.is(open)).is_none() || self.hidden {
-            return;
-        }
-        cx.notify();
-        if closed == Closed::Deactivated && cx.active_window() != Some(window.window_handle()) {
-            // This window was not the active one, so it saw nothing of that.
-            self.request_dismiss(cx);
-            return;
-        }
-        self.input.focus_handle(cx).focus(window, cx);
-        if let Closed::Chosen(engine) = closed
-            && let Some(session) = self.session.upgrade()
-        {
-            session.update(cx, |session, cx| session.choose_address_engine(engine, cx));
-        }
+        let place = (self.engine_button.get(), ENGINE_MENU.menu_gap);
+        self.toggle_menu(
+            BarMenuKind::SearchEngines,
+            place,
+            window,
+            cx,
+            |session, cx| {
+                let menu = EngineMenu::new(session.read(cx))?;
+                Some(MenuContent::List(Box::new(menu)))
+            },
+        );
     }
 
     /// Whether the caret stands right behind the icon of a shortcut's site.
